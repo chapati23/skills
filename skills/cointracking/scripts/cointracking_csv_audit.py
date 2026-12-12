@@ -95,11 +95,21 @@ def parse_date(value: str) -> datetime | None:
     return None
 
 
+SCIENTIFIC_EXPONENT = re.compile(r"(?<=[0-9.,])[eE]([+-]?[0-9]+)(?![0-9A-Za-z])")
+
+
 def parse_float(value: str) -> float | None:
     raw = value.strip()
     if not raw:
         return None
     raw = raw.replace("\u00a0", " ")
+    # Keep a scientific-notation exponent ("1E+8", "2,5e-3") apart: the
+    # character filter below would merge its digits into the mantissa.
+    exponent = 0
+    match = SCIENTIFIC_EXPONENT.search(raw)
+    if match:
+        exponent = int(match.group(1))
+        raw = raw[: match.start()] + raw[match.end() :]
     raw = re.sub(r"[^0-9,.\-]", "", raw)
     if not raw or raw in {"-", ".", ","}:
         return None
@@ -111,7 +121,7 @@ def parse_float(value: str) -> float | None:
     elif "," in raw:
         raw = raw.replace(",", ".")
     try:
-        return float(raw)
+        return float(f"{raw}e{exponent}")
     except ValueError:
         return None
 
@@ -194,7 +204,7 @@ def audit_file(path: Path, sample_limit: int) -> FileAudit:
             )
         ]
 
-        txid_counts: Counter[str] = Counter()
+        txid_counts: Counter[tuple[str, str]] = Counter()
         top_counters: dict[str, Counter[str]] = {h: Counter() for h in category_headers[:8]}
         date_min: datetime | None = None
         date_max: datetime | None = None
@@ -213,7 +223,7 @@ def audit_file(path: Path, sample_limit: int) -> FileAudit:
             for header in txid_headers:
                 value = row.get(header, "").strip()
                 if value:
-                    txid_counts[value] += 1
+                    txid_counts[(header, value)] += 1
 
             row_text = " | ".join(row.get(header, "") for header in headers).lower()
             matched_words = [word for word in ISSUE_WORDS if word in row_text]
@@ -249,8 +259,7 @@ def audit_file(path: Path, sample_limit: int) -> FileAudit:
         audit.issue_counts = dict(issue_counts.most_common(30))
         audit.duplicate_keys = [
             {"column": header, "value": value, "count": count}
-            for header in txid_headers
-            for value, count in txid_counts.items()
+            for (header, value), count in txid_counts.items()
             if count > 1
         ][:50]
         audit.top_values = {header: counter.most_common(10) for header, counter in top_counters.items()}
