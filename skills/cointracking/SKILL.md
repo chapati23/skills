@@ -24,6 +24,8 @@ When writing reconciliation reports, include clickable block-explorer links for 
 python3 "<skill-root>/scripts/validate_report_links.py" report.md
 ```
 
+The validator rejects any EVM hex value of 6 to 64 digits (a full transaction hash, an address, or a fragment) that stands outside a Markdown link, and any explorer link whose transaction hash is not 64 digits.
+
 ## Core Workflow
 
 For monthly or quarterly accounting close:

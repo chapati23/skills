@@ -10,7 +10,7 @@ from urllib.parse import urlparse
 
 
 MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
-BARE_EVM_HASH_RE = re.compile(r"(?<![A-Za-z0-9])0x[a-fA-F0-9]{6,63}(?![a-fA-F0-9])")
+BARE_EVM_HASH_RE = re.compile(r"(?<![A-Za-z0-9])0x[a-fA-F0-9]{6,64}(?![a-fA-F0-9])")
 TRUNCATED_HASH_RE = re.compile(r"0x[a-fA-F0-9]{4,}\.\.\.[a-fA-F0-9]{4,}")
 EVM_HASH_RE = re.compile(r"^0x[a-fA-F0-9]{64}$")
 SOL_SIG_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{80,90}$")
