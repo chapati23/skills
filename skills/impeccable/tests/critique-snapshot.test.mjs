@@ -1,10 +1,10 @@
 // Tests for the static DOM snapshot receiver (local addition, see
 // docs/third-party-skills.md). Most need only Node; the test of the in-page
 // function in scripts/critique-snapshot.js runs it in headless Chrome and skips
-// where no Chrome or Chromium is found.
+// where no Chrome or Chromium is found or the found one cannot start headless.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -77,17 +77,36 @@ test('the receiver refuses a call without --out', async () => {
 });
 
 // The in-page function itself, in a real browser. Skips where no Chrome or Chromium
-// is found; set CHROME_PATH to point at one.
+// is found, or where the found one cannot start headless (a sandboxed session, a
+// runner that forbids the Chrome sandbox); set CHROME_PATH to point at one.
 const CHROME = [process.env.CHROME_PATH, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']
   .find((p) => p && existsSync(p));
 
-test('the snapshot drops hidden input values and empties frames', { skip: !CHROME && 'no Chrome or Chromium found' }, async () => {
+// Returns null when Chrome renders about:blank headless, else the reason it did not.
+function chromeStartFailure(bin) {
+  const dir = mkdtempSync(join(tmpdir(), 'cq-chrome-probe-'));
+  try {
+    const r = spawnSync(bin, ['--headless=new', '--disable-gpu', '--no-first-run', `--user-data-dir=${join(dir, 'profile')}`,
+      '--dump-dom', 'about:blank'], { encoding: 'utf8', timeout: 20000 });
+    if (r.status === 0 && /<html/i.test(r.stdout)) return null;
+    return r.error ? r.error.message : `exit ${r.status}${r.signal ? ` signal ${r.signal}` : ''}`;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+const CHROME_SKIP = !CHROME ? 'no Chrome or Chromium found'
+  : (() => { const why = chromeStartFailure(CHROME); return why && `Chrome could not start headless: ${why}`; })();
+
+test('the snapshot drops hidden input values, token and refresh metas, and empties frames', { skip: CHROME_SKIP || false }, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cq-snapshot-'));
   const { child, ready, exit } = start(join(dir, 'page.snapshot.html'));
   try {
     const info = await ready;
     const fn = readFileSync(info.evaluate, 'utf8');
-    writeFileSync(join(dir, 'page.html'), `<!doctype html><html><head><title>t</title></head><body>
+    writeFileSync(join(dir, 'page.html'), `<!doctype html><html><head><title>t</title>
+<meta name="csrf-token" content="META-TOKEN"><meta name="csrf-param" content="authenticity_token">
+<meta name="X-XSRF-Token" content="XSRF-META"><meta http-equiv="refresh" content="3600; url=https://example.invalid/away">
+<meta name="description" content="kept"></head><body>
 <form><input type="hidden" name="csrf" value="MARKUP-TOKEN"><input type="hidden" id="dyn"><input name="q" value="visible"></form>
 <iframe id="f1" src="https://example.invalid/remote.html" width="300" height="100"></iframe>
 <iframe id="f2" srcdoc="<p>FRAME-DOC</p>"></iframe>
@@ -98,7 +117,10 @@ addEventListener('load', () => (${fn})());</script></body></html>`);
     await new Promise((ok) => chrome.on('exit', ok));
     assert.equal(await exit, 0);
     const html = readFileSync(info.out, 'utf8');
-    assert.doesNotMatch(html, /MARKUP-TOKEN|DYNAMIC-TOKEN|example\.invalid|FRAME-DOC|srcdoc/);
+    assert.doesNotMatch(html, /MARKUP-TOKEN|DYNAMIC-TOKEN|example\.invalid|FRAME-DOC|srcdoc|META-TOKEN|authenticity_token|XSRF-META|refresh/i);
+    assert.equal((html.match(/http-equiv=/gi) || []).length, 1);
+    assert.match(html, /<meta http-equiv="Content-Type" content="text\/html; charset=utf-8">/);
+    assert.match(html, /<meta name="description" content="kept">/);
     assert.match(html, /<input name="q" value="visible">/);
     assert.match(html, /<iframe id="f1" width="300" height="100"><\/iframe>/);
   } finally {

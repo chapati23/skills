@@ -139,8 +139,12 @@ async (endpoint) => {
   H.querySelectorAll("[data-cq-snap]").forEach((e) => e.removeAttribute("data-cq-snap"));
 
   // 4. No app code, no live styles twice, no base that moves the copy's URLs.
-  // a Content-Security-Policy <meta> would block the copy's own inline style and the annotation scripts
-  H.querySelectorAll("meta[http-equiv]").forEach((e) => { if (/^content-security-policy/i.test(e.httpEquiv)) e.remove(); });
+  // every http-equiv <meta> acts when the copy opens (a refresh navigates away, a Content-Security-Policy
+  // blocks the copy's own inline style and the annotation scripts); the Content-Type <meta> is added below.
+  // A CSRF or XSRF token <meta> (csrf-token, csrf-param) is a credential.
+  H.querySelectorAll("meta[http-equiv], meta[name]").forEach((e) => {
+    if (e.hasAttribute("http-equiv") || /csrf|xsrf/i.test(e.getAttribute("name"))) e.remove();
+  });
   H.querySelectorAll("script, style, base, link").forEach((e) => {
     if (e.tagName !== "LINK" || /(^|\s)(stylesheet|preload|modulepreload|prefetch|manifest|icon)(\s|$)/i.test(e.rel)) e.remove();
   });
