@@ -43,10 +43,11 @@ Then use one of these two ways.
 Copy one skill directory into the skills directory of your runtime, for example:
 
 ```bash
+mkdir -p ~/.claude/skills
 cp -R ~/code/skills/skills/wait-what ~/.claude/skills/
 ```
 
-Some skills link to each other: `show-me`, `architecture-diagram`, `design-me`, `design-review`, `impeccable` and `teach`. Copy them together.
+Some skills link to each other: `show-me`, `architecture-diagram`, `design-me`, `design-review`, `impeccable` and `teach`. Copy them together. The scripts of `factory-audit` import code from `ci-setup`: copy `ci-setup` with `factory-audit`.
 
 A copy does not update itself. Copy the directory again after you pull.
 

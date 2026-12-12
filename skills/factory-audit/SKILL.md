@@ -22,6 +22,10 @@ GitHub settings and CI runs of the repository, and you decide which checks
 GitHub requires before a merge. You rank what to add next. Then you sweep the
 prose rules of the repository and say which of them a tool could decide.
 
+The scripts import `ci-setup/scripts/lib/signals.mjs`, so the `ci-setup`
+skill directory must sit next to this one. Without it, `audit.mjs` stops with
+`ERR_MODULE_NOT_FOUND` before the audit starts.
+
 ## Terms
 
 - **Check**: one entry of the catalogue in `scripts/lib/catalogue.mjs`, such
