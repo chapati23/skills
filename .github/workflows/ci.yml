@@ -109,10 +109,14 @@ jobs:
     permissions:
       contents: read
     steps:
+      # fetch-depth 0 also fetches origin/<base branch>, which the ratchet
+      # below reads. A later "git fetch" step has no credentials, because the
+      # checkout does not keep them, and fails while the repository is private.
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
@@ -121,12 +125,6 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
-
-      - name: Fetch the base branch for the shell size ratchet
-        if: github.base_ref
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: git fetch --no-tags --depth=1 origin "$BASE_REF"
 
       - name: Check shell file and function sizes
         env:
