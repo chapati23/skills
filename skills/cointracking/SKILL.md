@@ -24,7 +24,7 @@ When writing reconciliation reports, include clickable block-explorer links for 
 python3 "<skill-root>/scripts/validate_report_links.py" report.md
 ```
 
-The validator rejects any EVM hex value of 6 to 64 digits (a full transaction hash, an address, or a fragment) that stands outside a Markdown link, and any explorer link whose transaction hash is not 64 digits.
+The validator rejects any EVM hex value of 6 to 64 digits (a full transaction hash, an address, or a fragment) that stands outside a link. A Markdown link, a plain URL and an autolink (`<https://...>`) all count as links. On an EVM explorer link, the value after `/tx/` must be a 64-digit hash, and the value after `/address/` or `/token/` must be a 40-digit address. On any other explorer path, the first `0x` value must be a full 40-digit address or a full 64-digit hash. The validator rejects truncated values everywhere. To name a wallet, link its explorer address page.
 
 ## Core Workflow
 
