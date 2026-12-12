@@ -1,0 +1,3 @@
+- name: flags (every flag true, minus the flags whose files do not exist yet)
+  id: flags
+  run: node .github/ci/classify.mjs --all --format github-output < /dev/null >> "$GITHUB_OUTPUT"

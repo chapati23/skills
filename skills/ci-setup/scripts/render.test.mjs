@@ -1,0 +1,1245 @@
+// Unit tests for render.mjs and lib/render-files.mjs. The workflow renderer and the invariant
+// checker are replaced through `deps`, so these tests isolate the repo-file logic.
+// pipeline.test.mjs covers the real renderers end to end.
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, test } from 'node:test';
+import { codeownersMatcher } from '../assets/ci/classify.mjs';
+import { GATE_MAP, LAYOUTS, MANAGED_HEADER, MANIFEST_SCHEMA, PROTECTED_PATHS } from './lib/constants.mjs';
+import { ownedHash } from './lib/owned-hash.mjs';
+import {
+  AGENTS_END, AGENTS_START, biomeJson, fill, findTokens, mergeAgentsMd, mergeClaudeMd,
+  renderRepoFiles, requiredKeys, TOOL_KEYS,
+} from './lib/render-files.mjs';
+import { actionsUsed, GITIGNORE_ENTRIES, main, missingGitignoreEntries, missingMiseTasks, REPORT_PATH } from './render.mjs';
+
+const roots = [];
+after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
+
+function tempDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'ci-setup-render-'));
+  roots.push(dir);
+  return dir;
+}
+
+const NOW = '2026-11-25T00:00:00Z';
+
+const VERSIONS = {
+  schema: 1, now: NOW, min_age_days: 14,
+  entries: {
+    'mise:mise': { version: '2026.11.6', published: '2026-11-10T00:00:00Z' },
+    'npm:pnpm': { version: '10.20.0', published: '2026-10-01T00:00:00Z' },
+    'ghrelease:gitleaks/gitleaks': { version: 'v8.30.1', published: '2026-10-01T00:00:00Z' },
+    'npm:markdownlint-cli2': { version: '0.19.0', published: '2026-10-01T00:00:00Z' },
+    'ghrelease:rhysd/actionlint': { version: 'v1.7.12', published: '2026-03-30T00:00:00Z' },
+    'ghrelease:zizmorcore/zizmor': { version: 'v1.32.0', published: '2026-11-02T00:00:00Z' },
+    'ghrelease:koalaman/shellcheck': { version: 'v0.11.0', published: '2026-01-01T00:00:00Z' },
+    'ghrelease:mvdan/sh': { version: 'v3.12.0', published: '2026-01-01T00:00:00Z' },
+    'npm:@biomejs/biome': { version: '2.6.7', published: '2026-11-11T00:00:00Z' },
+    'npm:typescript': { version: '6.0.3', published: '2026-10-14T00:00:00Z' },
+    'npm:vitest': { version: '4.2.0', published: '2026-10-30T00:00:00Z' },
+    'npm:jest-junit': { version: '16.0.0', published: '2026-06-01T00:00:00Z' },
+  },
+  too_new: { 'ghext:github/gh-actions-lock': { latest: 'v0.5.1', published: '2026-11-20T00:00:00Z' } },
+  unresolved: [],
+};
+
+function discovery({ shape = 'typescript', visibility = 'public', facts = {}, declared = [], agent = 'agent-bot', signals, repo = {} } = {}) {
+  const tsFacts = {
+    package_manager: 'pnpm', lockfile: 'pnpm-lock.yaml', lint: 'biome', tests: 'vitest',
+    e2e: 'playwright', ui: true, languages: ['typescript'], llm: false, scripts: ['build', 'test'],
+    node_version: '24', frameworks: ['react'], has_shell: false,
+  };
+  const base = shape === 'typescript' ? tsFacts : { languages: ['markdown'], has_shell: shape === 'docs-repo' };
+  return {
+    schema: 1,
+    repo: {
+      owner: 'octo', name: 'demo', full_name: 'octo/demo', visibility, owner_type: 'User',
+      default_branch: 'main', admin: true, fork: false, archived: false, plan: 'free', empty: false,
+      ...repo,
+    },
+    layout: visibility === 'public' ? LAYOUTS.PUBLIC : LAYOUTS.PRIVATE,
+    workflows: { existing: [], owned: [], unowned: [], edited_owned: [] },
+    stop: null,
+    signals: signals ?? (shape === 'typescript' ? ['package.json', 'pnpm-lock.yaml'] : []),
+    facts: { ...base, ...facts },
+    shape,
+    supported: true,
+    unsupported_reason: null,
+    declared_stack: declared,
+    needs_question: shape === 'empty' && declared.length === 0,
+    agent_account: { login: agent, candidates: agent ? [agent] : [] },
+  };
+}
+
+function fakeAssets() {
+  const dir = tempDir();
+  for (const f of ['classify.mjs', 'gate.mjs', 'test-baseline.mjs', 'lint-skills.mjs']) {
+    writeFileSync(join(dir, f), `// fake ${f}\nconst __dirname_like = '__NOT_A_TOKEN_IN_COPIED_ASSET__';\n`);
+  }
+  for (const shape of ['typescript', 'docs-repo']) {
+    mkdirSync(join(dir, 'config', shape), { recursive: true });
+    writeFileSync(join(dir, 'config', shape, 'classify.json'), JSON.stringify({ shape, gate: GATE_MAP[shape] }));
+    writeFileSync(join(dir, 'config', shape, 'classify.fixtures.json'), JSON.stringify({ shape, rows: [] }));
+  }
+  return dir;
+}
+
+const CI_YML = `${MANAGED_HEADER}
+name: ci
+jobs:
+  lint:
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/cache/restore@v5.0.0
+      - uses: jdx/mise-action@v5.2.7
+      - uses: "actions/checkout@v7.0.1"
+      - uses: ./local-action
+`;
+const NIGHTLY_YML = `${MANAGED_HEADER}\nname: nightly\njobs:\n  e2e:\n    steps:\n      - uses: actions/upload-artifact@v7.0.2\n`;
+
+function stubDeps({ invariantErrors = [], calls = [] } = {}) {
+  return {
+    assetsDir: fakeAssets(),
+    workflowKeys: () => ['action:actions/checkout', 'action:jdx/mise-action'],
+    renderWorkflows: ({ discovery: d, options }) => {
+      calls.push({ fn: 'renderWorkflows', options });
+      return {
+        files: new Map([['.github/workflows/ci.yml', CI_YML], ['.github/workflows/nightly.yml', NIGHTLY_YML]]),
+        jobs: {
+          layout: d.layout, shape: d.shape, list: [{ id: 'ci-ok', workflow: 'ci.yml', needs: [], flag: null, skippable: false }],
+          per_event: { docs_only: 3, source: 5, push: 6, nightly: 2 },
+          unproven: d.shape === 'empty' ? ['test'] : [],
+        },
+      };
+    },
+    checkInvariants: ({ files }) => {
+      calls.push({ fn: 'checkInvariants', paths: [...files.keys()] });
+      return { errors: invariantErrors, warnings: [] };
+    },
+  };
+}
+
+async function run(disc, extra = [], { repoFiles = {}, deps = stubDeps(), work = tempDir() } = {}) {
+  const repoDir = join(work, 'repo');
+  const outDir = join(work, 'out');
+  mkdirSync(repoDir, { recursive: true });
+  for (const [p, c] of Object.entries(repoFiles)) {
+    mkdirSync(join(repoDir, p, '..'), { recursive: true });
+    writeFileSync(join(repoDir, p), c);
+  }
+  writeFileSync(join(work, 'd.json'), JSON.stringify(disc));
+  writeFileSync(join(work, 'v.json'), JSON.stringify(VERSIONS));
+  const stdout = [];
+  const stderr = [];
+  const code = await main(['render', '--discovery', join(work, 'd.json'), '--versions', join(work, 'v.json'),
+    '--out', outDir, '--repo-dir', repoDir, '--now', NOW, '--skill-version', '0.1.0', ...extra],
+  { deps, out: (s) => stdout.push(s), err: (s) => stderr.push(s) });
+  const read = (p) => (existsSync(join(outDir, p)) ? readFileSync(join(outDir, p), 'utf8') : null);
+  const report = read(REPORT_PATH) ? JSON.parse(read(REPORT_PATH)) : null;
+  const manifest = read('.github/ci-setup.json') ? JSON.parse(read('.github/ci-setup.json')) : null;
+  return { code, outDir, read, report, manifest, stdout, stderr: stderr.join('\n') };
+}
+
+function listFiles(dir, prefix = '') {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) out.push(...listFiles(p, `${prefix}${name}/`));
+    else out.push(`${prefix}${name}`);
+  }
+  return out;
+}
+
+function assertNoTokens(outDir) {
+  for (const rel of listFiles(outDir)) {
+    if (/^\.github\/ci\/(classify|gate|test-baseline|lint-skills)\.mjs$/.test(rel)) continue;
+    const tokens = findTokens(readFileSync(join(outDir, rel), 'utf8'));
+    assert.deepEqual(tokens, [], `${rel} has unreplaced tokens`);
+  }
+}
+
+describe('render: typescript, public layout, lockfile mode', async () => {
+  const r = await run(discovery());
+  test('exits 0 and writes no unreplaced token', () => {
+    assert.equal(r.code, 0, r.stderr);
+    assertNoTokens(r.outDir);
+  });
+  test('mise.toml pins tools and defines every GATE_MAP task and the aggregates', () => {
+    const mise = r.read('mise.toml');
+    assert.match(mise, /^min_version = "2026\.11\.6"$/m);
+    assert.match(mise, /^node = "24"$/m);
+    assert.match(mise, /^pnpm = "10\.20\.0"$/m);
+    assert.match(mise, /^gitleaks = "8\.30\.1"$/m);
+    assert.match(mise, /^actionlint = "1\.7\.12"$/m);
+    assert.match(mise, /^zizmor = "1\.32\.0"$/m);
+    const tasks = new Set(Object.values(GATE_MAP.typescript).flat());
+    assert.deepEqual(missingMiseTasks(mise, [...tasks, 'check:base', 'check:stack', 'check:fast', 'check']), []);
+    assert.match(mise, /\[tasks\.check\]\ndescription = "[^"]+"\nrun = "node \.github\/ci\/gate\.mjs"/);
+    assert.match(mise, /\[tasks\."check:base"\][^[]*run = \["mise run secrets", "mise run lint-docs", "mise run lint-workflows"\]/);
+    assert.match(mise, /\[tasks\."check:stack"\][^[]*run = \["mise run install", "mise run lint", "mise run typecheck", "mise run test", "mise run test-integration", "mise run test-baseline", "mise run build"\]/);
+    assert.match(mise, /run = \["actionlint", "zizmor --offline \.github\/workflows", "gh actions-lock --verify"\]/);
+    assert.match(mise, /vitest run --project unit --passWithNoTests --reporter=default --reporter=github-actions --reporter=junit --outputFile\.junit=reports\/junit-unit\.xml/);
+  });
+  test('every Node tool in a mise task runs through pnpm exec', () => {
+    const runs = r.read('mise.toml').split('\n').filter((l) => l.startsWith('run ='));
+    for (const tool of ['biome', 'tsc', 'vitest', 'playwright']) {
+      const lines = runs.filter((l) => new RegExp(`\\b${tool}\\b`).test(l));
+      assert.ok(lines.length > 0, `${tool} task present`);
+      for (const l of lines) assert.match(l, new RegExp(`pnpm exec ${tool}\\b`), l);
+    }
+  });
+  test('biome.json: vcs settings and domains from facts', () => {
+    const biome = JSON.parse(r.read('biome.json'));
+    assert.deepEqual(biome.vcs, { enabled: true, clientKind: 'git', useIgnoreFile: true });
+    assert.equal(biome.$schema, 'https://biomejs.dev/schemas/2.6.7/schema.json');
+    assert.deepEqual(biome.linter.domains, { react: 'recommended', test: 'recommended', playwright: 'recommended' });
+    // Biome 2.6 warns on `rules.recommended` and on a `dir/**` ignore, and the lint task fails on
+    // warnings; `.mise/locks/` holds the committed mise lock sidecars, which Biome must not format
+    // (`.mise/tasks/` stays linted).
+    assert.deepEqual(biome.linter.rules, { preset: 'recommended' });
+    assert.deepEqual(biome.files.includes, ['**', '!.github', '!.mise/locks']);
+    assert.match(r.read('biome.json'), /^\t"vcs": \{$/m);
+  });
+  test('vitest.config.ts defines projects unit and integration', () => {
+    const v = r.read('vitest.config.ts');
+    assert.match(v, /name: "unit"/);
+    assert.match(v, /name: "integration"/);
+    // The test tasks pass the reporters; the config sets none (X4).
+    assert.doesNotMatch(v, /reporters:/);
+  });
+  test('vitest.config.ts matches *.test.* only: Playwright specs (*.spec.ts) are not Vitest tests', () => {
+    const v = r.read('vitest.config.ts');
+    const includes = [...v.matchAll(/include: \[([\s\S]*?)\]/g)].map((m) => m[1]).join('\n');
+    assert.match(includes, /\.test\./);
+    assert.doesNotMatch(includes, /spec/);
+    // Playwright's default scaffold is tests/example.spec.ts; it must stay out of both projects.
+    assert.doesNotMatch(v, /\{test,spec\}|\{spec,test\}/);
+  });
+  test('dependabot.yml: github-actions and npm, cooldown 7, no reviewers', () => {
+    const d = r.read('.github/dependabot.yml');
+    assert.match(d, /package-ecosystem: github-actions/);
+    assert.match(d, /package-ecosystem: npm/);
+    assert.equal(d.match(/default-days: 7/g).length, 2);
+    assert.doesNotMatch(d, /reviewers/);
+    assert.match(d, /groups:/);
+  });
+  test('CODEOWNERS lists protected paths for the owner and never the Agent account', () => {
+    const c = r.read('.github/CODEOWNERS');
+    assert.match(c, /^\/\.github\/\s+@octo$/m);
+    assert.match(c, /^biome\.json\*\s+@octo$/m);
+    assert.match(c, /^vitest\.config\.\*\s+@octo$/m);
+    assert.doesNotMatch(c, /ruff\.toml/);
+    assert.doesNotMatch(c, /agent-bot/);
+  });
+  test('SECURITY.md exists on a public repo', () => {
+    assert.match(r.read('SECURITY.md'), /github\.com\/octo\/demo\/security\/advisories\/new/);
+  });
+  test('AGENTS.md section, CLAUDE.md and seeds', () => {
+    const a = r.read('AGENTS.md');
+    assert.ok(a.includes(AGENTS_START) && a.includes(AGENTS_END));
+    assert.match(a, /## Build and test commands/);
+    assert.match(a, /`mise run check`/);
+    assert.match(a, /Never run `gh actions-lock`/);
+    assert.match(a, /`\[skip ci\]`/);
+    assert.match(a, /gh run rerun <id>/);
+    // --all skips a task whose flag the Classifier forces off; CODEOWNERS may live at the root
+    // or in docs/ when render kept an existing file.
+    assert.match(a, /`node \.github\/ci\/gate\.mjs --all`\. It skips a task whose Change flag the Classifier forces off/);
+    assert.match(a, /protected path in the repository CODEOWNERS file/);
+    assert.doesNotMatch(a, /`\.github\/CODEOWNERS`/);
+    assert.doesNotMatch(a, /runs every task/);
+    assert.equal(r.read('CLAUDE.md'), '@AGENTS.md\n');
+    assert.match(r.read('.gitleaks.toml'), /\[extend\]\nuseDefault = true/);
+    assert.equal(JSON.parse(r.read('.github/ci/test-baseline.json')).schema, 1);
+    assert.deepEqual(JSON.parse(r.read('.github/ci/quarantine.json')).tests, []);
+  });
+  test('classifier assets copied for the stack', () => {
+    assert.equal(JSON.parse(r.read('.github/ci/classify.json')).shape, 'typescript');
+    assert.ok(r.read('.github/ci/classify.fixtures.json'));
+    for (const f of ['classify.mjs', 'gate.mjs', 'test-baseline.mjs']) assert.ok(r.read(`.github/ci/${f}`), f);
+    assert.equal(r.read('.github/ci/lint-skills.mjs'), null);
+  });
+  test('manifest: schema 3, owned hashes of workflows only, seeded list', () => {
+    const m = r.manifest;
+    assert.equal(m.schema, MANIFEST_SCHEMA);
+    assert.equal(m.skill_version, '0.1.0');
+    assert.equal(m.generated_at, NOW);
+    assert.equal(m.layout, LAYOUTS.PUBLIC);
+    assert.deepEqual(m.required_contexts, [{ context: 'ci-ok', integration_id: 15368 }]);
+    assert.deepEqual(m.pinning, { mode: 'lockfile', gh_actions_lock: 'v0.4.1', lock_schema: 'v0.0.3', lock_path: '.github/workflows/actions.lock' });
+    const sha = `sha256:${ownedHash(CI_YML)}`;
+    assert.deepEqual(Object.keys(m.owned_files).sort(), ['.github/workflows/ci.yml', '.github/workflows/nightly.yml']);
+    assert.equal(m.owned_files['.github/workflows/ci.yml'], sha);
+    assert.ok(m.seeded_files.includes('mise.toml'));
+    assert.ok(!m.seeded_files.includes('.github/workflows/ci.yml'));
+    assert.deepEqual(m.unavailable, []);
+    assert.deepEqual(Object.keys(m.timeouts), ['classify', 'lint', 'test', 'e2e', 'workflows', 'ci-ok']);
+    assert.equal(m.agent_account.login, 'agent-bot');
+  });
+  test('render report: jobs, actions_used, too_new, skipped_existing', () => {
+    assert.deepEqual(r.report.actions_used, ['actions/cache', 'actions/checkout', 'actions/upload-artifact', 'jdx/mise-action']);
+    assert.ok(r.report.too_new['ghext:github/gh-actions-lock']);
+    assert.deepEqual(r.report.skipped_existing, []);
+    assert.equal(r.report.per_event.source, 5);
+    assert.deepEqual(r.report.unavailable, []);
+    assert.ok(Array.isArray(r.report.decisions));
+  });
+});
+
+describe('render: typescript, private layout, sha mode', async () => {
+  const r = await run(discovery({ visibility: 'private' }), ['--pinning', 'sha']);
+  test('no SECURITY.md, no gh actions-lock, unavailable list', () => {
+    assert.equal(r.code, 0, r.stderr);
+    assertNoTokens(r.outDir);
+    assert.equal(r.read('SECURITY.md'), null);
+    assert.doesNotMatch(r.read('mise.toml'), /gh actions-lock/);
+    assert.doesNotMatch(r.read('AGENTS.md'), /gh actions-lock/);
+    assert.match(r.read('AGENTS.md'), /full commit SHA/);
+    assert.equal(r.manifest.pinning.mode, 'sha');
+    assert.ok(r.manifest.unavailable.includes('rulesets'));
+    assert.ok(r.report.unavailable.includes('code scanning'));
+    assert.deepEqual(Object.keys(r.manifest.timeouts), ['check', 'e2e', 'ci-ok']);
+  });
+});
+
+describe('render: docs-repo shape', async () => {
+  for (const visibility of ['public', 'private']) {
+    const r = await run(discovery({ shape: 'docs-repo', visibility }));
+    test(`${visibility}: docs tasks, no TypeScript files`, () => {
+      assert.equal(r.code, 0, r.stderr);
+      assertNoTokens(r.outDir);
+      const mise = r.read('mise.toml');
+      assert.deepEqual(missingMiseTasks(mise, [...Object.values(GATE_MAP['docs-repo']).flat(), 'check:base', 'check:stack', 'check:fast', 'check']), []);
+      assert.deepEqual(missingMiseTasks(mise, ['install', 'typecheck']), ['install', 'typecheck']);
+      assert.match(mise, /^shellcheck = "0\.11\.0"$/m);
+      assert.match(mise, /^shfmt = "3\.12\.0"$/m);
+      assert.match(mise, /\[tasks\."check:stack"\][^[]*run = \["mise run lint-shell", "mise run lint-skills"\]/);
+      assert.equal(r.read('biome.json'), null);
+      assert.equal(r.read('vitest.config.ts'), null);
+      assert.doesNotMatch(r.read('.github/dependabot.yml'), /npm/);
+      assert.doesNotMatch(r.read('.github/CODEOWNERS'), /biome/);
+      assert.ok(r.read('.github/ci/lint-skills.mjs'));
+      assert.equal(JSON.parse(r.read('.github/ci/classify.json')).shape, 'docs-repo');
+      assert.equal(r.read('SECURITY.md') !== null, visibility === 'public');
+      assert.ok(!r.report.decisions.some((d) => d.key === 'unchecked_code'));
+    });
+  }
+
+  test('a Declared docs stack on a repo that holds code adds the needs_review decision unchecked_code', async () => {
+    const disc = discovery({ shape: 'docs-repo', declared: ['docs'], facts: { weak_languages: ['python', 'typescript'] } });
+    const r = await run({ ...disc, detected_shape: 'typescript' });
+    assert.equal(r.code, 0, r.stderr);
+    const d = r.report.decisions.find((x) => x.key === 'unchecked_code');
+    assert.ok(d && d.needs_review, 'no unchecked_code decision');
+    assert.match(d.value, /python, typescript/);
+    assert.deepEqual(r.manifest.declared_stack, ['docs']);
+    assert.deepEqual(r.manifest.acknowledged_languages, ['python', 'typescript']);
+    assert.match(d.value, /does not warn about python, typescript$/);
+    // No known language (detected shape "other"): the decision makes no claim about the Classifier.
+    const other = await run({ ...discovery({ shape: 'docs-repo', declared: ['docs'] }), detected_shape: 'other' });
+    const o = other.report.decisions.find((x) => x.key === 'unchecked_code');
+    assert.ok(o && o.needs_review, 'no unchecked_code decision for shape other');
+    assert.doesNotMatch(o.value, /Classifier/);
+  });
+});
+
+describe('render: empty repo', async () => {
+  test('without a Declared stack exits 3 and writes nothing', async () => {
+    const r = await run(discovery({ shape: 'empty', signals: [] }));
+    assert.equal(r.code, 3);
+    assert.equal(r.report, null);
+  });
+  const r = await run(discovery({ shape: 'empty', signals: ['README.md'] }), ['--declared', 'typescript,docs']);
+  test('--declared typescript,docs builds the TypeScript stack', () => {
+    assert.equal(r.code, 0, r.stderr);
+    assertNoTokens(r.outDir);
+    assert.match(r.read('mise.toml'), /pnpm install --frozen-lockfile/);
+    assert.match(r.read('mise.toml'), /pnpm run --if-present build/);
+    assert.ok(r.read('biome.json'));
+    assert.ok(r.read('vitest.config.ts'));
+    assert.match(r.read('.github/dependabot.yml'), /package-ecosystem: npm/);
+    assert.deepEqual(r.manifest.declared_stack, ['typescript', 'docs']);
+    assert.equal(r.manifest.stack, 'typescript');
+    assert.deepEqual(r.manifest.unproven_jobs, ['test']);
+    assert.deepEqual(r.report.unproven, ['test']);
+  });
+  test('a Declared stack with python is a precondition failure', async () => {
+    const p = await run(discovery({ shape: 'empty' }), ['--declared', 'python']);
+    assert.equal(p.code, 3);
+  });
+});
+
+describe('render: existing files in the repo', async () => {
+  const agents = '# Project rules\n\nKeep it short.\n';
+  const r = await run(discovery(), [], {
+    repoFiles: { 'AGENTS.md': agents, 'CLAUDE.md': '# Claude\n', 'mise.toml': '[tools]\nnode = "24"\n\n[tasks.lint]\nrun = "x"\n\n[tasks."check:base"]\nrun = "y"\n', 'biome.json': '{}\n', 'vitest.config.mts': 'export default {}\n' },
+  });
+  test('seeded files are never overwritten', () => {
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.read('mise.toml'), null);
+    assert.equal(r.read('biome.json'), null);
+    assert.equal(r.read('vitest.config.ts'), null);
+    assert.deepEqual(r.report.skipped_existing, ['biome.json', 'mise.toml']);
+    const d = r.report.decisions.find((x) => x.key === 'mise.toml');
+    assert.match(d.value, /lacks the tasks secrets, lint-docs, lint-workflows, install, typecheck/);
+    assert.doesNotMatch(d.value, / lint,|check:base/);
+    assert.equal(d.needs_review, true);
+    assert.ok(r.report.decisions.find((x) => x.key === 'vitest_config' && /kept vitest\.config\.mts/.test(x.value)));
+    assert.ok(r.manifest.seeded_files.includes('mise.toml'));
+  });
+  test('AGENTS.md gets the section appended; CLAUDE.md gets @AGENTS.md', () => {
+    const a = r.read('AGENTS.md');
+    assert.ok(a.startsWith(agents));
+    assert.ok(a.includes(AGENTS_START));
+    assert.equal(r.read('CLAUDE.md'), '# Claude\n@AGENTS.md\n');
+    assert.deepEqual(r.report.merged_existing, ['AGENTS.md', 'CLAUDE.md']);
+  });
+  test('a second run replaces the section between its markers and skips CLAUDE.md', async () => {
+    const first = r.read('AGENTS.md').replace('## Build and test commands', '## Old heading');
+    const again = await run(discovery(), ['--pinning', 'sha'], {
+      repoFiles: { 'AGENTS.md': `${first}\n## After\n\nTail text.\n`, 'CLAUDE.md': '# Claude\n@AGENTS.md\n' },
+    });
+    assert.equal(again.code, 0, again.stderr);
+    const a = again.read('AGENTS.md');
+    assert.equal(a.split(AGENTS_START).length, 2);
+    assert.doesNotMatch(a, /Old heading/);
+    assert.match(a, /full commit SHA/);
+    assert.match(a, /## After\n\nTail text\.\n$/);
+    assert.ok(a.startsWith(agents));
+    assert.equal(again.read('CLAUDE.md'), null);
+    assert.ok(again.report.skipped_existing.includes('CLAUDE.md'));
+  });
+});
+
+describe('render: ESLint present', async () => {
+  const d = discovery({ facts: { lint: 'eslint' } });
+  const r = await run(d);
+  test('keeps ESLint, writes no biome.json, records the decision', () => {
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.read('biome.json'), null);
+    assert.match(r.read('mise.toml'), /run = "pnpm exec eslint --max-warnings 0 \."/);
+    assert.doesNotMatch(r.read('mise.toml'), /biome/);
+    assert.ok(r.report.decisions.some((x) => x.key === 'lint' && /eslint kept/.test(x.value)));
+    assert.ok(!requiredKeys({ discovery: d }).includes(TOOL_KEYS.biome));
+  });
+});
+
+describe('render: failures', async () => {
+  test('an invariant error exits 1, lists every error and writes no repo file', async () => {
+    const deps = stubDeps({ invariantErrors: [{ rule: 'r1', file: 'a', message: 'm1' }, { rule: 'r2', file: 'b', message: 'm2' }] });
+    const r = await run(discovery(), [], { deps });
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /r1: a: m1/);
+    assert.match(r.stderr, /r2: b: m2/);
+    assert.equal(r.read('mise.toml'), null);
+    assert.equal(r.report.errors.length, 2);
+  });
+  test('invariants see the rendered workflows, repo files and the manifest', async () => {
+    const calls = [];
+    await run(discovery(), [], { deps: stubDeps({ calls }) });
+    const inv = calls.find((c) => c.fn === 'checkInvariants');
+    for (const p of ['.github/workflows/ci.yml', 'mise.toml', '.github/ci-setup.json']) assert.ok(inv.paths.includes(p), p);
+    const wf = calls.find((c) => c.fn === 'renderWorkflows');
+    assert.equal(wf.options.pinning, 'lockfile');
+    assert.equal(wf.options.owner_login, 'octo');
+    assert.equal(wf.options.agent_login, 'agent-bot');
+  });
+  test('the Agent account as owner is refused', async () => {
+    const r = await run(discovery(), ['--owner', 'agent-bot']);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /must not be the code owner/);
+  });
+  test('a discovery stop exits 3', async () => {
+    const r = await run({ ...discovery(), stop: { code: 'existing-ci', message: 'has CI', details: [] } });
+    assert.equal(r.code, 3);
+  });
+  test('bad usage exits 2', async () => {
+    const err = [];
+    assert.equal(await main(['render'], { deps: stubDeps(), out: () => {}, err: (s) => err.push(s) }), 2);
+    assert.equal(await main(['bogus'], { deps: stubDeps(), out: () => {}, err: () => {} }), 2);
+    assert.equal(await main(['render', '--nope', 'x'], { deps: stubDeps(), out: () => {}, err: () => {} }), 2);
+  });
+  test('a missing version entry fails with the key', () => {
+    const v = { ...VERSIONS, entries: { ...VERSIONS.entries } };
+    delete v.entries['npm:pnpm'];
+    assert.throws(() => renderRepoFiles({ discovery: discovery(), versions: v, options: { now: NOW, assets_dir: fakeAssets() } }), /npm:pnpm/);
+  });
+});
+
+describe('render spec', () => {
+  test('prints the union of workflow and file keys', async () => {
+    const work = tempDir();
+    writeFileSync(join(work, 'd.json'), JSON.stringify(discovery()));
+    const out = [];
+    const code = await main(['spec', '--discovery', join(work, 'd.json')], { deps: stubDeps(), out: (s) => out.push(s), err: () => {} });
+    assert.equal(code, 0);
+    const spec = JSON.parse(out.join(''));
+    assert.ok(spec.keys.includes('action:actions/checkout'));
+    assert.ok(spec.keys.includes('npm:@biomejs/biome'));
+    assert.ok(spec.keys.includes('mise:mise'));
+    assert.deepEqual(spec.keys, [...spec.keys].sort());
+  });
+  test('docs-repo keys include shellcheck and shfmt, not pnpm', () => {
+    const keys = requiredKeys({ discovery: discovery({ shape: 'docs-repo' }) });
+    assert.ok(keys.includes(TOOL_KEYS.shellcheck) && keys.includes(TOOL_KEYS.shfmt));
+    assert.ok(!keys.includes(TOOL_KEYS.pnpm));
+  });
+});
+
+describe('render-files helpers', () => {
+  test('fill throws on an unknown or unreplaced placeholder', () => {
+    assert.equal(fill('a __X__ b', { X: 1 }), 'a 1 b');
+    assert.throws(() => fill('a __Y__', { X: 1 }), /no value for placeholder __Y__/);
+    assert.throws(() => fill('a __X__', { X: '__Z__' }), /unreplaced placeholder __Z__/);
+  });
+  test('every template token is filled for both stacks and both pinning modes', () => {
+    for (const shape of ['typescript', 'docs-repo']) {
+      for (const pinning of ['lockfile', 'sha']) {
+        const { files } = renderRepoFiles({ discovery: discovery({ shape }), versions: VERSIONS, options: { now: NOW, pinning, assets_dir: fakeAssets() } });
+        for (const [p, text] of files) {
+          if (p.startsWith('.github/ci/') && p.endsWith('.mjs')) continue;
+          assert.deepEqual(findTokens(text), [], `${shape}/${pinning}: ${p}`);
+        }
+      }
+    }
+  });
+  test('mergeAgentsMd rejects a broken marker pair', () => {
+    assert.throws(() => mergeAgentsMd(`x\n${AGENTS_START}\nno end\n`, 'S'), /broken/);
+  });
+  test('mergeClaudeMd adds the import only when missing', () => {
+    assert.equal(mergeClaudeMd(null), '@AGENTS.md\n');
+    assert.equal(mergeClaudeMd('a'), 'a\n@AGENTS.md\n');
+    assert.equal(mergeClaudeMd('x\n@AGENTS.md\n'), null);
+  });
+  test('biomeJson keeps primitive arrays inline and expands objects', () => {
+    assert.equal(biomeJson({ a: [1, 'b'], c: { d: true } }), '{\n\t"a": [1, "b"],\n\t"c": {\n\t\t"d": true\n\t}\n}');
+  });
+  test('actionsUsed skips local and docker refs', () => {
+    assert.deepEqual(actionsUsed(new Map([['x', CI_YML]])), ['actions/cache', 'actions/checkout', 'jdx/mise-action']);
+  });
+  test('npm repos use npm commands and no pnpm tool', () => {
+    const { files } = renderRepoFiles({ discovery: discovery({ facts: { package_manager: 'npm' } }), versions: VERSIONS, options: { now: NOW, assets_dir: fakeAssets() } });
+    const mise = files.get('mise.toml');
+    assert.match(mise, /run = "npm ci"/);
+    assert.match(mise, /npm exec --no -- tsc --noEmit/);
+    assert.doesNotMatch(mise, /npm exec -- /);
+    assert.doesNotMatch(mise, /^pnpm = /m);
+  });
+  test('next implies the next and react Biome domains', () => {
+    const { files } = renderRepoFiles({ discovery: discovery({ facts: { frameworks: ['next'], e2e: null } }), versions: VERSIONS, options: { now: NOW, assets_dir: fakeAssets() } });
+    assert.deepEqual(JSON.parse(files.get('biome.json')).linter.domains, { next: 'recommended', react: 'recommended', test: 'recommended' });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Review fixes (render agent)
+
+// markdownlint-cli2 from PATH, or null. The test that needs it skips without it. `--help`
+// exits 2 and prints its version banner; a shim that cannot start the tool prints no banner.
+// MISE_OFFLINE keeps a mise shim from downloading a tool: the tests use no network.
+const MD_ENV = { ...process.env, MISE_OFFLINE: '1' };
+function markdownlintBin() {
+  const r = spawnSync('markdownlint-cli2', ['--help'], { encoding: 'utf8', env: MD_ENV, timeout: 30_000, killSignal: 'SIGKILL' });
+  return r.error || !/^markdownlint-cli2 v\d/m.test(r.stdout ?? '') ? null : 'markdownlint-cli2';
+}
+
+describe('render: seeded markdownlint config (F2, F46)', async () => {
+  const r = await run(discovery());
+  test('.markdownlint-cli2.yaml reads .gitignore and turns off MD013 and MD041; it is protected', () => {
+    assert.equal(r.code, 0, r.stderr);
+    const cfg = r.read('.markdownlint-cli2.yaml');
+    assert.match(cfg, /^gitignore: true$/m);
+    assert.match(cfg, /^ {2}MD013: false$/m);
+    assert.match(cfg, /^ {2}MD041: false$/m);
+    assert.ok(r.manifest.seeded_files.includes('.markdownlint-cli2.yaml'));
+    assert.ok(r.manifest.protected_paths.some((p) => codeownersMatcher(p)('.markdownlint-cli2.yaml')));
+    assert.match(r.read('.github/CODEOWNERS'), /^\.markdownlint-cli2\.\*\s+@octo$/m);
+  });
+  test('lint-docs excludes every nested node_modules', () => {
+    assert.match(r.read('mise.toml'), /run = "markdownlint-cli2 '\*\*\/\*\.md' '#\*\*\/node_modules'"/);
+  });
+  test('the rendered Markdown passes markdownlint-cli2 (skips when it is not on PATH)', (t) => {
+    const bin = markdownlintBin();
+    if (!bin) { t.skip('markdownlint-cli2 is not on PATH'); return; }
+    const lint = spawnSync(bin, ['**/*.md', '#**/node_modules'], { cwd: r.outDir, encoding: 'utf8', env: MD_ENV, timeout: 60_000, killSignal: 'SIGKILL' });
+    assert.equal(lint.status, 0, `${lint.stdout}\n${lint.stderr}`);
+  });
+});
+
+describe('render: the output directory (F3)', async () => {
+  test('a rerun removes files of the earlier run and `written` lists every file on disk', async () => {
+    const work = tempDir();
+    const first = await run(discovery(), [], { work });
+    assert.equal(first.code, 0, first.stderr);
+    assert.ok(first.read('biome.json'));
+    const second = await run(discovery(), [], { work, repoFiles: { 'biome.json': '{}\n' } });
+    assert.equal(second.code, 0, second.stderr);
+    assert.equal(second.read('biome.json'), null, 'the stale staged biome.json is gone');
+    assert.ok(second.report.skipped_existing.includes('biome.json'));
+    const onDisk = listFiles(second.outDir).filter((p) => p !== REPORT_PATH).sort();
+    assert.deepEqual(second.report.written, onDisk);
+  });
+  test('an --out that contains --repo-dir is refused with exit 2', async () => {
+    const work = tempDir();
+    mkdirSync(join(work, 'repo'), { recursive: true });
+    writeFileSync(join(work, 'repo', 'keep.txt'), 'keep\n');
+    writeFileSync(join(work, 'd.json'), JSON.stringify(discovery()));
+    writeFileSync(join(work, 'v.json'), JSON.stringify(VERSIONS));
+    const err = [];
+    const code = await main(['render', '--discovery', join(work, 'd.json'), '--versions', join(work, 'v.json'),
+      '--out', work, '--repo-dir', join(work, 'repo'), '--now', NOW],
+    { deps: stubDeps(), out: () => {}, err: (s) => err.push(s) });
+    assert.equal(code, 2);
+    assert.match(err.join('\n'), /equals or contains --repo-dir/);
+    assert.ok(existsSync(join(work, 'repo', 'keep.txt')));
+  });
+  test('a non-empty --out without a render report is refused with exit 2', async () => {
+    const work = tempDir();
+    mkdirSync(join(work, 'out'), { recursive: true });
+    writeFileSync(join(work, 'out', 'notes.txt'), 'mine\n');
+    const r = await run(discovery(), [], { work });
+    assert.equal(r.code, 2);
+    assert.match(r.stderr, /holds files but no/);
+    assert.ok(existsSync(join(work, 'out', 'notes.txt')));
+  });
+});
+
+describe('render: dev_dependencies (F6, F15)', async () => {
+  test('lists every tool the tasks call that package.json lacks, with its version', async () => {
+    const pkg = JSON.stringify({ devDependencies: { typescript: '6.0.3' } });
+    const r = await run(discovery(), [], { repoFiles: { 'package.json': pkg } });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(r.report.dev_dependencies.map((d) => [d.name, d.version]), [['@biomejs/biome', '2.6.7'], ['vitest', '4.2.0']]);
+    for (const d of r.report.dev_dependencies) assert.ok(d.reason);
+  });
+  test('an empty repo with a Declared typescript stack is dormant: no dev_dependencies (X1)', async () => {
+    const r = await run(discovery({ shape: 'empty', signals: ['README.md'] }), ['--declared', 'typescript'], { repoFiles: { 'README.md': '# demo\n' } });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(r.report.dev_dependencies, []);
+    assert.equal(r.report.dormant_stack, true);
+    assert.ok(r.report.decisions.some((d) => d.key === 'dormant_stack'));
+  });
+  test('a repo with a package.json that lacks Biome lists it and is not dormant (X1)', async () => {
+    const pkg = JSON.stringify({ devDependencies: { typescript: '6.0.3', vitest: '4.2.0' } });
+    const r = await run(discovery(), [], { repoFiles: { 'package.json': pkg } });
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(r.report.dev_dependencies.map((d) => d.name), ['@biomejs/biome']);
+    assert.equal(r.report.dormant_stack, false);
+    assert.ok(!r.report.decisions.some((d) => d.key === 'dormant_stack'));
+  });
+  test('an empty-shape repo that already has a root package.json is not dormant', async () => {
+    const r = await run(discovery({ shape: 'empty', signals: [] }), ['--declared', 'typescript'], { repoFiles: { 'package.json': '{}' } });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.report.dormant_stack, false);
+    assert.deepEqual(r.report.dev_dependencies.map((d) => d.name), ['@biomejs/biome', 'typescript', 'vitest']);
+  });
+  test('a repo that has every tool needs none; docs-repo needs none', async () => {
+    const pkg = JSON.stringify({ devDependencies: { '@biomejs/biome': '2.6.7', typescript: '6.0.3', vitest: '4.2.0' } });
+    const r = await run(discovery(), [], { repoFiles: { 'package.json': pkg } });
+    assert.deepEqual(r.report.dev_dependencies, []);
+    const d = await run(discovery({ shape: 'docs-repo' }));
+    assert.deepEqual(d.report.dev_dependencies, []);
+  });
+  test('spec asks for the dev tool versions', () => {
+    const keys = requiredKeys({ discovery: discovery() });
+    assert.ok(keys.includes('npm:typescript') && keys.includes('npm:vitest'));
+    assert.ok(requiredKeys({ discovery: discovery({ facts: { tests: 'jest' } }) }).includes('npm:jest-junit'));
+  });
+  test('Jest tasks write JUnit XML to reports/ and jest-junit is listed', async () => {
+    const pkg = JSON.stringify({ devDependencies: { jest: '^30.0.0', typescript: '6.0.3', '@biomejs/biome': '2.6.7' } });
+    const r = await run(discovery({ facts: { tests: 'jest' } }), [], { repoFiles: { 'package.json': pkg } });
+    assert.equal(r.code, 0, r.stderr);
+    const mise = r.read('mise.toml');
+    assert.match(mise, /run = "JEST_JUNIT_OUTPUT_DIR=reports JEST_JUNIT_OUTPUT_NAME=junit-unit\.xml pnpm exec jest --ci --reporters=default --reporters=jest-junit --passWithNoTests --testPathIgnorePatterns integration"/);
+    assert.match(mise, /JEST_JUNIT_OUTPUT_NAME=junit-integration\.xml pnpm exec jest --ci --reporters=default --reporters=jest-junit --passWithNoTests --testPathPatterns integration"/);
+    assert.deepEqual(r.report.dev_dependencies.map((d) => [d.name, d.version]), [['jest-junit', '16.0.0']]);
+  });
+  // X4, X1: each test command enables its JUnit reporter and passes with no tests, for both
+  // package managers and both runners.
+  for (const pm of ['pnpm', 'npm']) {
+    const exec = pm === 'npm' ? 'npm exec --no --' : 'pnpm exec';
+    test(`${pm} + Vitest: both test tasks set the reporters and --passWithNoTests`, () => {
+      const { files } = renderRepoFiles({ discovery: discovery({ facts: { package_manager: pm } }), versions: VERSIONS, options: { now: NOW, assets_dir: fakeAssets() } });
+      const runs = files.get('mise.toml').split('\n').filter((l) => /\bvitest run\b/.test(l));
+      assert.equal(runs.length, 2);
+      for (const [project, report] of [['unit', 'junit-unit'], ['integration', 'junit-integration']]) {
+        assert.ok(runs.includes(`run = "${exec} vitest run --project ${project} --passWithNoTests --reporter=default --reporter=github-actions --reporter=junit --outputFile.junit=reports/${report}.xml"`), runs.join('\n'));
+      }
+    });
+    test(`${pm} + Jest: both test tasks set the reporters and --passWithNoTests`, () => {
+      const { files } = renderRepoFiles({ discovery: discovery({ facts: { package_manager: pm, tests: 'jest' } }), versions: VERSIONS, options: { now: NOW, assets_dir: fakeAssets(), package_json: { devDependencies: { jest: '30.0.0' } } } });
+      const runs = files.get('mise.toml').split('\n').filter((l) => /\bjest --ci\b/.test(l));
+      assert.equal(runs.length, 2);
+      for (const l of runs) {
+        assert.ok(l.includes(`${exec} jest --ci --reporters=default --reporters=jest-junit --passWithNoTests `), l);
+      }
+    });
+  }
+  test('a kept Vitest config needs no reporter; the decision says the tasks set it (X4)', async () => {
+    const r = await run(discovery(), [], { repoFiles: { 'vitest.config.ts': 'export default {}\n' } });
+    const d = r.report.decisions.find((x) => x.key === 'vitest_config');
+    assert.match(d.value, /kept vitest\.config\.ts; it must define the projects unit and integration \(the test tasks set the reporters/);
+  });
+  test('the seeded test baseline expects no reports yet', async () => {
+    const r = await run(discovery());
+    assert.equal(JSON.parse(r.read('.github/ci/test-baseline.json')).reports_expected, false);
+  });
+});
+
+describe('render: Jest version picks the path flag (F49)', async () => {
+  const jestRun = (range) => run(discovery({ facts: { tests: 'jest' } }), [], {
+    repoFiles: range ? { 'package.json': JSON.stringify({ devDependencies: { jest: range } }) } : {},
+  });
+  test('Jest 29 uses --testPathPattern', async () => {
+    const r = await jestRun('^29.7.0');
+    assert.match(r.read('mise.toml'), /--testPathPattern integration"/);
+    assert.ok(!r.report.decisions.some((d) => d.key === 'jest_version'));
+  });
+  test('Jest 30 uses --testPathPatterns', async () => {
+    assert.match((await jestRun('30.2.0')).read('mise.toml'), /--testPathPatterns integration"/);
+  });
+  test('an unknown version uses the Jest 30 name and needs review', async () => {
+    const r = await jestRun(null);
+    assert.match(r.read('mise.toml'), /--testPathPatterns integration"/);
+    assert.ok(r.report.decisions.some((d) => d.key === 'jest_version' && d.needs_review));
+  });
+});
+
+describe('render: Renovate (F32)', async () => {
+  test('a Renovate config means no dependabot.yml and a needs_review decision', async () => {
+    const r = await run(discovery({ facts: { renovate: true } }));
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.read('.github/dependabot.yml'), null);
+    assert.ok(!r.manifest.seeded_files.includes('.github/dependabot.yml'));
+    assert.ok(r.report.decisions.some((d) => d.key === 'dependabot' && d.needs_review && /Renovate/.test(d.value)));
+  });
+});
+
+describe('render: tool configs are protected (F44)', async () => {
+  const codeownersPaths = (text) => text.split('\n').filter((l) => l && !l.startsWith('#')).map((l) => l.split(/\s+/)[0]);
+  const covered = (paths, file) => paths.some((p) => codeownersMatcher(p)(file));
+  test('typescript CODEOWNERS covers the ESLint, Jest, Vite, markdownlint and editorconfig files', async () => {
+    const r = await run(discovery());
+    const paths = codeownersPaths(r.read('.github/CODEOWNERS'));
+    for (const f of ['eslint.config.js', 'packages/a/eslint.config.mjs', '.eslintrc.json', 'jest.config.ts',
+      'vite.config.ts', '.markdownlint.json', 'docs/.markdownlint.yaml', '.markdownlint-cli2.yaml', '.editorconfig']) {
+      assert.ok(covered(paths, f), `${f} is not protected`);
+    }
+    assert.ok(!covered(paths, 'src/index.ts'));
+  });
+  test('docs-repo CODEOWNERS covers markdownlint, shellcheck and editorconfig files', async () => {
+    const r = await run(discovery({ shape: 'docs-repo' }));
+    const paths = codeownersPaths(r.read('.github/CODEOWNERS'));
+    for (const f of ['.markdownlint-cli2.yaml', '.markdownlint.jsonc', '.shellcheckrc', '.editorconfig']) {
+      assert.ok(covered(paths, f), `${f} is not protected`);
+    }
+    assert.ok(!covered(paths, 'biome.json'));
+  });
+  test('PROTECTED_PATHS lists the new patterns', () => {
+    for (const p of ['eslint.config.*', '.eslintrc*', 'jest.config.*', 'vite.config.*', '.markdownlint*', '.markdownlint-cli2.*', '.shellcheckrc', '.editorconfig']) {
+      assert.ok(PROTECTED_PATHS.includes(p), p);
+    }
+  });
+});
+
+describe('render: seeded Vitest config skips agent worktrees (F47)', async () => {
+  test('both projects exclude .claude and .git', async () => {
+    const v = (await run(discovery())).read('vitest.config.ts');
+    assert.equal(v.match(/"\*\*\/\.claude\/\*\*"/g)?.length, 2);
+    assert.equal(v.match(/"\*\*\/\.git\/\*\*"/g)?.length, 2);
+  });
+});
+
+describe('render: alternative config names count as existing (F50)', async () => {
+  const r = await run(discovery(), [], {
+    repoFiles: { 'biome.jsonc': '{}\n', CODEOWNERS: '* @octo\n', '.github/dependabot.yaml': 'version: 2\n', '.markdownlint.yaml': 'default: true\n' },
+  });
+  test('the seeded file is skipped and a needs_review decision names the existing one', () => {
+    assert.equal(r.code, 0, r.stderr);
+    for (const [seeded, alt] of [['biome.json', 'biome.jsonc'], ['.github/dependabot.yml', '.github/dependabot.yaml'], ['.markdownlint-cli2.yaml', '.markdownlint.yaml']]) {
+      assert.equal(r.read(seeded), null, seeded);
+      assert.ok(r.report.skipped_existing.includes(seeded), seeded);
+      assert.ok(r.report.decisions.some((d) => d.key === seeded && d.needs_review && d.value.includes(alt)), seeded);
+    }
+  });
+  test('a root CODEOWNERS gets the ci-setup block and no .github/CODEOWNERS is written (Z1)', () => {
+    assert.equal(r.read('.github/CODEOWNERS'), null);
+    assert.ok(r.read('CODEOWNERS').startsWith('* @octo\n'));
+    assert.match(r.read('CODEOWNERS'), /^# ci-setup:start$/m);
+    assert.ok(!r.report.skipped_existing.some((p) => p.endsWith('CODEOWNERS')));
+    assert.ok(r.report.merged_existing.includes('CODEOWNERS'));
+    assert.ok(r.report.written.includes('CODEOWNERS'));
+    assert.ok(!r.report.written.includes('.github/CODEOWNERS'));
+    assert.ok(r.manifest.seeded_files.includes('CODEOWNERS'));
+    assert.ok(!r.manifest.seeded_files.includes('.github/CODEOWNERS'));
+    const d = r.report.decisions.find((x) => x.key === 'CODEOWNERS');
+    assert.ok(d?.needs_review);
+    assert.match(d.value, /line 1 `\* @octo`/);
+  });
+  test('docs/CODEOWNERS counts too: the block goes there (Z1)', async () => {
+    const d = await run(discovery(), [], { repoFiles: { 'docs/CODEOWNERS': '* @octo\n' } });
+    assert.equal(d.code, 0, d.stderr);
+    assert.equal(d.read('.github/CODEOWNERS'), null);
+    assert.match(d.read('docs/CODEOWNERS'), /^\* @octo\n\n# ci-setup:start\n/);
+    assert.ok(d.report.written.includes('docs/CODEOWNERS'));
+  });
+});
+
+describe('render: an existing CODEOWNERS gets the protected paths merged in (Z1)', async () => {
+  const work = tempDir();
+  const existing = '# team rules\n/src/ @someone\n';
+  const first = await run(discovery(), [], { repoFiles: { '.github/CODEOWNERS': existing }, work });
+  const text = first.read('.github/CODEOWNERS');
+  // CODEOWNERS is last-match-wins.
+  const ownerOf = (file) => {
+    let owner = null;
+    for (const raw of text.split('\n')) {
+      const t = raw.trim();
+      if (!t || t.startsWith('#')) continue;
+      const [pattern, ...owners] = t.split(/\s+/);
+      if (codeownersMatcher(pattern)(file)) owner = owners.join(' ');
+    }
+    return owner;
+  };
+  test('the existing text stays byte-identical and the block ends the file', () => {
+    assert.equal(first.code, 0, first.stderr);
+    assert.ok(text.startsWith(existing));
+    assert.ok(text.endsWith('# ci-setup:end\n'));
+    const block = text.slice(text.indexOf('# ci-setup:start'));
+    for (const p of first.manifest.protected_paths) {
+      assert.match(block, new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s+@octo$`, 'm'), p);
+    }
+  });
+  test('last match wins: the owner owns the protected paths and @someone keeps src/', () => {
+    for (const f of ['mise.toml', '.github/ci/classify.mjs', 'biome.json', 'AGENTS.md']) assert.equal(ownerOf(f), '@octo', f);
+    assert.equal(ownerOf('src/x.ts'), '@someone');
+  });
+  test('the report merges it, writes it, seeds it and asks for review', () => {
+    assert.ok(!first.report.skipped_existing.includes('.github/CODEOWNERS'));
+    assert.ok(first.report.merged_existing.includes('.github/CODEOWNERS'));
+    assert.ok(first.report.written.includes('.github/CODEOWNERS'));
+    assert.ok(first.manifest.seeded_files.includes('.github/CODEOWNERS'));
+    const d = first.report.decisions.find((x) => x.key === '.github/CODEOWNERS');
+    assert.ok(d?.needs_review);
+    assert.match(d.value, /appended the ci-setup block/);
+    assert.match(d.value, /no earlier rule matches a protected path/);
+  });
+  test('a re-run on the merged file leaves one block and the same text', async () => {
+    const again = await run(discovery(), [], { repoFiles: { '.github/CODEOWNERS': text } });
+    const t2 = again.read('.github/CODEOWNERS');
+    assert.equal(t2.match(/^# ci-setup:start$/gm).length, 1);
+    assert.equal(t2.match(/^# ci-setup:end$/gm).length, 1);
+    assert.equal(t2, text);
+  });
+  test('a rule after an earlier block moves above the new block', async () => {
+    const again = await run(discovery(), [], { repoFiles: { '.github/CODEOWNERS': `${text}/.github/ @someone\n` } });
+    const t2 = again.read('.github/CODEOWNERS');
+    assert.equal(t2.match(/^# ci-setup:start$/gm).length, 1);
+    assert.ok(t2.indexOf('/.github/ @someone') < t2.indexOf('# ci-setup:start'));
+    assert.match(again.report.decisions.find((x) => x.key === '.github/CODEOWNERS').value, /overrides these earlier rules.*`\/\.github\/ @someone`/);
+  });
+  test('a broken marker pair fails the render', async () => {
+    const broken = await run(discovery(), [], { repoFiles: { '.github/CODEOWNERS': '# ci-setup:start\n/src/ @someone\n' } });
+    assert.equal(broken.code, 1);
+    assert.match(broken.stderr, /broken # ci-setup:start/);
+  });
+  test('.github/CODEOWNERS wins over a root CODEOWNERS', async () => {
+    const both = await run(discovery(), [], { repoFiles: { '.github/CODEOWNERS': existing, CODEOWNERS: '* @x\n' } });
+    assert.equal(both.read('CODEOWNERS'), null);
+    assert.ok(both.read('.github/CODEOWNERS').startsWith(existing));
+  });
+  test('a symlinked CODEOWNERS is not written through and needs review', async () => {
+    const w = tempDir();
+    mkdirSync(join(w, 'repo', '.github'), { recursive: true });
+    writeFileSync(join(w, 'target'), '* @x\n');
+    symlinkSync(join(w, 'target'), join(w, 'repo', '.github', 'CODEOWNERS'));
+    const s = await run(discovery(), [], { work: w });
+    assert.equal(s.code, 0, s.stderr);
+    assert.equal(s.read('.github/CODEOWNERS'), null);
+    assert.ok(!s.report.written.includes('.github/CODEOWNERS'));
+    assert.equal(readFileSync(join(w, 'target'), 'utf8'), '* @x\n');
+    assert.ok(s.report.decisions.some((x) => x.key === '.github/CODEOWNERS' && x.needs_review && /symlink/.test(x.value)));
+  });
+  test('without an existing CODEOWNERS the output is the plain seeded file', async () => {
+    const plain = await run(discovery());
+    const c = plain.read('.github/CODEOWNERS');
+    assert.ok(c.startsWith('# Seeded by ci-setup'));
+    assert.doesNotMatch(c, /ci-setup:start/);
+    assert.ok(!plain.report.decisions.some((x) => x.key.endsWith('CODEOWNERS')));
+  });
+});
+
+describe('render: AGENTS.md and gh actions-lock --verify (F53)', async () => {
+  test('lockfile mode says --verify is read-only, part of the Gate, and what to do without the extension', async () => {
+    const a = (await run(discovery())).read('AGENTS.md');
+    assert.match(a, /Never run `gh actions-lock` without `--verify`/);
+    assert.match(a, /`gh actions-lock --verify` is read-only and part of the Gate/);
+    assert.match(a, /hand the check to the owner/);
+  });
+});
+
+describe('render: organization-owned repos (F56)', async () => {
+  const org = { repo: { owner: 'acme', full_name: 'acme/demo', owner_type: 'Organization' } };
+  test('without --owner, render exits 2 and names the problem', async () => {
+    const r = await run(discovery(org));
+    assert.equal(r.code, 2);
+    assert.match(r.stderr, /organization acme; pass --owner/);
+    assert.equal(r.report, null);
+  });
+  test('with --owner, CODEOWNERS names that person', async () => {
+    const r = await run(discovery(org), ['--owner', 'alice']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.read('.github/CODEOWNERS'), /^\/\.github\/\s+@alice$/m);
+    assert.doesNotMatch(r.read('.github/CODEOWNERS'), /@acme/);
+  });
+});
+
+describe('render: owned hashes ignore uses: refs (contract 1)', async () => {
+  test('the manifest hash equals ownedHash, so a ref bump keeps it', async () => {
+    const r = await run(discovery());
+    const bumped = CI_YML.replace('actions/checkout@v7.0.1', 'actions/checkout@0123456789abcdef0123456789abcdef01234567 # v7.0.2');
+    assert.equal(r.manifest.owned_files['.github/workflows/ci.yml'], `sha256:${ownedHash(bumped)}`);
+  });
+  test('jobs.forced_off_flags passes through to the report', async () => {
+    const deps = stubDeps();
+    const inner = deps.renderWorkflows;
+    deps.renderWorkflows = (a) => { const w = inner(a); w.jobs.forced_off_flags = ['code', 'e2e']; return w; };
+    const r = await run(discovery(), [], { deps });
+    assert.deepEqual(r.report.jobs.forced_off_flags, ['code', 'e2e']);
+  });
+});
+
+describe('render: an existing .gitignore that lacks the test-output entries (F43)', async () => {
+  test('a needs_review decision names each missing entry', async () => {
+    const r = await run(discovery(), [], { repoFiles: { '.gitignore': 'node_modules/\n/reports\ntest-results/**\n' } });
+    assert.equal(r.code, 0, r.stderr);
+    const d = r.report.decisions.find((x) => x.key === '.gitignore');
+    assert.equal(d?.needs_review, true);
+    assert.match(d.value, /lacks playwright-report\/, \.claude\/worktrees\//);
+    assert.doesNotMatch(d.value, /reports\/,|test-results/);
+  });
+  test('no decision when the .gitignore lists every entry, or when the repo has none', async () => {
+    const full = await run(discovery(), [], { repoFiles: { '.gitignore': `${GITIGNORE_ENTRIES.join('\n')}\n` } });
+    assert.equal(full.report.decisions.some((x) => x.key === '.gitignore'), false);
+    const none = await run(discovery());
+    assert.equal(none.report.decisions.some((x) => x.key === '.gitignore'), false);
+  });
+  test('the bootstrap .gitignore lists every entry', () => {
+    const boot = JSON.parse(readFileSync(new URL('../assets/api/bootstrap.json', import.meta.url), 'utf8'));
+    assert.deepEqual(missingGitignoreEntries(boot.files['.gitignore']), []);
+  });
+});
+
+// The run commands of one task in a rendered mise.toml, in order. It reads the TOML string forms
+// that the templates use: basic ("..."), literal ('...') and multi-line literal ('''...''').
+function miseTaskRun(mise, task) {
+  const header = `[tasks.${/^[\w-]+$/.test(task) ? task : `"${task}"`}]`;
+  const start = mise.indexOf(`\n${header}\n`);
+  assert.ok(start >= 0, `mise.toml has no ${header}`);
+  const body = mise.slice(start + header.length + 2).split(/\n\[/)[0];
+  const value = body.slice(body.search(/^run = /m) + 'run = '.length);
+  const re = /'''([\s\S]*?)'''|"((?:[^"\\\n]|\\.)*)"|'([^'\n]*)'/g;
+  const first = value.trimStart()[0];
+  const out = [];
+  for (const m of value.matchAll(re)) {
+    out.push(m[1] ?? (m[2] !== undefined ? JSON.parse(`"${m[2]}"`) : m[3]));
+    if (first !== '[') break;
+  }
+  return out;
+}
+
+// A tool from PATH that answers `args` with exit 0, or null. A mise shim can fail to start.
+function toolOnPath(bin, args) {
+  const r = spawnSync(bin, args, { encoding: 'utf8', env: MD_ENV, timeout: 30_000, killSignal: 'SIGKILL' });
+  return r.error || r.status !== 0 ? null : bin;
+}
+
+const TASK_GIT_ENV = {
+  ...MD_ENV,
+  GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+  GIT_AUTHOR_NAME: 'ci-setup test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
+  GIT_COMMITTER_NAME: 'ci-setup test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
+};
+
+function taskRepo() {
+  const dir = tempDir();
+  const git = (...args) => {
+    const r = spawnSync('git', args, { cwd: dir, encoding: 'utf8', env: TASK_GIT_ENV });
+    if (r.status !== 0 && args[0] !== 'merge') throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  git('init', '-q', '-b', 'main');
+  const put = (p, text) => { mkdirSync(join(dir, p, '..'), { recursive: true }); writeFileSync(join(dir, p), text); };
+  return { dir, git, put };
+}
+
+// Runs the commands of a task as mise does: in order, each with `sh -c -e`, stopping at the first
+// failure. Returns the exit status and the combined output.
+function runTask(commands, cwd, env = {}) {
+  let output = '';
+  for (const cmd of commands) {
+    const r = spawnSync('sh', ['-c', '-e', cmd], { cwd, encoding: 'utf8', env: { ...TASK_GIT_ENV, ...env }, timeout: 60_000, killSignal: 'SIGKILL' });
+    output += `${r.stdout}${r.stderr}`;
+    if (r.status !== 0) return { status: r.status ?? 1, output };
+  }
+  return { status: 0, output };
+}
+
+describe('render: lint-shell checks only the shell files that git does not ignore', async () => {
+  const r = await run(discovery({ shape: 'docs-repo' }));
+  const commands = miseTaskRun(r.read('mise.toml') ?? '', 'lint-shell');
+  const shfmtCommands = commands.slice(1);
+  const GOOD = '#!/bin/sh\necho ok\n';
+  const BAD = '#!/bin/sh\nif true;  then\necho  bad\nfi\n';
+
+  test('the task lists shellcheck, two probes, then shfmt over the paths that git does not ignore', () => {
+    assert.equal(commands.length, 4);
+    assert.equal(commands[0], "git ls-files -z '*.sh' '*.bash' | xargs -0 -r shellcheck");
+    assert.equal(commands[1], 'shfmt -f . >/dev/null');
+    assert.equal(commands[2], 'git rev-parse --is-inside-work-tree >/dev/null');
+    assert.match(commands[3], /^\{ git ls-files -z --cached --others --exclude-standard; printf '\\0'; shfmt -f=0 \.; \} \| /);
+    assert.match(commands[3], /\| xargs -0 -r shfmt -d --$/);
+    assert.doesNotMatch(commands.join('\n'), /shfmt -d \./);
+  });
+
+  // These two cases need no real shfmt: a stub stands in for it, so they never skip.
+  const stubShfmt = (script) => {
+    const bin = tempDir();
+    writeFileSync(join(bin, 'shfmt'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    return { PATH: `${bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin` };
+  };
+
+  test('a shfmt that cannot list files fails the task; it does not pass as an empty file list', () => {
+    const repo = taskRepo();
+    repo.put('run.sh', BAD);
+    repo.git('add', 'run.sh');
+    const broken = runTask(shfmtCommands, repo.dir, stubShfmt('exit 3'));
+    assert.notEqual(broken.status, 0, broken.output);
+  });
+
+  test('outside a git work tree the task fails; inside one it passes', () => {
+    // The stub lists run.sh for -f and -f=0 and accepts every file for -d.
+    const env = stubShfmt('case "$1" in -f) echo run.sh ;; -f=0) printf "run.sh\\0" ;; esac; exit 0');
+    const outside = tempDir();
+    writeFileSync(join(outside, 'run.sh'), GOOD);
+    const noRepo = runTask(shfmtCommands, outside, { ...env, GIT_CEILING_DIRECTORIES: join(outside, '..') });
+    assert.notEqual(noRepo.status, 0, noRepo.output);
+    const repo = taskRepo();
+    repo.put('run.sh', GOOD);
+    repo.git('add', 'run.sh');
+    const ok = runTask(shfmtCommands, repo.dir, env);
+    assert.equal(ok.status, 0, ok.output);
+  });
+
+  test('a badly formatted tracked script fails it; one in a gitignored directory does not (skips without shfmt or shellcheck)', (t) => {
+    if (!toolOnPath('shfmt', ['--version']) || !toolOnPath('shellcheck', ['--version'])) {
+      t.skip('shfmt or shellcheck is not on PATH'); return;
+    }
+    const repo = taskRepo();
+    repo.put('.gitignore', '.claude/worktrees/\n');
+    repo.put('bin/good.sh', GOOD);
+    repo.put('bin/tool', `#!/usr/bin/env bash\n${BAD.split('\n').slice(1).join('\n')}`);
+    repo.put('.claude/worktrees/other/scripts/bad.sh', BAD);
+    repo.git('add', '.gitignore', 'bin');
+    const failing = runTask(commands, repo.dir);
+    assert.notEqual(failing.status, 0, failing.output);
+    assert.match(failing.output, /bin\/tool/);
+    assert.doesNotMatch(failing.output, /worktrees/);
+    repo.put('bin/tool', '#!/usr/bin/env bash\nif true; then\n\techo bad\nfi\n');
+    const passing = runTask(commands, repo.dir);
+    assert.equal(passing.status, 0, passing.output);
+  });
+
+  test('it passes with no shell file, and fails a tracked script in a repo that ignores nothing (skips without shfmt)', (t) => {
+    if (!toolOnPath('shfmt', ['--version'])) { t.skip('shfmt is not on PATH'); return; }
+    const repo = taskRepo();
+    repo.put('README.md', '# demo\n');
+    repo.git('add', 'README.md');
+    const empty = runTask(shfmtCommands, repo.dir);
+    assert.equal(empty.status, 0, empty.output);
+    repo.put('run.sh', BAD);
+    repo.git('add', 'run.sh');
+    const bad = runTask(shfmtCommands, repo.dir);
+    assert.notEqual(bad.status, 0, bad.output);
+    assert.match(bad.output, /run\.sh/);
+  });
+
+  test('file names keep their bytes: non-ASCII, spaces, a leading dash, and a path that a "!" rule re-includes (skips without shfmt)', (t) => {
+    if (!toolOnPath('shfmt', ['--version'])) { t.skip('shfmt is not on PATH'); return; }
+    const repo = taskRepo();
+    repo.put('.gitignore', 'build/*\n!build/kept.sh\n');
+    repo.put('hooks/café.sh', GOOD);
+    repo.put('sp ace/a b.sh', GOOD);
+    repo.put('-helper', GOOD);
+    repo.put('build/ignored.sh', BAD);
+    repo.put('build/kept.sh', GOOD);
+    repo.git('add', '.gitignore', 'hooks');
+    const good = runTask(shfmtCommands, repo.dir);
+    assert.equal(good.status, 0, good.output);
+    for (const p of ['hooks/café.sh', 'sp ace/a b.sh', '-helper', 'build/kept.sh']) {
+      repo.put(p, BAD);
+      const bad = runTask(shfmtCommands, repo.dir);
+      assert.notEqual(bad.status, 0, `${p}: ${bad.output}`);
+      assert.ok(bad.output.includes(p), `${p}: ${bad.output}`);
+      repo.put(p, GOOD);
+    }
+  });
+});
+
+// A token that gitleaks' default github-pat rule detects. It is built at run time, so this file
+// holds no secret-looking literal.
+function fakeGithubToken() {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let body = '';
+  for (let i = 0; i < 36; i++) body += alphabet[Math.floor(Math.random() * alphabet.length)];
+  return ['gh', 'p_', body].join('');
+}
+
+describe('render: lint-shell leaves a submodule out, as CI does', async () => {
+  const r = await run(discovery({ shape: 'docs-repo' }));
+  const shfmtCommands = miseTaskRun(r.read('mise.toml') ?? '', 'lint-shell').slice(1);
+  const GOOD = '#!/bin/sh\necho ok\n';
+  const BAD = '#!/bin/sh\nif true;  then\necho  bad\nfi\n';
+
+  // git check-ignore --stdin stops with "Pathspec ... is in submodule" at the first such path
+  // and drops every later path, so a selection built on it passed a bad z.sh.
+  test('a bad script inside a submodule does not fail it; a bad tracked script after it does (skips without shfmt)', (t) => {
+    if (!toolOnPath('shfmt', ['--version'])) { t.skip('shfmt is not on PATH'); return; }
+    const inner = taskRepo();
+    inner.put('s.sh', BAD);
+    inner.git('add', 's.sh');
+    inner.git('commit', '-q', '-m', 'inner');
+    const repo = taskRepo();
+    repo.put('a.sh', GOOD);
+    repo.put('z.sh', BAD);
+    repo.git('add', 'a.sh', 'z.sh');
+    repo.git('-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', inner.dir, 'mod');
+    const bad = runTask(shfmtCommands, repo.dir);
+    assert.notEqual(bad.status, 0, bad.output);
+    assert.match(bad.output, /z\.sh/);
+    assert.doesNotMatch(bad.output, /mod\/s\.sh/);
+    repo.put('z.sh', GOOD);
+    const good = runTask(shfmtCommands, repo.dir);
+    assert.equal(good.status, 0, good.output);
+  });
+});
+
+describe('render: the secrets task scans what a merge commit adds', async () => {
+  const shapes = {
+    typescript: await run(discovery()),
+    'docs-repo': await run(discovery({ shape: 'docs-repo' })),
+  };
+
+  test('both shapes pass --remerge-diff to git log', () => {
+    for (const [shape, r] of Object.entries(shapes)) {
+      const [cmd] = miseTaskRun(r.read('mise.toml') ?? '', 'secrets');
+      assert.match(cmd, /gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff \$\{SCAN_BASE\}\.\.HEAD"/, shape);
+    }
+  });
+
+  test('a range that git log cannot read fails the task before gitleaks runs (gitleaks would exit 0; skips on a git older than 2.36)', (t) => {
+    const probe = taskRepo();
+    probe.put('a.txt', 'one\n');
+    probe.git('add', 'a.txt');
+    probe.git('commit', '-q', '-m', 'one');
+    if (spawnSync('git', ['log', '-n', '0', '--remerge-diff', 'HEAD'], { cwd: probe.dir, env: TASK_GIT_ENV }).status !== 0) {
+      t.skip('this git has no --remerge-diff (older than 2.36)'); return;
+    }
+    for (const [shape, r] of Object.entries(shapes)) {
+      const commands = miseTaskRun(r.read('mise.toml') ?? '', 'secrets');
+      assert.match(commands[0], /then git log -n 0 --remerge-diff "\$\{SCAN_BASE\}\.\.HEAD" >\/dev\/null && gitleaks git /, shape);
+      const repo = taskRepo();
+      repo.put('a.txt', 'one\n');
+      repo.git('add', 'a.txt');
+      repo.git('commit', '-q', '-m', 'one');
+      // A stub gitleaks that always passes: the probe alone must fail the task.
+      const bin = tempDir();
+      writeFileSync(join(bin, 'gitleaks'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const env = { PATH: `${bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin` };
+      const missing = runTask(commands, repo.dir, { ...env, SCAN_BASE: '0000000000000000000000000000000000000001' });
+      assert.notEqual(missing.status, 0, `${shape}: ${missing.output}`);
+      const good = runTask(commands, repo.dir, { ...env, SCAN_BASE: repo.git('rev-parse', 'HEAD') });
+      assert.equal(good.status, 0, `${shape}: ${good.output}`);
+    }
+  });
+
+  // Branches a and b change the same line; the merge resolves the conflict by hand and adds the
+  // token. Without --remerge-diff, git log prints no patch for the merge and gitleaks misses it.
+  function evilMergeRepo() {
+    const repo = taskRepo();
+    repo.put('conf.txt', 'value = base\n');
+    repo.git('add', 'conf.txt');
+    repo.git('commit', '-q', '-m', 'base');
+    const base = repo.git('rev-parse', 'HEAD');
+    for (const side of ['a', 'b']) {
+      repo.git('checkout', '-q', '-b', side, base);
+      repo.put('conf.txt', `value = from-${side}\n`);
+      repo.git('commit', '-q', '-a', '-m', side);
+    }
+    repo.git('merge', '-q', 'a');
+    repo.put('conf.txt', `value = merged\ntoken = "${fakeGithubToken()}"\n`);
+    repo.git('add', 'conf.txt');
+    repo.git('commit', '-q', '--no-edit', '-m', 'merge a into b');
+    return { ...repo, base };
+  }
+
+  test('a token that only a conflict resolution adds fails the scan; a clean range passes (skips without gitleaks)', (t) => {
+    if (!toolOnPath('gitleaks', ['version'])) { t.skip('gitleaks is not on PATH'); return; }
+    for (const [shape, r] of Object.entries(shapes)) {
+      const commands = miseTaskRun(r.read('mise.toml') ?? '', 'secrets');
+      const repo = evilMergeRepo();
+      assert.equal(repo.git('rev-list', '--merges', '--count', 'HEAD'), '1');
+      const scan = runTask(commands, repo.dir, { SCAN_BASE: repo.base });
+      assert.equal(scan.status, 1, `${shape}: ${scan.output}`);
+      assert.match(scan.output, /leaks found: 1/, shape);
+      const clean = runTask(commands, repo.dir, { SCAN_BASE: repo.git('rev-parse', 'HEAD') });
+      assert.equal(clean.status, 0, `${shape}: ${clean.output}`);
+    }
+  });
+
+  test('a token in an ordinary commit still fails the scan (skips without gitleaks)', (t) => {
+    if (!toolOnPath('gitleaks', ['version'])) { t.skip('gitleaks is not on PATH'); return; }
+    const commands = miseTaskRun(shapes.typescript.read('mise.toml') ?? '', 'secrets');
+    const repo = taskRepo();
+    repo.put('a.txt', 'one\n');
+    repo.git('add', 'a.txt');
+    repo.git('commit', '-q', '-m', 'one');
+    const base = repo.git('rev-parse', 'HEAD');
+    repo.put('a.txt', `one\ntoken = "${fakeGithubToken()}"\n`);
+    repo.git('commit', '-q', '-a', '-m', 'two');
+    const scan = runTask(commands, repo.dir, { SCAN_BASE: base });
+    assert.equal(scan.status, 1, scan.output);
+    assert.match(scan.output, /leaks found: 1/);
+  });
+});
+
+describe('render: the AGENTS.md workflow-edit rule names a reason that holds', async () => {
+  const sectionOf = (r) => r.read('AGENTS.md').split('### Workflow edits')[1];
+  test('with an Agent account: GitHub refuses the push because the token has no workflow scope', async () => {
+    const r = await run(discovery());
+    assert.equal(r.code, 0, r.stderr);
+    const s = sectionOf(r);
+    assert.match(s, /^- Never edit `\.github\/workflows\/\*\*`\. The Agent account token has no `workflow` scope, so GitHub refuses the push\.$/m);
+    assert.doesNotMatch(s, /no Agent account/);
+  });
+  test('without an Agent account: the rule and the hand-off stay, and the reason says GitHub does not refuse the push', async () => {
+    for (const pinning of ['lockfile', 'sha']) {
+      const r = await run(discovery({ agent: null }), ['--pinning', pinning]);
+      assert.equal(r.code, 0, r.stderr);
+      const s = sectionOf(r);
+      assert.match(s, /^- Never edit `\.github\/workflows\/\*\*`\. This repo has no Agent account yet, so GitHub does not refuse the push: the rule depends on you\.$/m, pinning);
+      assert.match(s, /^- Hand workflow (and `actions\.lock` )?changes to the owner as a patch\./m, pinning);
+      assert.doesNotMatch(s, /token has no `workflow` scope|GitHub refuses/, pinning);
+    }
+  });
+  test('--agent names an Agent account that discovery did not find', async () => {
+    const r = await run(discovery({ agent: null }), ['--agent', 'agent-bot']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(sectionOf(r), /The Agent account token has no `workflow` scope/);
+  });
+});

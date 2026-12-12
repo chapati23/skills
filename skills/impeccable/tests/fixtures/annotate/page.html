@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orchard Ledger</title>
+<!-- Synthetic fixture for tests/critique-annotate.test.mjs and the browser check in
+     reference/critique.md: two views switched by a hash, a sticky header, and a
+     table wider than its column. No real product, data or copy. -->
+<style>
+  :root { --bg: #fbfaf7; --ink: #23211c; --sub: #6a655a; --line: #e2ddd0; --acc: #3d6b4f; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #191813; --ink: #ece8dc; --sub: #a49e8f; --line: #36332a; --acc: #8cc5a0; } }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 Georgia, serif; }
+  header.bar { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line); }
+  header.bar .in { max-width: 1100px; margin: 0 auto; padding: 12px 24px; display: flex; align-items: center; gap: 20px; }
+  header.bar h1 { font-size: 19px; margin: 0; }
+  nav { display: flex; gap: 6px; }
+  nav button { font: inherit; font-size: 14px; border: 1px solid var(--line); background: none; color: var(--ink); border-radius: 6px; padding: 4px 12px; cursor: pointer; }
+  nav button[aria-current="page"] { background: var(--acc); color: var(--bg); border-color: var(--acc); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px; }
+  section[hidden] { display: none; }
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  .tile b { display: block; font-size: 26px; }
+  .tile small { color: var(--sub); }
+  .bar-track { height: 4px; background: var(--line); border-radius: 2px; margin-top: 8px; }
+  .bar-track i { display: block; height: 4px; width: 62%; background: var(--acc); border-radius: 2px; }
+  .label { display: inline-block; width: 120px; white-space: nowrap; overflow: hidden; font-size: 13px; color: var(--sub); }
+  .wide { overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; }
+  table { border-collapse: collapse; min-width: 1500px; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  p.long { max-width: 70ch; }
+  .spacer { height: 900px; }
+  footer { max-width: 1100px; margin: 0 auto; padding: 24px; color: var(--sub); }
+</style>
+</head>
+<body>
+<header class="bar"><div class="in">
+  <h1>Orchard Ledger</h1>
+  <nav aria-label="Views"><button type="button" data-view="overview">Overview</button><button type="button" data-view="rows">Rows</button></nav>
+  <button type="button" class="export" aria-label="Export all rows as CSV">Export</button>
+</div></header>
+<main>
+  <section id="overview">
+    <h2>Harvest this season</h2>
+    <div class="tiles">
+      <div class="tile"><small>Crates picked</small><b>1,204</b><div class="bar-track" aria-label="Picking progress, 62 percent"><i></i></div></div>
+      <div class="tile"><small>Rows finished</small><b>38 of 52</b></div>
+      <div class="tile"><small>Late crates</small><b>17</b><span class="label">Waiting on cold storage at the north barn</span></div>
+    </div>
+    <p class="long">Status: pending review</p>
+    <div class="spacer"></div>
+    <h3>Notes</h3>
+    <p class="long">Nothing in this section is real. It gives the annotated page something to scroll past.</p>
+  </section>
+  <section id="rows" hidden>
+    <h2>All rows</h2>
+    <div class="wide"><table>
+      <thead><tr><th>Row</th><th>Variety</th><th>Planted</th><th>Crates</th><th>Picker</th><th>Last pick</th><th>Storage</th><th>Grade A</th><th>Grade B</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td>N-01</td><td>Russet</td><td>2019</td><td>42</td><td>Team 3</td><td>Mon 06:10</td><td>North barn</td><td>31</td><td>11</td><td>Ladder needed on the east side</td></tr>
+        <tr><td>N-02</td><td>Pippin</td><td>2020</td><td>37</td><td>Team 1</td><td>Mon 07:45</td><td>North barn</td><td>30</td><td>7</td><td>none</td></tr>
+        <tr><td>S-14</td><td>Bramley</td><td>2016</td><td>55</td><td>Team 2</td><td>Tue 05:30</td><td>Cold room 2</td><td>40</td><td>15</td><td>Bruising on the lower crates</td></tr>
+      </tbody>
+    </table></div>
+    <p class="long">Each row lists crates picked so far.</p>
+  </section>
+</main>
+<footer><details><summary>How to read this ledger</summary><p>A crate is 18 kg.</p></details></footer>
+<script>
+  const show = () => {
+    const v = new URLSearchParams(location.hash.slice(1)).get('view') || 'overview';
+    for (const s of document.querySelectorAll('main > section')) s.hidden = s.id !== v;
+    for (const b of document.querySelectorAll('nav button')) b.setAttribute('aria-current', b.dataset.view === v ? 'page' : 'false');
+  };
+  for (const b of document.querySelectorAll('nav button')) b.addEventListener('click', () => { location.hash = 'view=' + b.dataset.view; });
+  addEventListener('hashchange', show); show();
+</script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Design Review"
+  short_description: "Review rendered explanations independently"
+policy:
+  allow_implicit_invocation: true

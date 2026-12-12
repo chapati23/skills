@@ -1,0 +1,118 @@
+{
+  "_comment": "Output of versions.mjs resolve over tests/fixtures/registry.json at now 2026-11-25T00:00:00Z. Values marked as fixture data in registry.json, including every sha, are fixture data here too. The fixtures exist for tests, not as truth.",
+  "schema": 1,
+  "now": "2026-11-25T00:00:00Z",
+  "min_age_days": 14,
+  "entries": {
+    "action:actions/cache": {
+      "version": "v5.1.0",
+      "published": "2026-10-20T09:00:00Z",
+      "sha": "4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f70"
+    },
+    "action:actions/checkout": {
+      "version": "v7.0.1",
+      "published": "2026-07-20T15:10:05Z",
+      "sha": "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d"
+    },
+    "action:actions/upload-artifact": {
+      "version": "v7.0.2",
+      "published": "2026-10-07T10:00:00Z",
+      "sha": "6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192"
+    },
+    "action:jdx/mise-action": {
+      "version": "v5.2.7",
+      "published": "2026-11-06T08:00:00Z",
+      "sha": "a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"
+    },
+    "ghrelease:gitleaks/gitleaks": {
+      "version": "v8.30.0",
+      "published": "2026-10-05T00:00:00Z"
+    },
+    "ghrelease:koalaman/shellcheck": {
+      "version": "v0.11.0",
+      "published": "2026-08-03T00:00:00Z"
+    },
+    "ghrelease:mvdan/sh": {
+      "version": "v3.13.0",
+      "published": "2026-09-20T00:00:00Z"
+    },
+    "ghrelease:rhysd/actionlint": {
+      "version": "v1.7.12",
+      "published": "2026-09-30T00:00:00Z"
+    },
+    "ghrelease:zizmorcore/zizmor": {
+      "version": "v1.32.0",
+      "published": "2026-10-29T00:00:00Z"
+    },
+    "mise:mise": {
+      "version": "2026.11.6",
+      "published": "2026-11-10T00:00:00Z"
+    },
+    "npm:@biomejs/biome": {
+      "version": "2.6.7",
+      "published": "2026-11-11T00:00:00Z"
+    },
+    "npm:@playwright/test": {
+      "version": "1.58.0",
+      "published": "2026-10-21T00:00:00Z"
+    },
+    "npm:markdownlint-cli2": {
+      "version": "0.20.0",
+      "published": "2026-09-28T00:00:00Z"
+    },
+    "npm:pnpm": {
+      "version": "10.24.0",
+      "published": "2026-10-27T00:00:00Z"
+    },
+    "npm:typescript": {
+      "version": "6.0.3",
+      "published": "2026-10-14T00:00:00Z"
+    },
+    "npm:vitest": {
+      "version": "4.2.0",
+      "published": "2026-10-30T00:00:00Z"
+    }
+  },
+  "too_new": {
+    "action:jdx/mise-action": {
+      "latest": "v5.3.0",
+      "published": "2026-11-21T08:00:00Z",
+      "versions": [
+        "v5.3.0",
+        "v5.2.8"
+      ]
+    },
+    "ghrelease:zizmorcore/zizmor": {
+      "latest": "v1.33.1",
+      "published": "2026-11-22T00:00:00Z",
+      "versions": [
+        "v1.33.1",
+        "v1.33.0"
+      ]
+    },
+    "mise:mise": {
+      "latest": "2026.11.12",
+      "published": "2026-11-20T00:00:00Z",
+      "versions": [
+        "2026.11.12"
+      ]
+    },
+    "npm:@biomejs/biome": {
+      "latest": "2.6.9",
+      "published": "2026-11-24T00:00:00Z",
+      "versions": [
+        "2.6.9",
+        "2.6.8"
+      ]
+    },
+    "npm:vitest": {
+      "latest": "4.2.1",
+      "published": "2026-11-18T00:00:00Z",
+      "versions": [
+        "4.2.1"
+      ]
+    }
+  },
+  "unresolved": [],
+  "unresolved_reasons": {}
+}

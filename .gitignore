@@ -1,0 +1,23 @@
+# Machine noise
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Dependencies
+node_modules/
+
+# Temporary and runtime files
+**/.tmp/
+**/tmp/
+**/.cache/
+**/*.log
+
+# Credentials and local state
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.p12
+/.claude/

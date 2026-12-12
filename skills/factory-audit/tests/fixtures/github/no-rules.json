@@ -1,0 +1,42 @@
+{
+  "repos/octo-org/widget": {
+    "http": 200,
+    "body": {
+      "default_branch": "main",
+      "visibility": "public",
+      "archived": false,
+      "fork": false,
+      "allow_merge_commit": false,
+      "allow_squash_merge": true,
+      "allow_rebase_merge": true,
+      "allow_auto_merge": true,
+      "delete_branch_on_merge": true
+    }
+  },
+  "repos/octo-org/widget/branches/main": {
+    "http": 200,
+    "body": {
+      "name": "main",
+      "protected": false,
+      "protection": {
+        "enabled": false,
+        "required_status_checks": {
+          "enforcement_level": "off",
+          "contexts": [],
+          "checks": []
+        }
+      }
+    }
+  },
+  "repos/octo-org/widget/rules/branches/main?per_page=100": {
+    "http": 200,
+    "body": []
+  },
+  "repos/octo-org/widget/actions/runs?event=pull_request&status=completed&per_page=50": {
+    "http": 200,
+    "body": {
+      "total_count": 0,
+      "workflow_runs": []
+    }
+  }
+}

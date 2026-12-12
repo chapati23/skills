@@ -1,0 +1,7 @@
+- name: restore cache
+  uses: __USES_CACHE_RESTORE__
+  with:
+    path: |
+      __CACHE_PATHS__
+    key: __CACHE_KEY__
+    restore-keys: __CACHE_PREFIX__

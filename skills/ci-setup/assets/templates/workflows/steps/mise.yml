@@ -1,0 +1,8 @@
+- name: require mise.lock
+  run: test -f mise.lock || { echo "::error file=mise.toml::mise.lock is missing. Run mise lock --platform linux-x64 and commit mise.lock."; exit 1; }
+- name: set up mise and the pinned tools
+  uses: __USES_MISE_ACTION__
+  with:
+    version: __MISE_VERSION__
+    install: true
+    cache: false

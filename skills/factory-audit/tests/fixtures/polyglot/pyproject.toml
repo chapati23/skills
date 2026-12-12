@@ -1,0 +1,7 @@
+[project]
+name = "polyglot-py"
+version = "0.1.0"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest"]

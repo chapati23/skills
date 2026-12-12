@@ -1,0 +1,7 @@
+- name: upload the Playwright report
+  if: ${{ !cancelled() }}
+  uses: __USES_UPLOAD_ARTIFACT__
+  with:
+    name: playwright-report
+    path: playwright-report/
+    retention-days: 3

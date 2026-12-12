@@ -1,0 +1,668 @@
+// Renders the seeded repo files (everything except the hash-owned workflows) for a target repo.
+// Terms follow ci-setup/CONTEXT.md. Contract: build contract section 4.4.
+//
+// Every file here is seeded once and then belongs to the repo. `render.mjs` decides what to do
+// with a file that already exists; this module only builds content.
+
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  CI_OK_JOB, GATE_MAP, GITHUB_ACTIONS_APP_ID, JOBS, LAYOUTS, LOCK_EXTENSION, LOCK_PATH,
+  MANIFEST_SCHEMA, OWNED_WORKFLOWS, PROTECTED_PATHS, TIMEOUTS,
+} from './constants.mjs';
+// One exec prefix per package manager for mise.toml, the workflows and the invariants.
+import { PM_EXEC } from './render-workflows.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const SKILL_ROOT = join(HERE, '..', '..');
+export const TEMPLATES_DIR = join(SKILL_ROOT, 'assets', 'templates', 'files');
+export const CI_ASSETS_DIR = join(SKILL_ROOT, 'assets', 'ci');
+
+// Constants local to this module (not in constants.mjs).
+export const AGENTS_START = '<!-- ci-setup:start -->';
+export const AGENTS_END = '<!-- ci-setup:end -->';
+export const LOCK_SCHEMA = 'v0.0.3';
+export const DEFAULT_NODE_VERSION = '24';
+export const TOKEN_RE = /__[A-Z][A-Z0-9_]*__/g;
+
+// Features that GitHub Free does not offer on a private repo (report section 6.2, checked
+// 2026-11-25). The manifest and the render report list them.
+export const PRIVATE_FREE_UNAVAILABLE = [
+  'rulesets', 'required status checks', 'code-owner review', 'environment required reviewers',
+  'secret scanning', 'code scanning',
+];
+
+// Version keys (contract section 4.3) for the tools that mise.toml pins.
+export const TOOL_KEYS = {
+  mise: 'mise:mise',
+  pnpm: 'npm:pnpm',
+  gitleaks: 'ghrelease:gitleaks/gitleaks',
+  markdownlint: 'npm:markdownlint-cli2',
+  actionlint: 'ghrelease:rhysd/actionlint',
+  zizmor: 'ghrelease:zizmorcore/zizmor',
+  shellcheck: 'ghrelease:koalaman/shellcheck',
+  shfmt: 'ghrelease:mvdan/sh',
+  biome: 'npm:@biomejs/biome',
+};
+
+// Package managers the TypeScript stack supports. pnpm is the default for new repos (Q14);
+// an existing repo keeps its detected manager (report section 4.1).
+const PACKAGE_MANAGERS = {
+  pnpm: {
+    install: 'pnpm install --frozen-lockfile',
+    exec: PM_EXEC.pnpm,
+    audit: 'pnpm audit --prod --audit-level high',
+    build: (hasScript) => (hasScript ? 'pnpm run build' : 'pnpm run --if-present build'),
+    toolKey: TOOL_KEYS.pnpm,
+  },
+  npm: {
+    install: 'npm ci',
+    // --no: a tool that is not a local dependency fails instead of being fetched unpinned.
+    exec: PM_EXEC.npm,
+    audit: 'npm audit --omit=dev --audit-level=high',
+    build: (hasScript) => (hasScript ? 'npm run build' : 'npm run build --if-present'),
+    toolKey: null,
+  },
+};
+
+// Biome linter domains from detected frameworks and tools (report section 4.1, Q14).
+const BIOME_DOMAINS = [
+  ['next', (f) => f.frameworks.includes('next')],
+  ['react', (f) => f.frameworks.includes('react') || f.frameworks.includes('next')],
+  ['test', (f) => ['vitest', 'jest'].includes(f.tests)],
+  ['playwright', (f) => f.e2e === 'playwright'],
+];
+
+// Tool-config CODEOWNERS patterns per stack (report section 6.4: only the lines for the stack).
+const MARKDOWN_CONFIG_PATHS = ['.markdownlint*', '.markdownlint-cli2.*'];
+const TOOL_CONFIG_PATHS = {
+  typescript: ['biome.json*', 'tsconfig*.json', 'vitest.config.*', 'playwright.config.*',
+    'eslint.config.*', '.eslintrc*', 'jest.config.*', 'vite.config.*', ...MARKDOWN_CONFIG_PATHS,
+    '.editorconfig'],
+  'docs-repo': [...MARKDOWN_CONFIG_PATHS, '.shellcheckrc', '.editorconfig'],
+};
+
+// Packages that the generated TypeScript tasks call. `devDependencies(ctx)` lists the ones the
+// repo's package.json lacks; phase 4 adds them as exact devDependencies before the install.
+const DEV_TOOLS = {
+  biome: { name: '@biomejs/biome', key: TOOL_KEYS.biome, reason: 'mise task lint runs biome ci' },
+  typescript: { name: 'typescript', key: 'npm:typescript', reason: 'mise task typecheck runs tsc' },
+  vitest: { name: 'vitest', key: 'npm:vitest', reason: 'mise tasks test and test-integration run vitest' },
+  jestJunit: { name: 'jest-junit', key: 'npm:jest-junit', reason: 'the Jest test tasks write JUnit XML for test-baseline' },
+};
+
+const VITEST_CONFIG_RE = /^vitest\.(config|workspace)\.[cm]?[jt]s$/;
+const VITE_CONFIG_RE = /^vite\.config\.[cm]?[jt]s$/;
+
+// ---------------------------------------------------------------------------------------------
+// Template helpers
+
+export function readTemplate(name, dir = TEMPLATES_DIR) {
+  return readFileSync(join(dir, name), 'utf8');
+}
+
+// Replaces every __UPPER_SNAKE__ token. An unknown token or a token left in the output throws.
+export function fill(template, values, name = 'template') {
+  const out = template.replace(TOKEN_RE, (token) => {
+    const key = token.slice(2, -2);
+    if (!Object.hasOwn(values, key)) throw new Error(`${name}: no value for placeholder ${token}`);
+    return String(values[key]);
+  });
+  const left = out.match(TOKEN_RE);
+  if (left) throw new Error(`${name}: unreplaced placeholder ${left[0]}`);
+  return out;
+}
+
+export function findTokens(text) {
+  return [...new Set(text.match(TOKEN_RE) ?? [])];
+}
+
+function tomlArray(items) {
+  return `[${items.map((s) => JSON.stringify(s)).join(', ')}]`;
+}
+
+// JSON in the shape Biome's formatter keeps: tab indent, objects expanded, primitive arrays inline.
+export function biomeJson(value, depth = 0) {
+  const pad = '\t'.repeat(depth + 1);
+  const end = '\t'.repeat(depth);
+  if (Array.isArray(value)) {
+    if (value.every((v) => v === null || typeof v !== 'object')) {
+      return `[${value.map((v) => JSON.stringify(v)).join(', ')}]`;
+    }
+    return `[\n${value.map((v) => pad + biomeJson(v, depth + 1)).join(',\n')}\n${end}]`;
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value);
+    if (entries.length === 0) return '{}';
+    const body = entries.map(([k, v]) => `${pad}${JSON.stringify(k)}: ${biomeJson(v, depth + 1)}`);
+    return `{\n${body.join(',\n')}\n${end}}`;
+  }
+  return JSON.stringify(value);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Context
+
+// The stack the renderer builds for: the shape, or for an empty repo its Declared stack.
+export function resolveStack(discovery, declared = discovery.declared_stack ?? []) {
+  const shape = discovery.shape;
+  if (shape === 'typescript' || shape === 'docs-repo') return shape;
+  if (shape === 'empty') {
+    if (declared.includes('python') || declared.includes('rust')) {
+      throw new Error(`Declared stack ${declared.join(',')} is not supported in this version`);
+    }
+    if (declared.includes('typescript')) return 'typescript';
+    if (declared.includes('docs') || declared.includes('docs-repo')) return 'docs-repo';
+    throw new Error('empty repo without a Declared stack: ask "What is this repo for, and which languages will it use?"');
+  }
+  throw new Error(`shape ${shape} is not supported in this version`);
+}
+
+function normFacts(discovery) {
+  const f = discovery.facts ?? {};
+  return {
+    package_manager: f.package_manager ?? null,
+    lint: f.lint ?? null,
+    tests: f.tests ?? null,
+    e2e: f.e2e ?? null,
+    scripts: f.scripts ?? [],
+    node_version: f.node_version ?? null,
+    frameworks: f.frameworks ?? [],
+    renovate: f.renovate === true,
+  };
+}
+
+function context({ discovery, versions, options = {} }) {
+  const declared = options.declared_stack ?? discovery.declared_stack ?? [];
+  const stack = resolveStack(discovery, declared);
+  const facts = normFacts(discovery);
+  const pinning = options.pinning ?? 'lockfile';
+  if (!['lockfile', 'sha'].includes(pinning)) throw new Error(`unknown pinning mode ${pinning}`);
+  const decisions = [];
+  // discover built a repo that holds code as docs-repo, from a Declared stack of docs.
+  if (stack === 'docs-repo' && discovery.detected_shape
+    && !['docs-repo', 'empty', 'unknown'].includes(discovery.detected_shape)) {
+    // The Classifier stays silent only about the languages in acknowledged_languages
+    // (facts.weak_languages). It still warns about any other language it knows, such as Go.
+    const langs = (discovery.facts?.weak_languages ?? []).join(', ');
+    const value = langs
+      ? `Declared stack docs on a repo that holds ${langs} code: no job lints, type-checks or tests that code, and the Classifier does not warn about ${langs}`
+      : 'Declared stack docs on a repo with files of no stack that this version builds: no job lints, type-checks or tests them';
+    decisions.push({ key: 'unchecked_code', value, source: 'declared', needs_review: true });
+  }
+  let pmName = 'pnpm';
+  let lint = null;
+  let tests = null;
+  if (stack === 'typescript') {
+    pmName = facts.package_manager ?? 'pnpm';
+    if (!PACKAGE_MANAGERS[pmName]) {
+      throw new Error(`package manager ${pmName} is not supported in this version (pnpm, npm)`);
+    }
+    decisions.push({ key: 'package_manager', value: pmName,
+      source: facts.package_manager ? 'detected' : 'default' });
+    lint = facts.lint === 'eslint' ? 'eslint' : 'biome';
+    decisions.push(lint === 'eslint'
+      ? { key: 'lint', value: 'eslint kept: the repo already uses ESLint; no biome.json written', source: 'detected' }
+      : { key: 'lint', value: 'biome (format and lint)', source: facts.lint === 'biome' ? 'detected' : 'settled' });
+    tests = facts.tests ?? 'vitest';
+    if (!['vitest', 'jest'].includes(tests)) {
+      decisions.push({ key: 'tests', value: `test runner ${tests} has no task mapping; the test tasks run Vitest; edit mise.toml`, source: 'detected', needs_review: true });
+      tests = 'vitest';
+    }
+  }
+  const existing = new Set(options.existing_paths ?? discovery.signals ?? []);
+  return {
+    discovery, versions, options, stack, facts, pinning, decisions, existing, lint, tests,
+    pmName, pm: PACKAGE_MANAGERS[pmName] ?? PACKAGE_MANAGERS.pnpm,
+    layout: discovery.layout ?? LAYOUTS.PUBLIC,
+    date: (options.now ?? new Date().toISOString()).slice(0, 10),
+    skillVersion: options.skill_version ?? '0.0.0',
+  };
+}
+
+function toolKeyList(ctx) {
+  const keys = [TOOL_KEYS.mise, TOOL_KEYS.gitleaks, TOOL_KEYS.markdownlint, TOOL_KEYS.actionlint,
+    TOOL_KEYS.zizmor];
+  if (ctx.stack === 'typescript') {
+    if (ctx.pm.toolKey) keys.push(ctx.pm.toolKey);
+    if (ctx.lint === 'biome') keys.push(TOOL_KEYS.biome);
+  } else {
+    keys.push(TOOL_KEYS.shellcheck, TOOL_KEYS.shfmt);
+  }
+  return keys;
+}
+
+// The dev tools the stack's tasks call (DEV_TOOLS entries), whether or not the repo has them.
+function devToolList(ctx) {
+  if (ctx.stack !== 'typescript') return [];
+  const list = [];
+  if (ctx.lint === 'biome') list.push(DEV_TOOLS.biome);
+  list.push(DEV_TOOLS.typescript);
+  list.push(ctx.tests === 'jest' ? DEV_TOOLS.jestJunit : DEV_TOOLS.vitest);
+  return list;
+}
+
+export function requiredKeys({ discovery, options = {} }) {
+  const ctx = context({ discovery, versions: null, options });
+  return [...new Set([...toolKeyList(ctx), ...devToolList(ctx).map((t) => t.key)])].sort();
+}
+
+function packageDeps(pkg) {
+  if (!pkg || typeof pkg !== 'object') return {};
+  return { ...pkg.peerDependencies, ...pkg.optionalDependencies, ...pkg.devDependencies, ...pkg.dependencies };
+}
+
+// A dormant stack: an empty repo with a Declared TypeScript stack and no root package.json.
+// Its code and deps jobs stay forced off until the user adds package.json, so setup must not
+// create one (an install of the dev tools would write package.json and a lockfile, which turn
+// those flags on in the Setup PR).
+export function isDormantStack(ctx) {
+  return ctx.stack === 'typescript' && ctx.discovery.shape === 'empty' && ctx.options.package_json == null;
+}
+
+// [{name, version, reason}] for every dev tool that the tasks call and package.json lacks.
+// A dormant stack lists none: the user adds package.json and the tools later.
+export function devDependencies(ctx) {
+  if (isDormantStack(ctx)) return [];
+  const deps = packageDeps(ctx.options.package_json);
+  return devToolList(ctx).filter((t) => !Object.hasOwn(deps, t.name))
+    .map((t) => ({ name: t.name, version: versionOf(ctx, t.key), reason: t.reason }));
+}
+
+// The Jest major version from the package.json range, or null when it is not readable.
+function jestMajor(ctx) {
+  const range = packageDeps(ctx.options.package_json).jest;
+  const m = /(\d+)/.exec(String(range ?? ''));
+  return m ? Number(m[1]) : null;
+}
+
+function versionOf(ctx, key) {
+  const entry = ctx.versions?.entries?.[key];
+  if (!entry?.version) throw new Error(`versions.json has no entry for ${key}`);
+  return String(entry.version).replace(/^v/, '');
+}
+
+function checkVersions(ctx) {
+  const missing = toolKeyList(ctx).filter((k) => !ctx.versions?.entries?.[k]?.version);
+  if (missing.length) throw new Error(`versions.json has no entry for: ${missing.join(', ')}`);
+}
+
+// ---------------------------------------------------------------------------------------------
+// File builders
+
+function lintWorkflowsRun(ctx) {
+  const steps = ['actionlint', 'zizmor --offline .github/workflows'];
+  if (ctx.pinning === 'lockfile') steps.push('gh actions-lock --verify');
+  return steps;
+}
+
+function checkBaseTasks(stack) {
+  const map = GATE_MAP[stack];
+  return [...new Set([...map.always, ...map.workflows])];
+}
+
+function checkStackTasks(stack) {
+  return [...new Set(GATE_MAP[stack].code)];
+}
+
+// Every task the mise.toml of the stack defines, aggregates last.
+export function stackTasks(stack) {
+  const map = GATE_MAP[stack];
+  const tasks = new Set();
+  for (const list of Object.values(map)) for (const t of list) tasks.add(t);
+  return [...tasks, 'check:base', 'check:stack', 'check:fast', 'check'];
+}
+
+function testCommands(ctx) {
+  const x = ctx.pm.exec;
+  if (ctx.tests === 'jest') {
+    ctx.decisions.push({ key: 'tests', value: 'jest kept; the test tasks add the jest-junit reporter, so test-baseline reads reports/*.xml', source: 'detected' });
+    // Jest 30 renamed --testPathPattern to --testPathPatterns; each version rejects the other.
+    const major = jestMajor(ctx);
+    const pattern = major !== null && major <= 29 ? '--testPathPattern' : '--testPathPatterns';
+    if (major === null) {
+      ctx.decisions.push({ key: 'jest_version', value: 'no readable jest version in package.json; test-integration uses the Jest 30 flag --testPathPatterns (Jest 29 calls it --testPathPattern)', source: 'default', needs_review: true });
+    }
+    const junit = (name) => `JEST_JUNIT_OUTPUT_DIR=reports JEST_JUNIT_OUTPUT_NAME=${name}`;
+    const reporters = '--reporters=default --reporters=jest-junit';
+    ctx.decisions.push({ ...NO_TESTS_DECISION });
+    return {
+      test: `${junit('junit-unit.xml')} ${x} jest --ci ${reporters} --passWithNoTests --testPathIgnorePatterns integration`,
+      integration: `${junit('junit-integration.xml')} ${x} jest --ci ${reporters} --passWithNoTests ${pattern} integration`,
+    };
+  }
+  ctx.decisions.push({ ...NO_TESTS_DECISION });
+  // The tasks name every reporter, so a kept Vitest config that sets no junit reporter still
+  // writes the report that test-baseline reads. A CLI --reporter replaces the config's list.
+  const reporters = VITEST_REPORTERS.map((r) => `--reporter=${r}`).join(' ');
+  return {
+    test: `${x} vitest run --project unit --passWithNoTests ${reporters} --outputFile.junit=reports/junit-unit.xml`,
+    integration: `${x} vitest run --project integration --passWithNoTests ${reporters} --outputFile.junit=reports/junit-integration.xml`,
+  };
+}
+
+// Vitest reporters the test tasks pass: github-actions keeps the failure annotations that the
+// default reporter gives on GitHub Actions only while no reporter is configured.
+export const VITEST_REPORTERS = ['default', 'github-actions', 'junit'];
+
+const NO_TESTS_DECISION = { key: 'tests_empty', value: 'both test tasks pass --passWithNoTests: a repo with no tests yet passes the Gate; once seeded, test-baseline min_tests fails when tests are deleted', source: 'judgment' };
+
+function renderMise(ctx) {
+  const common = {
+    SKILL_VERSION: ctx.skillVersion,
+    GENERATED_DATE: ctx.date,
+    MISE_VERSION: versionOf(ctx, TOOL_KEYS.mise),
+    NODE_VERSION: ctx.facts.node_version ?? DEFAULT_NODE_VERSION,
+    GITLEAKS_VERSION: versionOf(ctx, TOOL_KEYS.gitleaks),
+    MARKDOWNLINT_VERSION: versionOf(ctx, TOOL_KEYS.markdownlint),
+    ACTIONLINT_VERSION: versionOf(ctx, TOOL_KEYS.actionlint),
+    ZIZMOR_VERSION: versionOf(ctx, TOOL_KEYS.zizmor),
+    LOCK_VERIFY_DESCRIPTION: ctx.pinning === 'lockfile' ? ', then gh actions-lock --verify' : '',
+    LINT_WORKFLOWS_RUN: tomlArray(lintWorkflowsRun(ctx)),
+    CHECK_BASE_RUN: tomlArray(checkBaseTasks(ctx.stack).map((t) => `mise run ${t}`)),
+    CHECK_STACK_RUN: tomlArray(checkStackTasks(ctx.stack).map((t) => `mise run ${t}`)),
+  };
+  if (!ctx.facts.node_version) {
+    ctx.decisions.push({ key: 'node', value: `node ${DEFAULT_NODE_VERSION} (LTS line); mise.lock pins the exact release`, source: 'default' });
+  }
+  if (ctx.stack === 'docs-repo') {
+    return fill(readTemplate('mise.docs-repo.toml'), {
+      ...common,
+      SHELLCHECK_VERSION: versionOf(ctx, TOOL_KEYS.shellcheck),
+      SHFMT_VERSION: versionOf(ctx, TOOL_KEYS.shfmt),
+    }, 'mise.toml');
+  }
+  const x = ctx.pm.exec;
+  const tests = testCommands(ctx);
+  const lint = ctx.lint === 'eslint'
+    ? { LINT: `${x} eslint --max-warnings 0 .`, LINT_DESCRIPTION: 'ESLint (warnings fail)' }
+    : { LINT: `${x} biome ci --error-on-warnings .`, LINT_DESCRIPTION: 'Biome: format, lint and import order (warnings fail)' };
+  return fill(readTemplate('mise.typescript.toml'), {
+    ...common,
+    ...lint,
+    PM_TOOLS: ctx.pm.toolKey ? `pnpm = "${versionOf(ctx, TOOL_KEYS.pnpm)}"` : '# npm comes with node',
+    INSTALL: ctx.pm.install,
+    EXEC: x,
+    TEST: tests.test,
+    TEST_INTEGRATION: tests.integration,
+    BUILD: ctx.pm.build(ctx.facts.scripts.includes('build')),
+    AUDIT: ctx.pm.audit,
+  }, 'mise.toml');
+}
+
+function renderBiome(ctx) {
+  const version = versionOf(ctx, TOOL_KEYS.biome);
+  const config = JSON.parse(fill(readTemplate('biome.json'), { BIOME_VERSION: version }, 'biome.json'));
+  const domains = {};
+  for (const [name, test] of BIOME_DOMAINS) if (test(ctx.facts)) domains[name] = 'recommended';
+  if (Object.keys(domains).length) config.linter.domains = domains;
+  ctx.decisions.push({ key: 'biome', value: `add @biomejs/biome ${version} as an exact devDependency (no caret)`, source: 'settled' });
+  ctx.decisions.push({ key: 'biome_domains', value: Object.keys(domains).join(',') || 'none', source: 'detected' });
+  return `${biomeJson(config)}\n`;
+}
+
+function vitestConfigDecision(ctx) {
+  const paths = [...ctx.existing];
+  const vitest = paths.find((p) => VITEST_CONFIG_RE.test(p));
+  if (vitest) {
+    ctx.decisions.push({ key: 'vitest_config', value: `kept ${vitest}; it must define the projects unit and integration (the test tasks set the reporters and the JUnit output path themselves)`, source: 'detected', needs_review: true });
+    return false;
+  }
+  const vite = paths.find((p) => VITE_CONFIG_RE.test(p));
+  if (vite) {
+    ctx.decisions.push({ key: 'vitest_config', value: `no vitest.config written: ${vite} exists and a vitest.config would replace it; add test.projects unit and integration there (the test tasks set the reporters and the JUnit output path themselves)`, source: 'detected', needs_review: true });
+    return false;
+  }
+  ctx.decisions.push({ key: 'vitest_config', value: 'vitest.config.ts with test.projects unit and integration (Vitest 3.2 or later; workspace files are not used)', source: 'default' });
+  return true;
+}
+
+export function protectedPaths(stack) {
+  const tool = new Set(TOOL_CONFIG_PATHS[stack]);
+  return PROTECTED_PATHS.filter((p) => p.startsWith('/') || tool.has(p));
+}
+
+function ownerLogin(ctx) {
+  const repo = ctx.discovery.repo ?? {};
+  // An organization handle is not a person: review requests would reach no one.
+  const fallback = repo.owner_type === 'Organization' ? null : repo.owner;
+  const owner = ctx.options.owner_login ?? fallback;
+  if (!owner) throw new Error('no owner login: pass --owner');
+  const agent = ctx.options.agent_login ?? ctx.discovery.agent_account?.login ?? null;
+  if (agent && agent.toLowerCase() === owner.toLowerCase()) {
+    throw new Error(`the Agent account (${agent}) must not be the code owner`);
+  }
+  return owner;
+}
+
+function renderCodeowners(ctx) {
+  const owner = ownerLogin(ctx);
+  const paths = protectedPaths(ctx.stack);
+  const width = Math.max(...paths.map((p) => p.length)) + 2;
+  const lines = paths.map((p) => `${p.padEnd(width)}@${owner}`);
+  return fill(readTemplate('CODEOWNERS'), {
+    SKILL_VERSION: ctx.skillVersion, GENERATED_DATE: ctx.date, CODEOWNERS_LINES: lines.join('\n'),
+  }, 'CODEOWNERS');
+}
+
+function renderDependabot(ctx) {
+  const values = { SKILL_VERSION: ctx.skillVersion, GENERATED_DATE: ctx.date };
+  let out = fill(readTemplate('dependabot.yml'), values, 'dependabot.yml');
+  if (ctx.stack === 'typescript') out += fill(readTemplate('dependabot-npm.yml'), values, 'dependabot.yml');
+  return out;
+}
+
+function workflowEditRules(ctx) {
+  const agent = ctx.options.agent_login ?? ctx.discovery.agent_account?.login ?? null;
+  // Without an Agent account no token lacks the `workflow` scope, so the rule rests on the agent.
+  const rules = [agent
+    ? '- Never edit `.github/workflows/**`. The Agent account token has no `workflow` scope, so GitHub refuses the push.'
+    : '- Never edit `.github/workflows/**`. This repo has no Agent account yet, so GitHub does not refuse the push: the rule depends on you.',
+  ];
+  if (ctx.pinning === 'lockfile') {
+    rules.push(
+      '- Hand workflow and `actions.lock` changes to the owner as a patch. Never run `gh actions-lock` without `--verify`: relocking is an owner task.',
+      '- `gh actions-lock --verify` is read-only and part of the Gate (task `lint-workflows`). It needs the `github/gh-actions-lock` extension at the version in `.github/ci-setup.json` and `gh auth`. When either is missing, the Gate fails that task: do not install the extension or relock; report the failure and hand the check to the owner.',
+      '- Owner sessions only: run `gh actions-lock` after a workflow edit and commit `actions.lock` in the same commit. Never pass `--accept-moved` or `--no-narrow`. Never edit `actions.lock` by hand.',
+      '- When `actions.lock` has a merge conflict, the owner restores it from `origin/main` and runs `gh actions-lock` again.',
+    );
+  } else {
+    rules.push(
+      '- Hand workflow changes to the owner as a patch.',
+      '- Pin every action by its full commit SHA with a version comment (`uses: owner/repo@<sha> # vX.Y.Z`).',
+    );
+  }
+  return rules.join('\n');
+}
+
+export function renderAgentsSection(ctx) {
+  const tasks = stackTasks(ctx.stack).map((t) => `\`${t}\``).join(', ');
+  return fill(readTemplate('agents-section.md'), {
+    TASK_LIST: tasks, WORKFLOW_EDIT_RULES: workflowEditRules(ctx),
+  }, 'AGENTS.md section');
+}
+
+function renderSecurity(ctx) {
+  const repo = ctx.discovery.repo ?? {};
+  const full = repo.full_name ?? `${repo.owner}/${repo.name}`;
+  return fill(readTemplate('SECURITY.md'), { REPO_FULL_NAME: full, OWNER_LOGIN: ownerLogin(ctx) }, 'SECURITY.md');
+}
+
+function copyClassifierAssets(ctx, files) {
+  const dir = ctx.options.assets_dir ?? CI_ASSETS_DIR;
+  const read = (rel) => {
+    try { return readFileSync(join(dir, rel), 'utf8'); } catch (err) {
+      throw new Error(`classifier asset missing: ${join(dir, rel)} (${err.code ?? err.message})`);
+    }
+  };
+  const scripts = ['classify.mjs', 'gate.mjs', 'test-baseline.mjs'];
+  if (ctx.stack === 'docs-repo') scripts.push('lint-skills.mjs');
+  for (const s of scripts) files.set(`.github/ci/${s}`, read(s));
+  const pm = ctx.stack === 'typescript' ? ctx.pmName : null;
+  files.set('.github/ci/classify.json', adaptClassifierConfig(read(`config/${ctx.stack}/classify.json`), pm));
+  files.set('.github/ci/classify.fixtures.json', adaptClassifierConfig(read(`config/${ctx.stack}/classify.fixtures.json`), pm));
+}
+
+// The TypeScript Classifier config names the pnpm lockfile. An npm repo gets the same config
+// with package-lock.json in its place and no pnpm-workspace.yaml, so `deps` (the dependency
+// audit) runs there too. The edit keeps the file's layout.
+export function adaptClassifierConfig(text, packageManager) {
+  if (packageManager !== 'npm') return text;
+  return text
+    .replace(/,\s*"pnpm-workspace\.yaml"/g, '')
+    .replace(/"pnpm-workspace\.yaml",\s*/g, '')
+    .replace(/pnpm-lock\.yaml/g, 'package-lock.json');
+}
+
+// Paths copied verbatim from assets/ci; the placeholder scan skips them.
+export function isCopiedAsset(path) {
+  return /^\.github\/ci\/(classify|gate|test-baseline|lint-skills)\.mjs$/.test(path)
+    || /^\.github\/ci\/classify(\.fixtures)?\.json$/.test(path);
+}
+
+export function renderRepoFiles({ discovery, versions, options = {} }) {
+  const ctx = context({ discovery, versions, options });
+  checkVersions(ctx);
+  const files = new Map();
+  const dated = { SKILL_VERSION: ctx.skillVersion, GENERATED_DATE: ctx.date };
+  files.set('mise.toml', renderMise(ctx));
+  if (ctx.stack === 'typescript') {
+    if (ctx.lint === 'biome') files.set('biome.json', renderBiome(ctx));
+    if (ctx.tests === 'vitest' && vitestConfigDecision(ctx)) {
+      files.set('vitest.config.ts', readTemplate('vitest.config.ts'));
+    }
+  }
+  if (ctx.facts.renovate) {
+    ctx.decisions.push({ key: 'dependabot', value: 'no .github/dependabot.yml written: the repo has a Renovate config, and Dependabot version updates never run next to Renovate', source: 'detected', needs_review: true });
+  } else {
+    files.set('.github/dependabot.yml', renderDependabot(ctx));
+  }
+  files.set('.github/CODEOWNERS', renderCodeowners(ctx));
+  if (discovery.repo?.visibility === 'public') files.set('SECURITY.md', renderSecurity(ctx));
+  files.set('AGENTS.md', `# Agent instructions\n\n${renderAgentsSection(ctx)}`);
+  files.set('CLAUDE.md', '@AGENTS.md\n');
+  files.set('.gitleaks.toml', fill(readTemplate('gitleaks.toml'), dated, '.gitleaks.toml'));
+  files.set('.markdownlint-cli2.yaml', fill(readTemplate('markdownlint-cli2.yaml'), dated, '.markdownlint-cli2.yaml'));
+  files.set('.github/ci/test-baseline.json', fill(readTemplate('test-baseline.json'), dated, 'test-baseline.json'));
+  files.set('.github/ci/quarantine.json', fill(readTemplate('quarantine.json'), {}, 'quarantine.json'));
+  copyClassifierAssets(ctx, files);
+  const dormant = isDormantStack(ctx);
+  if (dormant) {
+    ctx.decisions.push({ key: 'dormant_stack', value: 'no root package.json: dev_dependencies is empty and setup installs nothing; the code and deps jobs start when the user adds package.json and the dev tools', source: 'detected' });
+  }
+  return {
+    files, stack: ctx.stack, decisions: ctx.decisions, agents_section: renderAgentsSection(ctx),
+    dev_dependencies: devDependencies(ctx), dormant_stack: dormant,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Merging with files that already exist in the target repo
+
+// Replaces the text between the markers, or appends the section. Throws on a broken marker pair.
+export function mergeAgentsMd(existing, section) {
+  if (existing == null) return `# Agent instructions\n\n${section}`;
+  const start = existing.indexOf(AGENTS_START);
+  const end = existing.indexOf(AGENTS_END);
+  if (start === -1 && end === -1) {
+    const sep = existing.endsWith('\n\n') ? '' : existing.endsWith('\n') ? '\n' : '\n\n';
+    return `${existing}${sep}${section}`;
+  }
+  if (start === -1 || end === -1 || end < start) {
+    throw new Error(`AGENTS.md has a broken ${AGENTS_START} / ${AGENTS_END} pair; fix it by hand`);
+  }
+  const tail = existing.slice(end + AGENTS_END.length).replace(/^\n/, '');
+  return `${existing.slice(0, start)}${section}${tail}`;
+}
+
+// Returns the new CLAUDE.md text, or null when it already imports AGENTS.md.
+export function mergeClaudeMd(existing) {
+  if (existing == null) return '@AGENTS.md\n';
+  if (existing.split(/\r?\n/).some((l) => l.trim() === '@AGENTS.md')) return null;
+  const sep = existing === '' || existing.endsWith('\n') ? '' : '\n';
+  return `${existing}${sep}@AGENTS.md\n`;
+}
+
+// GitHub reads the first of these CODEOWNERS files that exists and ignores the others.
+export const CODEOWNERS_LOCATIONS = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS'];
+export const CODEOWNERS_START = '# ci-setup:start';
+export const CODEOWNERS_END = '# ci-setup:end';
+const CODEOWNERS_START_RE = /^# ci-setup:start[ \t]*\r?$/m;
+const CODEOWNERS_END_RE = /^# ci-setup:end[ \t]*\r?$/m;
+
+// Splits an existing CODEOWNERS file into the text outside the ci-setup block and reports
+// whether it held one. Throws on a broken marker pair, like mergeAgentsMd.
+export function stripCodeownersBlock(existing) {
+  const start = existing.match(CODEOWNERS_START_RE);
+  const end = existing.match(CODEOWNERS_END_RE);
+  if (!start && !end) return existing;
+  if (!start || !end || end.index < start.index) {
+    throw new Error(`CODEOWNERS has a broken ${CODEOWNERS_START} / ${CODEOWNERS_END} pair; fix it by hand`);
+  }
+  const tail = existing.slice(end.index + end[0].length).replace(/^\n/, '');
+  return `${existing.slice(0, start.index)}${tail}`;
+}
+
+// Appends the rendered CODEOWNERS text as a marked block at the end of an existing file. An
+// earlier block is removed first, so a re-run leaves one block and it stays last: CODEOWNERS is
+// last-match-wins, so the owner keeps the protected paths even when an earlier line assigns
+// them to someone else. The text outside the block stays byte-identical.
+export function mergeCodeowners(existing, rendered) {
+  const rest = stripCodeownersBlock(existing);
+  const body = rendered.endsWith('\n') ? rendered : `${rendered}\n`;
+  const sep = rest === '' || rest.endsWith('\n\n') ? '' : rest.endsWith('\n') ? '\n' : '\n\n';
+  return `${rest}${sep}${CODEOWNERS_START}\n${body}${CODEOWNERS_END}\n`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Manifest (.github/ci-setup.json), schema 3
+
+export function unavailableFeatures(repo = {}) {
+  const priv = repo.visibility && repo.visibility !== 'public';
+  const free = !repo.plan || repo.plan === 'free' || repo.plan === 'unknown';
+  return priv && free ? [...PRIVATE_FREE_UNAVAILABLE] : [];
+}
+
+export function buildManifest({ discovery, options = {}, stack, ownedFiles, seededFiles, unprovenJobs = [], decisions = [] }) {
+  const repo = discovery.repo ?? {};
+  const layout = discovery.layout ?? LAYOUTS.PUBLIC;
+  const jobs = JOBS[stack]?.[layout] ?? [];
+  const timeouts = {};
+  for (const j of jobs) if (TIMEOUTS[j] !== undefined) timeouts[j] = TIMEOUTS[j];
+  const pinning = options.pinning ?? 'lockfile';
+  const agent = options.agent_login ?? discovery.agent_account?.login ?? null;
+  const owned = {};
+  for (const p of OWNED_WORKFLOWS) if (ownedFiles[p]) owned[p] = ownedFiles[p];
+  return {
+    schema: MANIFEST_SCHEMA,
+    skill_version: options.skill_version ?? '0.0.0',
+    generated_at: options.now ?? new Date().toISOString(),
+    repo: {
+      owner: repo.owner ?? null, name: repo.name ?? null, full_name: repo.full_name ?? null,
+      visibility: repo.visibility ?? null, owner_type: repo.owner_type ?? null,
+      plan: repo.plan ?? discovery.plan ?? null, default_branch: repo.default_branch ?? null,
+    },
+    layout,
+    shape: discovery.shape,
+    stack,
+    detected: { signals: discovery.signals ?? [], facts: discovery.facts ?? {} },
+    declared_stack: options.declared_stack ?? discovery.declared_stack ?? [],
+    agent_account: { login: agent, permission: agent ? 'write' : null, token_scopes_checked: false },
+    owner_login: options.owner_login ?? repo.owner ?? null,
+    protected_paths: protectedPaths(stack),
+    // Languages that `classify.mjs --languages` does not warn about. Setup acknowledges the
+    // weak languages it already reported (source files with no manifest and no job).
+    acknowledged_languages: [...(discovery.facts?.weak_languages ?? [])].sort(),
+    pinning: pinning === 'lockfile'
+      ? { mode: 'lockfile', gh_actions_lock: LOCK_EXTENSION.pin, lock_schema: LOCK_SCHEMA, lock_path: LOCK_PATH }
+      : { mode: 'sha', gh_actions_lock: null, lock_schema: null, lock_path: null },
+    decisions,
+    timeouts,
+    required_contexts: [{ context: CI_OK_JOB, integration_id: GITHUB_ACTIONS_APP_ID }],
+    unavailable: unavailableFeatures({ ...repo, plan: repo.plan ?? discovery.plan }),
+    unproven_jobs: unprovenJobs,
+    owned_files: owned,
+    seeded_files: [...seededFiles].sort(),
+  };
+}

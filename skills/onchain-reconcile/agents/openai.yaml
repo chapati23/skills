@@ -1,0 +1,4 @@
+interface:
+  display_name: "Onchain Reconcile"
+  short_description: "Accounting-grade on-chain lookups"
+  default_prompt: "Use $onchain-reconcile to cross-check CoinTracking balances against on-chain state at a specific time."

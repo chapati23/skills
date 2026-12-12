@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "updated": "__GENERATED_DATE__",
+  "min_tests": 0,
+  "max_skipped": 0,
+  "reports_expected": false,
+  "coverage": {}
+}

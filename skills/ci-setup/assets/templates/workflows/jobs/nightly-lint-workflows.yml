@@ -1,0 +1,14 @@
+lint-workflows:
+  name: lint-workflows (nightly)
+  runs-on: __RUNNER_HEAVY__
+  timeout-minutes: __TIMEOUT_WORKFLOWS__
+  permissions:
+    contents: read
+  __JOB_ENV__
+  steps:
+    __STEP_CHECKOUT__
+    __STEP_CACHE_RESTORE__
+    __STEP_MISE__
+    __STEP_LOCK_EXTENSION__
+    - name: workflow lint (catches moved tags)
+      run: mise run lint-workflows

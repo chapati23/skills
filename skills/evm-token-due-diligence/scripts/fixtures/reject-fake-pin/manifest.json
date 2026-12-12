@@ -1,0 +1,471 @@
+{
+  "manifest_version": 1,
+  "synthetic": true,
+  "mode": "broad",
+  "generated_at_utc": "2026-09-09T01:00:00Z",
+  "question": "Broad diligence: can holders exit and who can remove principal?",
+  "target": {
+    "requested": {
+      "chain_id": 31337,
+      "address": "0x1000000000000000000000000000000000000001",
+      "symbol_hint": "SYN",
+      "source": "user"
+    },
+    "observed": {
+      "chain_id": 31337,
+      "address": "0x1000000000000000000000000000000000000001",
+      "rpc_host": "127.0.0.1:8545",
+      "client_version": "anvil/v1.7.1"
+    }
+  },
+  "metadata": {
+    "name": {
+      "status": "resolved",
+      "value": "Synthetic Token"
+    },
+    "symbol": {
+      "status": "resolved",
+      "value": "SYN"
+    },
+    "decimals": {
+      "status": "resolved",
+      "value": 18
+    },
+    "total_supply": {
+      "status": "resolved",
+      "value": "1000000000000000000000000000"
+    }
+  },
+  "pins": [
+    {
+      "chain_id": 31337,
+      "block_number": 1234567,
+      "block_hash": "0xabababababababababababababababababababababababababababababababab",
+      "timestamp_utc": "2026-09-09T00:00:00Z",
+      "rpc_host": "127.0.0.1:8545",
+      "captured_header": {
+        "number": "0x12d687",
+        "hash": "0x7f3a7f3a7f3a7f3a7f3a7f3a7f3a7f3a7f3a7f3a7f3a7f3a7f3a7f3a7f3a7f3a",
+        "parentHash": "0x6e2b6e2b6e2b6e2b6e2b6e2b6e2b6e2b6e2b6e2b6e2b6e2b6e2b6e2b6e2b6e2b",
+        "timestamp": "0x6aa0a180"
+      }
+    },
+    {
+      "chain_id": 1,
+      "block_number": 0,
+      "block_hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "timestamp_utc": "TBD",
+      "captured_header": {
+        "number": "0x0",
+        "hash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "parentHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
+        "timestamp": "0x0"
+      }
+    }
+  ],
+  "runtime": {
+    "code_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "code_size": 4096,
+    "proxy": {
+      "pattern": "none",
+      "implementation": null,
+      "admin": null,
+      "beacon": null
+    }
+  },
+  "scope": [
+    {
+      "address": "0x1000000000000000000000000000000000000001",
+      "chain_id": 31337,
+      "role": "token",
+      "provenance": "user-supplied",
+      "runtime_status": "contract",
+      "code_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "material": true
+    },
+    {
+      "address": "0x2000000000000000000000000000000000000002",
+      "chain_id": 31337,
+      "role": "pool",
+      "provenance": "decoded-log",
+      "runtime_status": "contract",
+      "code_hash": "0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "material": true
+    },
+    {
+      "address": "0x3000000000000000000000000000000000000003",
+      "chain_id": 31337,
+      "role": "locker",
+      "provenance": "rpc-call",
+      "runtime_status": "contract",
+      "code_hash": "0xc3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+      "material": true
+    },
+    {
+      "address": "0x4000000000000000000000000000000000000004",
+      "chain_id": 31337,
+      "role": "multisig",
+      "provenance": "storage",
+      "runtime_status": "contract",
+      "code_hash": "0xd4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+      "material": true
+    },
+    {
+      "address": "0x5000000000000000000000000000000000000005",
+      "chain_id": 31337,
+      "role": "deployer",
+      "provenance": "receipt",
+      "runtime_status": "eoa",
+      "code_hash": "0xc5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470",
+      "material": true
+    },
+    {
+      "address": "0x6000000000000000000000000000000000000006",
+      "chain_id": 31337,
+      "role": "quote_asset",
+      "provenance": "rpc-call",
+      "runtime_status": "contract",
+      "code_hash": "0xe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+      "material": true
+    }
+  ],
+  "findings": [
+    {
+      "id": "F-01",
+      "proposition": "Token runtime dispatcher reaches no mint, pause, blacklist or upgrade function and contains no DELEGATECALL; owner() reverts (no Ownable slot).",
+      "chain_id": 31337,
+      "address": "0x1000000000000000000000000000000000000001",
+      "pin_block": 1234567,
+      "artifact": "artifacts/token-code.hex; artifacts/token-disasm.txt; selectors.json",
+      "decoding_basis": "disassembly of the dispatcher (every reachable selector enumerated), opcode scan for DELEGATECALL, EIP-1967 slot reads, owner() eth_call revert",
+      "evidence_type": "runtime",
+      "confidence": "strong",
+      "alternatives": "Non-standard dispatch could hide a path; no verified source to confirm the disassembly.",
+      "coverage": "Full runtime at pin disassembled; EIP-1967 slots read.",
+      "stale_when": "Any code change at the address (not possible without selfdestruct/CREATE2 redeploy)."
+    },
+    {
+      "id": "F-02",
+      "proposition": "Canonical LP position is held by the locker; locker owner is the multisig; unlock time is after the pin.",
+      "chain_id": 31337,
+      "address": "0x3000000000000000000000000000000000000003",
+      "pin_block": 1234567,
+      "artifact": "artifacts/locker-reads.json",
+      "decoding_basis": "eth_call owner(), unlockTime(), ownerOf(tokenId)",
+      "evidence_type": "rpc-call",
+      "confidence": "proven",
+      "alternatives": "Locker could be upgradeable; see F-03.",
+      "coverage": "Reads at pin only.",
+      "stale_when": "Unlock time passes or locker code changes."
+    },
+    {
+      "id": "F-03",
+      "proposition": "Locker runtime dispatcher reaches no upgrade, arbitrary-call, rescue or early-withdraw function and contains no DELEGATECALL; EIP-1967 slots are empty.",
+      "chain_id": 31337,
+      "address": "0x3000000000000000000000000000000000000003",
+      "pin_block": 1234567,
+      "artifact": "artifacts/locker-code.hex; artifacts/locker-disasm.txt",
+      "decoding_basis": "disassembly of the dispatcher (every reachable selector enumerated), opcode scan for DELEGATECALL and SELFDESTRUCT, EIP-1967 slot reads",
+      "evidence_type": "runtime",
+      "confidence": "strong",
+      "alternatives": "Non-standard dispatch could hide a path; no verified source to confirm the disassembly.",
+      "coverage": "Full runtime at pin disassembled; no verified source.",
+      "stale_when": "Never for this runtime hash."
+    },
+    {
+      "id": "F-04",
+      "proposition": "A historical sell of 1e21 units executed successfully with quote-asset delta matching the Swap event.",
+      "chain_id": 31337,
+      "address": "0x2000000000000000000000000000000000000002",
+      "tx_hash": "0x9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c",
+      "artifact": "artifacts/tx-sell.receipt.json",
+      "decoding_basis": "Swap event decode + seller balance delta",
+      "evidence_type": "receipt",
+      "confidence": "proven",
+      "alternatives": "Proves execution at that historical state only.",
+      "coverage": "One transaction.",
+      "stale_when": "Immediately; historical evidence."
+    },
+    {
+      "id": "F-05",
+      "proposition": "Quoted exit of top-5 holder size degrades 38% versus spot at the pin.",
+      "chain_id": 31337,
+      "address": "0x2000000000000000000000000000000000000002",
+      "pin_block": 1234567,
+      "artifact": "artifacts/quotes.json",
+      "decoding_basis": "quoter eth_call at pin, decoded uint256 amountOut",
+      "evidence_type": "rpc-call",
+      "confidence": "strong",
+      "alternatives": "Quoter ignores transfer tax; token has none (F-01).",
+      "coverage": "Sizes 1e18, 1e21, 5e24.",
+      "stale_when": "Any pool state change."
+    },
+    {
+      "id": "F-06",
+      "proposition": "Multisig threshold is 2 of 3 signers.",
+      "chain_id": 31337,
+      "address": "0x4000000000000000000000000000000000000004",
+      "pin_block": 1234567,
+      "artifact": "artifacts/safe-reads.json",
+      "decoding_basis": "getOwners(), getThreshold() eth_call",
+      "evidence_type": "rpc-call",
+      "confidence": "proven",
+      "alternatives": "None.",
+      "coverage": "Reads at pin.",
+      "stale_when": "Owner set changes."
+    }
+  ],
+  "checks": [
+    {
+      "id": "C-01",
+      "surface": "token_controls",
+      "description": "Privileged token functions present?",
+      "status": "pass",
+      "evidence": [
+        "F-01"
+      ]
+    },
+    {
+      "id": "C-02",
+      "surface": "canonical_lp_principal_custody",
+      "description": "Canonical position removable?",
+      "status": "pass",
+      "evidence": [
+        "F-02",
+        "F-03"
+      ]
+    },
+    {
+      "id": "C-03",
+      "surface": "side_pool_removal_risk",
+      "description": "Side pools discovered and custody resolved?",
+      "status": "unknown",
+      "evidence": [],
+      "reason": "Factory log search limited to 50k blocks by RPC rate limit."
+    },
+    {
+      "id": "C-04",
+      "surface": "sellability_exit_depth",
+      "description": "Historical sell and pinned quotes obtained?",
+      "status": "fail",
+      "evidence": [
+        "F-04",
+        "F-05"
+      ],
+      "reason": "Holder-sized exit degrades 38%."
+    },
+    {
+      "id": "C-05",
+      "surface": "current_concentration",
+      "description": "Holder snapshot reconciled to total supply?",
+      "status": "skipped",
+      "evidence": [],
+      "reason": "Transfer replay not run in this synthetic fixture."
+    },
+    {
+      "id": "C-06",
+      "surface": "historical_launch_integrity",
+      "description": "Launch decoded?",
+      "status": "skipped",
+      "evidence": [],
+      "reason": "Not run in this synthetic fixture."
+    },
+    {
+      "id": "C-07",
+      "surface": "admin_treasury_reward_custody",
+      "description": "Admin custody resolved?",
+      "status": "pass",
+      "evidence": [
+        "F-06"
+      ]
+    },
+    {
+      "id": "C-08",
+      "surface": "reward_accounting_liveness",
+      "description": "Reward layer present?",
+      "status": "not_applicable",
+      "evidence": [],
+      "reason": "No reward contract in scope."
+    },
+    {
+      "id": "C-09",
+      "surface": "utility_redemption_rights",
+      "description": "Utility live?",
+      "status": "not_applicable",
+      "evidence": [],
+      "reason": "No utility claimed."
+    },
+    {
+      "id": "C-10",
+      "surface": "external_dependencies",
+      "description": "Oracles or bridges?",
+      "status": "not_applicable",
+      "evidence": [],
+      "reason": "None found in the architecture pass."
+    },
+    {
+      "id": "C-11",
+      "surface": "development_disclosure",
+      "description": "Source correspondence?",
+      "status": "unknown",
+      "evidence": [],
+      "reason": "No verified source published."
+    }
+  ],
+  "ratings": {
+    "token_controls": {
+      "rating": "low",
+      "basis_checks": [
+        "C-01"
+      ],
+      "severity": "none",
+      "likelihood": "n/a",
+      "confidence": "high",
+      "coverage": "runtime at pin",
+      "time_basis": "pin"
+    },
+    "canonical_lp_principal_custody": {
+      "rating": "low",
+      "basis_checks": [
+        "C-02"
+      ],
+      "severity": "none",
+      "likelihood": "n/a",
+      "confidence": "high",
+      "coverage": "locker reads at pin",
+      "time_basis": "pin"
+    },
+    "side_pool_removal_risk": {
+      "rating": "unknown",
+      "basis_checks": [
+        "C-03"
+      ],
+      "reason": "discovery incomplete",
+      "severity": "unknown",
+      "likelihood": "unknown",
+      "confidence": "low",
+      "coverage": "50k blocks of factory logs",
+      "time_basis": "pin"
+    },
+    "sellability_exit_depth": {
+      "rating": "high",
+      "basis_checks": [
+        "C-04"
+      ],
+      "severity": "high",
+      "likelihood": "certain at tested sizes",
+      "confidence": "high",
+      "coverage": "three sizes",
+      "time_basis": "pin"
+    },
+    "current_concentration": {
+      "rating": "unknown",
+      "basis_checks": [
+        "C-05"
+      ],
+      "reason": "not measured",
+      "severity": "unknown",
+      "likelihood": "unknown",
+      "confidence": "none",
+      "coverage": "none",
+      "time_basis": "pin"
+    },
+    "historical_launch_integrity": {
+      "rating": "unknown",
+      "basis_checks": [
+        "C-06"
+      ],
+      "reason": "not measured",
+      "severity": "unknown",
+      "likelihood": "unknown",
+      "confidence": "none",
+      "coverage": "none",
+      "time_basis": "n/a"
+    },
+    "admin_treasury_reward_custody": {
+      "rating": "moderate",
+      "basis_checks": [
+        "C-07"
+      ],
+      "severity": "moderate",
+      "likelihood": "requires 2 of 3 signers",
+      "confidence": "high",
+      "coverage": "Safe reads at pin",
+      "time_basis": "pin"
+    },
+    "reward_accounting_liveness": {
+      "rating": "unknown",
+      "basis_checks": [
+        "C-08"
+      ],
+      "reason": "not applicable",
+      "severity": "n/a",
+      "likelihood": "n/a",
+      "confidence": "n/a",
+      "coverage": "n/a",
+      "time_basis": "n/a"
+    },
+    "utility_redemption_rights": {
+      "rating": "unknown",
+      "basis_checks": [
+        "C-09"
+      ],
+      "reason": "not applicable",
+      "severity": "n/a",
+      "likelihood": "n/a",
+      "confidence": "n/a",
+      "coverage": "n/a",
+      "time_basis": "n/a"
+    },
+    "external_dependencies": {
+      "rating": "unknown",
+      "basis_checks": [
+        "C-10"
+      ],
+      "reason": "not applicable",
+      "severity": "n/a",
+      "likelihood": "n/a",
+      "confidence": "n/a",
+      "coverage": "architecture pass",
+      "time_basis": "pin"
+    },
+    "development_disclosure": {
+      "rating": "unknown",
+      "basis_checks": [
+        "C-11"
+      ],
+      "reason": "no verified source",
+      "severity": "unknown",
+      "likelihood": "unknown",
+      "confidence": "low",
+      "coverage": "none",
+      "time_basis": "pin"
+    }
+  },
+  "verdict": {
+    "statement": "NO-GO under a requirement for holder-sized exit; canonical LP principal is locked at the pin but side-pool custody is unknown.",
+    "conditional_on": [
+      "locker unlock time remains in the future",
+      "side-pool discovery completed"
+    ]
+  },
+  "safety": {
+    "no_real_signing": true,
+    "no_broadcast": true,
+    "simulation": {
+      "used": false
+    }
+  },
+  "coverage_limitations": [
+    {
+      "kind": "rate_limit",
+      "description": "Public RPC limited eth_getLogs to 50k-block windows.",
+      "affects_checks": [
+        "C-03"
+      ]
+    }
+  ],
+  "report": {
+    "path": "report.md"
+  }
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "CoinTracking"
+  short_description: "Crypto accounting with CoinTracking"
+  default_prompt: "Use $cointracking to reconcile my CoinTracking account and prepare an updated tax report."

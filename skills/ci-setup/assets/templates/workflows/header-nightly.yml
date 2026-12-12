@@ -1,0 +1,15 @@
+__MANAGED_HEADER__
+name: nightly
+on:
+  schedule:
+    - cron: '__NIGHTLY_CRON__'
+  workflow_dispatch: {}
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  __JOBS__

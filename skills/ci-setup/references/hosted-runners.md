@@ -1,0 +1,56 @@
+# Hosted runners
+
+Purpose: the runner labels, limits and costs that shape the job graph.
+
+Re-check before quoting: every price, limit and label mapping below was verified on 2026-11-25. GitHub changes them with short notice. Check the GitHub docs and the runner-images README before you quote a number to the user.
+
+## Labels
+
+| Job | Label in this version | Why |
+|---|---|---|
+| `classify` | `ubuntu-slim` | 1 CPU, 5 GB RAM, 15-minute hard limit, no Docker daemon. Enough for the Classifier |
+| `lint`, `test`, `e2e`, `workflows`, `check` | `ubuntu-24.04` | An explicit label, so an image migration does not change the job |
+| `ci-ok` | `ubuntu-latest` | Owner decision. It runs only `jq`, so a label migration cannot change its result |
+
+- `RUNNERS` in `scripts/lib/render-workflows.mjs` holds these labels.
+- Open item: the report recommends `ubuntu-26.04` for heavy jobs, because `ubuntu-latest` moved to 26.04 in the runner-images README (migration from 2026-10-19). The docs.github.com table still mapped it to 24.04 on 2026-11-25. The templates use `ubuntu-24.04` until this is resolved.
+- Never generate `ubuntu-22.04` (deprecated from 2026-09-17, retired 2027-04-17), `macos-14` or larger-runner labels.
+- Never rely on image defaults for language versions. `jdx/mise-action` installs the pinned toolchain from `mise.toml`.
+
+## Limits (verified 2026-11-25)
+
+| Limit | Value |
+|---|---|
+| Concurrent hosted jobs, Free | 20 per account, 5 of them macOS; further jobs queue |
+| Job execution time | 6 hours; the default `timeout-minutes` is 360 |
+| `ubuntu-slim` job | 15 minutes |
+| Workflow run lifetime | 35 days; 50 re-runs per run |
+| Workflow file size | 500 KB |
+| Actions cache | 10 GB per repo; entries idle for 7 days are evicted |
+| Artifact retention | 1 to 90 days on public repos, 1 to 400 on private; default 90 |
+| `GITHUB_TOKEN` rate | 1,000 REST requests per hour per repo |
+
+A public PR run uses 3 to 6 `ci.yml` jobs, plus CodeQL default setup (one job per detected language, `actions` included) and dependency review. It holds about 6 to 7 slots at its peak.
+
+## Costs (verified 2026-11-25)
+
+| Item | Public repo | Private repo on Free |
+|---|---|---|
+| Standard hosted minutes | Free, unlimited | $12 of included compute per month; usage stops at the limit without a payment method |
+| VM size, Linux | 4 vCPU, 16 GB | 2 vCPU, 8 GB |
+| Rounding | No cost effect | Each job rounds up to a whole minute |
+| Linux x64 | Free | $0.006 per minute |
+| Linux arm64 | Free | $0.005 per minute |
+| `ubuntu-slim` | Free | $0.002 per minute |
+| Windows | Free | $0.010 per minute |
+| macOS | Free | $0.062 per minute |
+| Artifact and Packages storage | — | 500 MB; $0.25 per GB-month above |
+
+Budget arithmetic (not a GitHub figure): $12 buys about 2,000 Linux x64 minutes. A run with two 4-minute jobs and a 1-minute `ci-ok` costs 9 minutes, so about 220 such runs fit in a month.
+
+Canary estimate for the confirmation on a private repo: runs times jobs times rounded minutes times $0.006.
+
+## Schedules
+
+- GitHub disables scheduled workflows in a public repo after 60 days without repository activity. Re-enable with `gh workflow enable nightly.yml`. Never add bot commits to keep a repo active.
+- Schedules at the start of an hour are delayed or dropped. Use an off-hour minute.

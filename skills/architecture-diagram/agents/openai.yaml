@@ -1,0 +1,5 @@
+interface:
+  display_name: "Architecture Diagram"
+  short_description: "Build interactive click-through architecture diagrams"
+policy:
+  allow_implicit_invocation: true

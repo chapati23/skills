@@ -1,0 +1,4 @@
+interface:
+  display_name: "cmux Workspace"
+  short_description: "Keep cmux automation in the caller workspace"
+  default_prompt: "Use $cmux-workspace to open a helper pane next to this terminal without changing focus."

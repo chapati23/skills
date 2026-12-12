@@ -1,0 +1,230 @@
+{
+  "repos/octo-org/widget": {
+    "http": 200,
+    "body": {
+      "default_branch": "main",
+      "visibility": "public",
+      "archived": false,
+      "fork": false,
+      "allow_merge_commit": false,
+      "allow_squash_merge": true,
+      "allow_rebase_merge": true,
+      "allow_auto_merge": true,
+      "delete_branch_on_merge": true
+    }
+  },
+  "repos/octo-org/widget/branches/main": {
+    "http": 200,
+    "body": {
+      "name": "main",
+      "protected": true,
+      "protection": {
+        "enabled": true,
+        "required_status_checks": {
+          "enforcement_level": "everyone",
+          "contexts": [
+            "lint"
+          ],
+          "checks": [
+            {
+              "context": "lint",
+              "app_id": null
+            }
+          ]
+        }
+      }
+    }
+  },
+  "repos/octo-org/widget/rules/branches/main?per_page=100": {
+    "http": 200,
+    "body": [
+      {
+        "type": "pull_request",
+        "parameters": {
+          "required_approving_review_count": 1,
+          "dismiss_stale_reviews_on_push": false,
+          "require_code_owner_review": false,
+          "require_last_push_approval": false,
+          "required_review_thread_resolution": false
+        },
+        "ruleset_source_type": "Repository",
+        "ruleset_source": "octo-org/widget",
+        "ruleset_id": 11
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "strict_required_status_checks_policy": true,
+          "required_status_checks": [
+            {
+              "context": "check / gate"
+            },
+            {
+              "context": "build (ubuntu-latest)",
+              "integration_id": 15368
+            }
+          ]
+        },
+        "ruleset_source_type": "Repository",
+        "ruleset_source": "octo-org/widget",
+        "ruleset_id": 11
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "required_approving_review_count": 2
+        },
+        "ruleset_source_type": "Organization",
+        "ruleset_source": "octo-org",
+        "ruleset_id": 12
+      },
+      {
+        "type": "non_fast_forward",
+        "ruleset_source_type": "Repository",
+        "ruleset_source": "octo-org/widget",
+        "ruleset_id": 11
+      },
+      {
+        "type": "deletion",
+        "ruleset_source_type": "Repository",
+        "ruleset_source": "octo-org/widget",
+        "ruleset_id": 11
+      },
+      {
+        "type": "merge_queue",
+        "parameters": {
+          "merge_method": "SQUASH",
+          "grouping_strategy": "ALLGREEN",
+          "max_entries_to_build": 5,
+          "max_entries_to_merge": 5,
+          "min_entries_to_merge": 1,
+          "min_entries_to_merge_wait_minutes": 5,
+          "check_response_timeout_minutes": 60
+        },
+        "ruleset_source_type": "Repository",
+        "ruleset_source": "octo-org/widget",
+        "ruleset_id": 11
+      },
+      {
+        "type": "required_linear_history",
+        "ruleset_source_type": "Repository",
+        "ruleset_source": "octo-org/widget",
+        "ruleset_id": 11
+      }
+    ]
+  },
+  "repos/octo-org/widget/branches/main/protection": {
+    "http": 200,
+    "body": {
+      "required_status_checks": {
+        "strict": false,
+        "contexts": [
+          "lint"
+        ],
+        "checks": [
+          {
+            "context": "lint",
+            "app_id": null
+          }
+        ]
+      },
+      "required_pull_request_reviews": {
+        "required_approving_review_count": 1,
+        "dismiss_stale_reviews": false,
+        "require_code_owner_reviews": false,
+        "bypass_pull_request_allowances": {
+          "users": [],
+          "teams": [],
+          "apps": []
+        }
+      },
+      "enforce_admins": {
+        "enabled": false
+      },
+      "allow_force_pushes": {
+        "enabled": false
+      },
+      "allow_deletions": {
+        "enabled": true
+      }
+    }
+  },
+  "repos/octo-org/widget/actions/runs?event=pull_request&status=completed&per_page=50": {
+    "http": 200,
+    "body": {
+      "total_count": 7,
+      "workflow_runs": [
+        {
+          "name": "Check",
+          "path": ".github/workflows/check.yml",
+          "conclusion": "success",
+          "run_attempt": 1,
+          "run_started_at": "2026-01-01T10:00:00Z",
+          "updated_at": "2026-01-01T10:01:40Z",
+          "event": "pull_request",
+          "status": "completed"
+        },
+        {
+          "name": "Check",
+          "path": ".github/workflows/check.yml",
+          "conclusion": "failure",
+          "run_attempt": 2,
+          "run_started_at": "2026-01-01T11:00:00Z",
+          "updated_at": "2026-01-01T11:03:20Z",
+          "event": "pull_request",
+          "status": "completed"
+        },
+        {
+          "name": "Check",
+          "path": ".github/workflows/check.yml",
+          "conclusion": "success",
+          "run_attempt": 1,
+          "run_started_at": "2026-01-01T12:00:00Z",
+          "updated_at": "2026-01-01T12:01:00Z",
+          "event": "pull_request",
+          "status": "completed"
+        },
+        {
+          "name": "Check",
+          "path": ".github/workflows/check.yml",
+          "conclusion": "cancelled",
+          "run_attempt": 1,
+          "run_started_at": "2026-01-01T13:00:00Z",
+          "updated_at": "2026-01-01T13:00:30Z",
+          "event": "pull_request",
+          "status": "completed"
+        },
+        {
+          "name": "Docs",
+          "path": ".github/workflows/docs.yml",
+          "conclusion": "success",
+          "run_attempt": 1,
+          "run_started_at": "2026-01-01T10:00:00Z",
+          "updated_at": "2026-01-01T10:00:20Z",
+          "event": "pull_request",
+          "status": "completed"
+        },
+        {
+          "name": "Docs",
+          "path": ".github/workflows/docs.yml",
+          "conclusion": null,
+          "run_attempt": 1,
+          "run_started_at": "2026-01-01T10:00:00Z",
+          "updated_at": "not a date",
+          "event": "pull_request",
+          "status": "completed"
+        },
+        {
+          "name": "Docs",
+          "path": ".github/workflows/docs.yml",
+          "conclusion": "success",
+          "run_attempt": 3,
+          "run_started_at": "2026-01-01T10:00:00Z",
+          "updated_at": "2026-01-01T10:00:40Z",
+          "event": "pull_request",
+          "status": "completed"
+        }
+      ]
+    }
+  }
+}

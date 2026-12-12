@@ -1,0 +1,744 @@
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { collectFacts, discover, parseDeclared, sha256 } from './discover.mjs';
+import { makeGh } from './lib/gh.mjs';
+import { ownedHash } from './lib/owned-hash.mjs';
+import { MANAGED_HEADER } from './lib/constants.mjs';
+import { fixtureRepo, removeFixtureCopies } from '../tests/fixture-repos.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPOS = join(HERE, '..', 'tests', 'fixtures', 'repos');
+const FACTS = join(HERE, '..', 'tests', 'fixtures', 'facts');
+const SCRIPT = join(HERE, 'discover.mjs');
+const NOW = '2026-11-25T00:00:00Z';
+after(removeFixtureCopies);
+
+const facts = (name) => JSON.parse(readFileSync(join(FACTS, `${name}.json`), 'utf8'));
+const run = (repo, factName = 'public-free', declared = []) =>
+  discover({ repoDir: fixtureRepo(repo), facts: facts(factName), declared, now: NOW });
+
+function tempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'ci-setup-discover-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function tree(t, files) {
+  const dir = tempDir(t);
+  for (const [rel, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), text);
+  }
+  return dir;
+}
+
+// ---------------------------------------------------------------- shapes
+
+test('shape: every fixture repo', () => {
+  const expected = {
+    'ts-pnpm-app': ['typescript', true],
+    'ts-npm-lib': ['typescript', true],
+    'docs-repo': ['docs-repo', true],
+    'empty-readme': ['empty', true],
+    'empty-repo': ['empty', true],
+    'python-uv': ['python', false],
+    'rust-cli': ['rust', false],
+    'polyglot-ts-python': ['polyglot', false],
+    'existing-ci': ['typescript', true],
+    'owned-clean': ['empty', true],
+    'owned-edited': ['empty', true],
+  };
+  for (const [repo, [shape, supported]] of Object.entries(expected)) {
+    const d = run(repo);
+    assert.equal(d.shape, shape, repo);
+    assert.equal(d.supported, supported, repo);
+    assert.equal(d.schema, 1);
+  }
+});
+
+test('typescript app facts: pnpm, biome, vitest, playwright, react UI', () => {
+  const f = run('ts-pnpm-app').facts;
+  assert.equal(f.package_manager, 'pnpm');
+  assert.equal(f.lockfile, 'pnpm-lock.yaml');
+  assert.equal(f.lint, 'biome');
+  assert.equal(f.tests, 'vitest');
+  assert.equal(f.e2e, 'playwright');
+  assert.equal(f.ui, true);
+  assert.deepEqual(f.frameworks, ['react', 'vite']);
+  assert.equal(f.node_version, '24');
+  assert.deepEqual(f.scripts, ['build', 'e2e', 'test']);
+  assert.deepEqual(f.languages, ['markdown', 'typescript']);
+  assert.equal(f.has_shell, false);
+  assert.equal(f.llm, false);
+  assert.ok(run('ts-pnpm-app').signals.includes('pnpm-lock.yaml'));
+});
+
+test('typescript library facts: npm lockfile kept, no UI, engines range ignored', () => {
+  const f = run('ts-npm-lib').facts;
+  assert.equal(f.package_manager, 'npm');
+  assert.equal(f.lockfile, 'package-lock.json');
+  assert.equal(f.ui, false);
+  assert.equal(f.e2e, null);
+  assert.equal(f.lint, null);
+  assert.equal(f.tests, 'vitest');
+  // engines.node is ">=22": a range, so render uses its default Node version.
+  assert.equal(f.node_version, null);
+});
+
+test('node version: only a numeric version is copied; aliases and ranges are ignored', (t) => {
+  const cases = [
+    [{ '.nvmrc': 'lts/*\n' }, null],
+    [{ '.nvmrc': 'lts/iron\n' }, null],
+    [{ '.nvmrc': 'v22.11.0\n' }, '22.11.0'],
+    [{ '.node-version': '24\n' }, '24'],
+    [{ '.nvmrc': 'lts/*\n', '.node-version': '22\n' }, '22'],
+    [{ 'package.json': '{"engines":{"node":">=18"}}' }, null],
+    [{ 'package.json': '{"engines":{"node":"^20 || ^22"}}' }, null],
+    [{ 'package.json': '{"engines":{"node":"22"}}' }, '22'],
+    [{ 'mise.toml': '[tools]\nnode = "lts"\n' }, null],
+  ];
+  for (const [files, want] of cases) {
+    const dir = tree(t, { 'package.json': '{}', ...files });
+    assert.equal(discover({ repoDir: dir, facts: facts('public-free'), now: NOW }).facts.node_version, want, JSON.stringify(files));
+  }
+});
+
+test('e2e: a Playwright dependency without a root playwright.config.* is not an e2e tool', (t) => {
+  const dir = tree(t, { 'package.json': '{"devDependencies":{"@playwright/test":"1.50.0"}}', 'e2e/a.spec.ts': '' });
+  assert.equal(discover({ repoDir: dir, facts: facts('public-free'), now: NOW }).facts.e2e, null);
+  const nested = tree(t, { 'package.json': '{"devDependencies":{"@playwright/test":"1.50.0"}}', 'web/playwright.config.ts': '' });
+  assert.equal(discover({ repoDir: nested, facts: facts('public-free'), now: NOW }).facts.e2e, null);
+  const withConfig = tree(t, { 'package.json': '{}', 'playwright.config.ts': '' });
+  assert.equal(discover({ repoDir: withConfig, facts: facts('public-free'), now: NOW }).facts.e2e, 'playwright');
+});
+
+test('typescript without a root package.json is unsupported', (t) => {
+  for (const files of [{ 'src/a.ts': '' }, { 'tsconfig.json': '{}', 'src/a.ts': '' }, { 'web/package.json': '{}', 'web/a.ts': '' }]) {
+    const dir = tree(t, files);
+    const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+    assert.equal(d.shape, 'typescript', JSON.stringify(files));
+    assert.equal(d.supported, false, JSON.stringify(files));
+    assert.equal(d.stop.code, 'unsupported');
+    assert.match(d.unsupported_reason, /root package\.json/);
+  }
+});
+
+test('typescript with yarn or bun is unsupported; pnpm and npm are supported', (t) => {
+  const cases = [
+    [{ 'package.json': '{"packageManager":"yarn@4.5.0"}' }, false],
+    [{ 'package.json': '{}', 'yarn.lock': '' }, false],
+    [{ 'package.json': '{}', 'bun.lockb': '' }, false],
+    [{ 'package.json': '{}', 'bun.lock': '' }, false],
+    [{ 'package.json': '{"packageManager":"npm@11.0.0"}' }, true],
+    [{ 'package.json': '{}' }, true],
+  ];
+  for (const [files, supported] of cases) {
+    const d = discover({ repoDir: tree(t, files), facts: facts('public-free'), now: NOW });
+    assert.equal(d.supported, supported, JSON.stringify(files));
+    if (!supported) {
+      assert.equal(d.stop.code, 'unsupported');
+      assert.match(d.unsupported_reason, /(yarn|bun) package manager/);
+    }
+  }
+});
+
+test('docs repo facts: shell and skill files', () => {
+  const d = run('docs-repo');
+  assert.equal(d.facts.has_shell, true);
+  assert.deepEqual(d.facts.skills, ['skills/example-skill/SKILL.md']);
+  assert.deepEqual(d.facts.languages, ['markdown', 'shell']);
+  assert.equal(d.facts.package_manager, null);
+});
+
+test('shell or markdown files do not turn a typescript repo into a docs repo', (t) => {
+  const dir = tree(t, { 'package.json': '{}', 'README.md': '', 'scripts/a.sh': '', 'docs/x.md': '' });
+  assert.equal(discover({ repoDir: dir, facts: facts('public-free'), now: NOW }).shape, 'typescript');
+});
+
+test('a stray source file beside another manifest is a weak language, not polyglot', (t) => {
+  const dir = tree(t, { 'package.json': '{}', 'src/a.ts': '', 'tools/gen.py': '' });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(d.shape, 'typescript');
+  assert.deepEqual(d.facts.weak_languages, ['python']);
+});
+
+test('source files alone decide the shape when no manifest exists', (t) => {
+  const dir = tree(t, { 'main.py': '' });
+  assert.equal(discover({ repoDir: dir, facts: facts('public-free'), now: NOW }).shape, 'python');
+});
+
+test('a repo with no covered stack is shape other and unsupported', (t) => {
+  const dir = tree(t, { 'go.mod': 'module x\n', 'main.go': '' });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(d.shape, 'other');
+  assert.equal(d.stop.code, 'unsupported');
+});
+
+const HAS_GIT = spawnSync('git', ['--version'], { encoding: 'utf8' }).status === 0;
+
+test('a gitignored tree is not a signal in a git work tree', { skip: !HAS_GIT && 'git not on PATH' }, (t) => {
+  const dir = tree(t, { '.gitignore': 'venv/\n', 'package.json': '{}', 'src/a.ts': '', 'venv/pkg/pyproject.toml': '' });
+  const r = spawnSync('git', ['-C', dir, 'init', '-q'], { encoding: 'utf8', timeout: 30000, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } });
+  assert.equal(r.status, 0, r.stderr);
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(d.shape, 'typescript');
+  assert.equal(d.supported, true);
+});
+
+test('two lockfiles produce a warning and keep the first by precedence', (t) => {
+  const dir = tree(t, { 'package.json': '{}', 'pnpm-lock.yaml': '', 'package-lock.json': '{}' });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(d.facts.package_manager, 'pnpm');
+  assert.ok(d.warnings.some((w) => /several lockfiles/.test(w)));
+});
+
+test('a typescript repo with no lockfile defaults to pnpm', (t) => {
+  const dir = tree(t, { 'package.json': '{"dependencies":{"@anthropic-ai/sdk":"1.0.0"}}' });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(d.facts.package_manager, 'pnpm');
+  assert.equal(d.facts.lockfile, null);
+  assert.equal(d.facts.llm, true);
+});
+
+// ---------------------------------------------------------------- stop codes
+
+test('stop: none for a clean supported repo', () => {
+  assert.equal(run('ts-pnpm-app').stop, null);
+  assert.equal(run('docs-repo').stop, null);
+});
+
+test('stop: existing-ci for an unowned workflow', () => {
+  const d = run('existing-ci');
+  assert.equal(d.stop.code, 'existing-ci');
+  assert.deepEqual(d.stop.details, ['.github/workflows/test.yml']);
+  assert.deepEqual(d.workflows.unowned, ['.github/workflows/test.yml']);
+});
+
+test('stop: existing-ci for an owned path whose first line is not the header', (t) => {
+  const dir = tree(t, { 'README.md': '', '.github/workflows/ci.yml': 'name: ci\n' });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(d.stop.code, 'existing-ci');
+  assert.deepEqual(d.workflows.owned, []);
+});
+
+test('stop: existing-ci for a header file outside OWNED_WORKFLOWS', (t) => {
+  const dir = tree(t, { '.github/workflows/live.yaml': `${MANAGED_HEADER}\n` });
+  assert.equal(discover({ repoDir: dir, facts: facts('public-free'), now: NOW }).stop.code, 'existing-ci');
+});
+
+test('stop: existing-ci for another CI system', (t) => {
+  const dir = tree(t, { 'package.json': '{}', '.gitlab-ci.yml': '', '.circleci/config.yml': '' });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(d.stop.code, 'existing-ci');
+  assert.deepEqual(d.stop.details, ['.circleci/', '.gitlab-ci.yml']);
+});
+
+test('stop: edited-owned-file when the hash differs from the manifest', () => {
+  const d = run('owned-edited');
+  assert.equal(d.stop.code, 'edited-owned-file');
+  assert.deepEqual(d.workflows.edited_owned, ['.github/workflows/ci.yml']);
+  assert.deepEqual(d.workflows.owned, ['.github/workflows/ci.yml']);
+});
+
+test('stop: none when the owned workflow hash matches', () => {
+  const d = run('owned-clean');
+  assert.equal(d.stop, null);
+  assert.deepEqual(d.workflows.owned, ['.github/workflows/ci.yml']);
+  assert.deepEqual(d.workflows.edited_owned, []);
+  assert.deepEqual(d.workflows.unowned, []);
+});
+
+test('stop: unsupported for python, rust and polyglot', () => {
+  for (const repo of ['python-uv', 'rust-cli', 'polyglot-ts-python']) {
+    const d = run(repo);
+    assert.equal(d.stop.code, 'unsupported', repo);
+    assert.ok(d.unsupported_reason, repo);
+  }
+});
+
+test('stop: archived wins over every other stop', () => {
+  assert.equal(run('ts-pnpm-app', 'archived').stop.code, 'archived');
+  assert.equal(run('existing-ci', 'archived').stop.code, 'archived');
+});
+
+test('no-admin is not a stop', () => {
+  const d = run('ts-pnpm-app', 'no-admin');
+  assert.equal(d.stop, null);
+  assert.equal(d.repo.admin, false);
+});
+
+// ---------------------------------------------------------------- owned-file hash rule
+
+test('hash rule: map, prefixed map and list manifests all match; missing manifest does not', (t) => {
+  const yml = `${MANAGED_HEADER}\nname: ci\n`;
+  const h = sha256(yml);
+  const manifests = [
+    { owned_files: { '.github/workflows/ci.yml': h } },
+    { owned_files: { '.github/workflows/ci.yml': `sha256:${h}` } },
+    { owned_files: [{ path: '.github/workflows/ci.yml', sha256: h }] },
+  ];
+  for (const m of manifests) {
+    const dir = tree(t, { '.github/workflows/ci.yml': yml, '.github/ci-setup.json': JSON.stringify(m) });
+    assert.equal(discover({ repoDir: dir, facts: facts('public-free'), now: NOW }).stop, null, JSON.stringify(m));
+  }
+  const bare = tree(t, { '.github/workflows/ci.yml': yml });
+  assert.equal(discover({ repoDir: bare, facts: facts('public-free'), now: NOW }).stop.code, 'edited-owned-file');
+});
+
+test('hash rule: a Dependabot action bump keeps the ownedHash; a hand edit does not', (t) => {
+  const yml = `${MANAGED_HEADER}\nname: ci\njobs:\n  a:\n    steps:\n      - uses: actions/checkout@${'0'.repeat(40)} # v5.0.0\n      - run: mise run check\n`;
+  const manifest = JSON.stringify({ owned_files: { '.github/workflows/ci.yml': `sha256:${ownedHash(yml)}` } });
+  const bumped = yml.replace(`${'0'.repeat(40)} # v5.0.0`, `${'1'.repeat(40)} # v5.1.0`);
+  const clean = tree(t, { '.github/workflows/ci.yml': bumped, '.github/ci-setup.json': manifest });
+  assert.equal(discover({ repoDir: clean, facts: facts('public-free'), now: NOW }).stop, null);
+  const edited = tree(t, { '.github/workflows/ci.yml': bumped.replace('mise run check', 'true'), '.github/ci-setup.json': manifest });
+  assert.equal(discover({ repoDir: edited, facts: facts('public-free'), now: NOW }).stop.code, 'edited-owned-file');
+});
+
+test('hash rule: seeded files never stop a re-run', (t) => {
+  const yml = `${MANAGED_HEADER}\nname: ci\n`;
+  const manifest = {
+    owned_files: { '.github/workflows/ci.yml': sha256(yml) },
+    seeded_files: ['mise.toml', 'AGENTS.md'],
+    declared_stack: ['typescript'],
+  };
+  const dir = tree(t, {
+    'README.md': '', '.github/workflows/ci.yml': yml, '.github/ci-setup.json': JSON.stringify(manifest),
+    'mise.toml': 'edited\n', 'AGENTS.md': 'edited\n',
+  });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(d.stop, null);
+  // Seeded files do not change the shape, and the manifest supplies the Declared stack.
+  assert.equal(d.shape, 'empty');
+  assert.deepEqual(d.declared_stack, ['typescript']);
+  assert.equal(d.needs_question, false);
+});
+
+test('setup lockfiles from an earlier run do not make a declared repo non-empty', (t) => {
+  const dir = tree(t, {
+    'README.md': '', 'mise.lock': 'lock\n', '.github/workflows/actions.lock': 'lock\n',
+    '.github/ci/test-baseline.json': '{}\n',
+    // mise lock writes these sidecars for an npm tool; the package.json must not read as a stack.
+    '.mise/locks/npm-markdownlint-cli2/0.24.1/package.json': '{"dependencies":{"markdownlint-cli2":"0.24.1"}}\n',
+    '.mise/locks/npm-markdownlint-cli2/0.24.1/aube-lock.yaml': "lockfileVersion: '9.0'\n",
+  });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), declared: ['typescript'], now: NOW });
+  assert.equal(d.stop, null, JSON.stringify(d.stop));
+  assert.equal(d.shape, 'empty');
+  assert.equal(d.supported, true);
+  assert.deepEqual(d.declared_stack, ['typescript']);
+});
+
+// ---------------------------------------------------------------- layout
+
+test('layout follows visibility', () => {
+  assert.equal(run('ts-pnpm-app', 'public-free').layout, 'public-parallel');
+  assert.equal(run('ts-pnpm-app', 'private-free').layout, 'private-compact');
+  const internal = facts('public-free');
+  internal.repo.visibility = 'internal';
+  assert.equal(discover({ repoDir: join(REPOS, 'ts-pnpm-app'), facts: internal, now: NOW }).layout, 'private-compact');
+});
+
+test('repo carries plan and empty from the facts', () => {
+  const d = run('empty-repo', 'no-commits');
+  assert.equal(d.repo.empty, true);
+  assert.equal(d.repo.plan, 'free');
+  assert.equal(d.repo.full_name, 'octo/demo');
+});
+
+// ---------------------------------------------------------------- one question, Declared stack
+
+test('one question: an empty repo without --declared needs the question', () => {
+  for (const repo of ['empty-readme', 'empty-repo']) {
+    const d = run(repo);
+    assert.equal(d.needs_question, true, repo);
+    assert.deepEqual(d.declared_stack, []);
+    assert.equal(d.stop, null);
+  }
+  assert.equal(run('ts-pnpm-app').needs_question, false);
+  assert.equal(run('docs-repo').needs_question, false);
+});
+
+test('declared stack: typescript,docs keeps shape empty and supported', () => {
+  const d = run('empty-readme', 'public-free', 'typescript,docs');
+  assert.equal(d.shape, 'empty');
+  assert.equal(d.supported, true);
+  assert.equal(d.needs_question, false);
+  assert.deepEqual(d.declared_stack, ['typescript', 'docs']);
+  assert.equal(d.facts.package_manager, 'pnpm');
+});
+
+test('declared stack: python or rust makes the repo unsupported', () => {
+  for (const lang of ['python', 'rust', 'typescript,rust']) {
+    const d = run('empty-repo', 'no-commits', lang);
+    assert.equal(d.supported, false, lang);
+    assert.equal(d.stop.code, 'unsupported', lang);
+    assert.equal(d.needs_question, false);
+  }
+});
+
+test('declared stack: ignored with a warning on a non-empty repo', () => {
+  const d = run('ts-pnpm-app', 'public-free', 'docs');
+  assert.deepEqual(d.declared_stack, []);
+  assert.ok(d.warnings.some((w) => /--declared is ignored/.test(w)));
+});
+
+const CODE_NO_MANIFEST = { 'tsconfig.json': '{}', 'hooks/a.ts': '', 'tools/x.py': '', 'docs/x.md': '' };
+
+test('declared docs: a repo with code and no supported manifest stops and names the docs option', (t) => {
+  const d = discover({ repoDir: tree(t, CODE_NO_MANIFEST), facts: facts('public-free'), now: NOW });
+  assert.equal(d.shape, 'typescript');
+  assert.equal(d.detected_shape, 'typescript');
+  assert.equal(d.supported, false);
+  assert.equal(d.stop.code, 'unsupported');
+  assert.equal(d.docs_fallback, true);
+  assert.match(d.stop.details.join('\n'), /--declared docs/);
+});
+
+test('declared docs: builds that repo as docs-repo and reports its code as weak languages', (t) => {
+  const d = discover({ repoDir: tree(t, CODE_NO_MANIFEST), facts: facts('public-free'), declared: 'docs', now: NOW });
+  assert.equal(d.shape, 'docs-repo');
+  assert.equal(d.detected_shape, 'typescript');
+  assert.equal(d.supported, true);
+  assert.equal(d.stop, null);
+  assert.equal(d.docs_fallback, false);
+  assert.equal(d.needs_question, false);
+  assert.deepEqual(d.declared_stack, ['docs']);
+  assert.deepEqual(d.facts.weak_languages, ['python', 'typescript']);
+  assert.deepEqual(d.facts.languages, ['markdown']);
+  assert.equal(d.facts.package_manager, null);
+  assert.ok(d.warnings.some((w) => /No job lints, type-checks or tests the python, typescript code/.test(w)));
+  assert.ok(!d.warnings.some((w) => /--declared is ignored/.test(w)));
+});
+
+test('declared docs: the manifest of an earlier run keeps the docs-repo stack', (t) => {
+  const built = JSON.stringify({ shape: 'docs-repo', stack: 'docs-repo', declared_stack: ['docs'] });
+  const dir = tree(t, { ...CODE_NO_MANIFEST, '.github/ci-setup.json': built });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(d.shape, 'docs-repo');
+  assert.equal(d.detected_shape, 'typescript');
+  assert.deepEqual(d.declared_stack, ['docs']);
+  assert.equal(d.stop, null);
+  // A root package.json makes the TypeScript stack supported: the code decides again.
+  const withPkg = tree(t, { ...CODE_NO_MANIFEST, 'package.json': '{}', '.github/ci-setup.json': built });
+  const ts = discover({ repoDir: withPkg, facts: facts('public-free'), now: NOW });
+  assert.equal(ts.shape, 'typescript');
+  assert.equal(ts.supported, true);
+  assert.deepEqual(ts.declared_stack, []);
+});
+
+test('declared docs: a Declared stack of docs from the empty-repo question does not cover code added later', (t) => {
+  const manifest = JSON.stringify({ shape: 'empty', stack: 'docs-repo', declared_stack: ['docs'] });
+  const dir = tree(t, { 'tools/gen.py': '', 'notes.md': '', '.github/ci-setup.json': manifest });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(d.shape, 'python');
+  assert.equal(d.stop.code, 'unsupported');
+  assert.equal(d.docs_fallback, true);
+  assert.deepEqual(d.declared_stack, []);
+  // The owner can still choose it.
+  assert.equal(discover({ repoDir: dir, facts: facts('public-free'), declared: 'docs', now: NOW }).shape, 'docs-repo');
+});
+
+test('declared docs: applies to a python repo, and no other value does', () => {
+  const d = run('python-uv', 'public-free', 'docs');
+  assert.equal(d.shape, 'docs-repo');
+  assert.equal(d.detected_shape, 'python');
+  assert.deepEqual(d.facts.weak_languages, ['python']);
+  for (const declared of ['typescript', 'typescript,docs']) {
+    const kept = run('python-uv', 'public-free', declared);
+    assert.equal(kept.shape, 'python');
+    assert.equal(kept.stop.code, 'unsupported');
+    assert.equal(kept.docs_fallback, true);
+    assert.deepEqual(kept.declared_stack, []);
+    assert.ok(kept.warnings.some((w) => /only --declared docs applies/.test(w)));
+  }
+});
+
+test('declared docs: never replaces a supported stack or an earlier stop rule', (t) => {
+  const ts = run('ts-pnpm-app', 'public-free', 'docs');
+  assert.equal(ts.shape, 'typescript');
+  assert.equal(ts.docs_fallback, false);
+  const dir = tree(t, { ...CODE_NO_MANIFEST, '.github/workflows/deploy.yml': 'name: deploy\n' });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), declared: 'docs', now: NOW });
+  assert.equal(d.stop.code, 'existing-ci');
+  // Without the flag, the stop that --declared docs cannot clear does not offer it.
+  const plain = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(plain.stop.code, 'existing-ci');
+  assert.equal(plain.docs_fallback, false);
+});
+
+test('declared docs: not offered and not applied after an earlier run built another stack', (t) => {
+  const manifest = JSON.stringify({ stack: 'typescript', declared_stack: [] });
+  const dir = tree(t, { ...CODE_NO_MANIFEST, '.github/ci-setup.json': manifest });
+  for (const declared of [[], 'docs']) {
+    const d = discover({ repoDir: dir, facts: facts('public-free'), declared, now: NOW });
+    assert.equal(d.shape, 'typescript');
+    assert.equal(d.stop.code, 'unsupported');
+    assert.equal(d.docs_fallback, false);
+    assert.deepEqual(d.stop.details, []);
+  }
+});
+
+test('declared docs: a repo with files of no known stack reports no language names', (t) => {
+  const dir = tree(t, { 'go.mod': 'module x\n', 'main.go': '' });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), declared: 'docs', now: NOW });
+  assert.equal(d.shape, 'docs-repo');
+  assert.equal(d.detected_shape, 'other');
+  assert.deepEqual(d.facts.weak_languages, []);
+  assert.ok(d.warnings.some((w) => /tests the files outside the docs checks/.test(w)));
+});
+
+test('declared stack: unknown values are a usage error', () => {
+  assert.throws(() => parseDeclared('typescript,cobol'), (e) => e.usage === true);
+  assert.deepEqual(parseDeclared(' TypeScript , docs,docs'), ['typescript', 'docs']);
+  assert.deepEqual(parseDeclared(undefined), []);
+});
+
+// ---------------------------------------------------------------- Agent account
+
+test('agent account: zero, one and two candidates', () => {
+  const zero = run('ts-pnpm-app', 'public-free').agent_account;
+  assert.deepEqual(zero, { login: null, candidates: [], pending: [] });
+
+  const one = run('ts-pnpm-app', 'with-agent').agent_account;
+  assert.equal(one.login, 'octo-agent');
+  assert.deepEqual(one.candidates, ['octo-agent']);
+
+  const two = facts('with-agent');
+  two.collaborators.push({ login: 'bot-b', permission: 'write' }, { login: 'OCTO', permission: 'write' }, { login: 'maint', permission: 'maintain' });
+  const d = discover({ repoDir: join(REPOS, 'ts-pnpm-app'), facts: two, now: NOW }).agent_account;
+  assert.equal(d.login, null);
+  assert.deepEqual(d.candidates, ['bot-b', 'octo-agent']);
+});
+
+test('agent account: pending invitations are listed but are not candidates', () => {
+  const f = facts('public-free');
+  f.invitations = [{ login: 'new-agent', permission: 'write' }];
+  const a = discover({ repoDir: join(REPOS, 'ts-pnpm-app'), facts: f, now: NOW }).agent_account;
+  assert.deepEqual(a.candidates, []);
+  assert.deepEqual(a.pending, [{ login: 'new-agent', permission: 'write' }]);
+});
+
+// ---------------------------------------------------------------- truncated scan
+
+function gitInit(dir) {
+  const r = spawnSync('git', ['-C', dir, 'init', '-q'], {
+    encoding: 'utf8', timeout: 30000, env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  });
+  assert.equal(r.status, 0, r.stderr);
+}
+
+// Sorted, the docs/ files come before package.json and src/: a capped list holds docs only.
+function docsFirstTsRepo(t, docs = 10) {
+  const files = { 'package.json': '{"name":"x","devDependencies":{"typescript":"5.9.3"}}', 'src/index.ts': 'export {};\n', 'tsconfig.json': '{}' };
+  for (let i = 0; i < docs; i += 1) files[`docs/a${String(i).padStart(5, '0')}.md`] = '';
+  return tree(t, files);
+}
+
+test('a truncated git file list stops with scan-truncated, not a docs-repo', { skip: !HAS_GIT && 'git not on PATH' }, (t) => {
+  const dir = docsFirstTsRepo(t);
+  gitInit(dir);
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW, scan: { maxGitFiles: 5 } });
+  assert.equal(d.stop?.code, 'scan-truncated');
+  assert.match(d.stop.message, /more files than the scan reads \(5 from the git file list/);
+  assert.notEqual(d.shape, 'docs-repo');
+  assert.equal(d.shape, 'unknown');
+  assert.equal(d.supported, false);
+  assert.equal(d.needs_question, false);
+  // Under the cap the same repo is a TypeScript repo with no stop.
+  const full = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(full.stop, null);
+  assert.equal(full.shape, 'typescript');
+  assert.equal(full.supported, true);
+});
+
+test('the walk fallback stops at MAX_FILES (20000) with scan-truncated', (t) => {
+  const dir = docsFirstTsRepo(t, 20001);
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW, scan: { git: false } });
+  assert.equal(d.stop?.code, 'scan-truncated');
+  assert.match(d.stop.message, /\(20000 from the file-system walk\)/);
+  assert.equal(d.supported, false);
+  const small = discover({ repoDir: dir, facts: facts('public-free'), now: NOW, scan: { git: false, maxFiles: 5 } });
+  assert.equal(small.stop?.code, 'scan-truncated');
+  // The CLI exits 3 on this stop, like on the other stops.
+  const r = cli(['--repo-dir', dir, '--facts', join(FACTS, 'public-free.json'), '--json']);
+  assert.equal(r.status, 3, r.stderr);
+  assert.equal(JSON.parse(r.stdout).stop.code, 'scan-truncated');
+  assert.match(r.stderr, /scan-truncated/);
+});
+
+// ---------------------------------------------------------------- collectFacts
+
+const included = (status, body) => ({ status: status < 400 ? 0 : 1, stdout: `HTTP/2.0 ${status} X\ncontent-type: application/json\n\n${JSON.stringify(body)}`, stderr: '' });
+const pages = (...p) => ({ status: 0, stdout: JSON.stringify(p), stderr: '' });
+
+function fakeGh(routes) {
+  const calls = [];
+  const run = (args) => {
+    const path = args[3];
+    calls.push(path);
+    const route = routes[path];
+    if (!route) throw new Error(`unexpected gh call: ${args.join(' ')}`);
+    return typeof route === 'function' ? route(args) : route;
+  };
+  return { gh: makeGh({ run }), calls };
+}
+
+const repoBody = (over = {}) => ({
+  name: 'demo', full_name: 'octo/demo', visibility: 'public', private: false, default_branch: 'main',
+  owner: { login: 'octo', type: 'User' }, permissions: { admin: true }, fork: false, archived: false, ...over,
+});
+
+function routes(over = {}) {
+  return {
+    '/repos/octo/demo': included(200, repoBody()),
+    '/user': included(200, { login: 'octo', plan: { name: 'free' } }),
+    '/repos/octo/demo/commits?per_page=1': included(200, [{ sha: 'a' }]),
+    '/repos/octo/demo/collaborators?per_page=100': pages(
+      [{ login: 'octo', role_name: 'admin' }],
+      [{ login: 'octo-agent', permissions: { admin: false, maintain: false, push: true, triage: true, pull: true } }],
+    ),
+    '/repos/octo/demo/invitations?per_page=100': pages([{ invitee: { login: 'later' }, permissions: 'write' }]),
+    '/repos/octo/demo/rulesets?per_page=100': pages([{ id: 5, name: 'main', target: 'branch', enforcement: 'disabled', extra: 1 }]),
+    ...over,
+  };
+}
+
+test('collectFacts reads repo, plan, commits, collaborators, invitations and rulesets', () => {
+  const { gh } = fakeGh(routes());
+  const f = collectFacts({ gh, repo: 'octo/demo' });
+  assert.deepEqual(f.repo, {
+    owner: 'octo', name: 'demo', full_name: 'octo/demo', visibility: 'public', owner_type: 'User',
+    default_branch: 'main', admin: true, fork: false, archived: false,
+  });
+  assert.equal(f.schema, 1);
+  assert.equal(f.plan, 'free');
+  assert.equal(f.empty, false);
+  assert.deepEqual(f.collaborators, [{ login: 'octo', permission: 'admin' }, { login: 'octo-agent', permission: 'write' }]);
+  assert.deepEqual(f.invitations, [{ login: 'later', permission: 'write' }]);
+  assert.deepEqual(f.rulesets, [{ id: 5, name: 'main', target: 'branch', enforcement: 'disabled' }]);
+  assert.equal(f.warnings, undefined);
+});
+
+test('collectFacts: plan is unknown when the token user is not the owner', () => {
+  const { gh } = fakeGh(routes({ '/user': included(200, { login: 'someone', plan: { name: 'pro' } }) }));
+  assert.equal(collectFacts({ gh, repo: 'octo/demo' }).plan, 'unknown');
+  const { gh: gh2 } = fakeGh(routes({ '/user': included(200, { login: 'Octo', plan: { name: 'Pro' } }) }));
+  assert.equal(collectFacts({ gh: gh2, repo: 'octo/demo' }).plan, 'pro');
+});
+
+const orgRoutes = (orgResponse) => routes({
+  '/repos/octo/demo': included(200, repoBody({ visibility: 'private', private: true, owner: { login: 'octo', type: 'Organization' } })),
+  '/user': included(200, { login: 'someone', plan: { name: 'free' } }),
+  '/orgs/octo': orgResponse,
+});
+
+test('collectFacts: an organization repo reads the plan from /orgs/{org}', () => {
+  const { gh, calls } = fakeGh(orgRoutes(included(200, { login: 'octo', plan: { name: 'Team' } })));
+  const f = collectFacts({ gh, repo: 'octo/demo' });
+  assert.equal(f.repo.owner_type, 'Organization');
+  assert.equal(f.plan, 'team');
+  assert.ok(calls.includes('/orgs/octo'));
+  assert.ok(!calls.includes('/user'), 'the token user is not the organization');
+  assert.equal(f.warnings, undefined);
+});
+
+test('collectFacts: a 403 or 404 on /orgs/{org}, or no plan object, gives plan unknown and a warning', () => {
+  for (const [response, pattern] of [
+    [included(403, { message: 'Forbidden' }), /GET \/orgs\/octo returned 403/],
+    [included(404, { message: 'Not Found' }), /GET \/orgs\/octo returned 404/],
+    [included(200, { login: 'octo' }), /returned no plan/],
+  ]) {
+    const f = collectFacts({ gh: fakeGh(orgRoutes(response)).gh, repo: 'octo/demo' });
+    assert.equal(f.plan, 'unknown');
+    assert.equal(f.warnings.length, 1);
+    assert.match(f.warnings[0], pattern);
+    assert.match(f.warnings[0], /--plan-name/);
+  }
+});
+
+test('collectFacts: a 409 on commits means an empty repo', () => {
+  const { gh } = fakeGh(routes({ '/repos/octo/demo/commits?per_page=1': included(409, { message: 'Git Repository is empty.' }) }));
+  assert.equal(collectFacts({ gh, repo: 'octo/demo' }).empty, true);
+});
+
+test('collectFacts: without admin it skips invitations and records list failures as warnings', () => {
+  const { gh, calls } = fakeGh(routes({
+    '/repos/octo/demo': included(200, repoBody({ permissions: { admin: false }, visibility: undefined, private: true })),
+    '/repos/octo/demo/collaborators?per_page=100': { status: 1, stdout: '', stderr: 'HTTP 403: Must have push access' },
+  }));
+  const f = collectFacts({ gh, repo: 'octo/demo' });
+  assert.equal(f.repo.admin, false);
+  assert.equal(f.repo.visibility, 'private');
+  assert.deepEqual(f.collaborators, []);
+  assert.deepEqual(f.invitations, []);
+  assert.ok(!calls.includes('/repos/octo/demo/invitations?per_page=100'));
+  assert.equal(f.warnings.length, 1);
+});
+
+test('collectFacts: a repo 404 throws', () => {
+  const { gh } = fakeGh(routes({ '/repos/octo/demo': included(404, { message: 'Not Found' }) }));
+  assert.throws(() => collectFacts({ gh, repo: 'octo/demo' }), /404/);
+  assert.throws(() => collectFacts({ gh, repo: 'nope' }), /owner\/name/);
+});
+
+// ---------------------------------------------------------------- CLI
+
+function cli(args, env = {}) {
+  return spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
+}
+
+test('CLI: offline run writes discovery.json and exits 0, creating the output directory', (t) => {
+  const out = join(tempDir(t), '.ci-setup', 'run', 'd.json');
+  const r = cli(['--repo-dir', join(REPOS, 'ts-pnpm-app'), '--facts', join(FACTS, 'public-free.json'), '--now', NOW, '--out', out]);
+  assert.equal(r.status, 0, r.stderr);
+  const d = JSON.parse(readFileSync(out, 'utf8'));
+  assert.equal(d.shape, 'typescript');
+  assert.equal(d.discovered_at, NOW);
+});
+
+test('CLI: a stop exits 3 and still writes the output', (t) => {
+  const out = join(tempDir(t), 'd.json');
+  const r = cli(['--repo-dir', join(REPOS, 'existing-ci'), '--facts', join(FACTS, 'public-free.json'), '--out', out]);
+  assert.equal(r.status, 3);
+  assert.equal(JSON.parse(readFileSync(out, 'utf8')).stop.code, 'existing-ci');
+  assert.match(r.stderr, /existing-ci/);
+});
+
+test('CLI: --json prints to stdout; bad usage exits 2', () => {
+  const r = cli(['--repo-dir', join(REPOS, 'empty-readme'), '--facts', join(FACTS, 'public-free.json'), '--declared', 'docs', '--json']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).declared_stack, ['docs']);
+  assert.equal(cli(['--repo-dir', '.']).status, 2);
+  assert.equal(cli(['--facts', 'x', '--online', '--repo', 'o/r', '--json']).status, 2);
+  assert.equal(cli(['--facts', 'x', '--json', '--declared', 'cobol']).status, 2);
+  assert.equal(cli(['--bogus']).status, 2);
+  assert.equal(cli(['--help']).status, 0);
+});
+
+test('CLI: --online reads facts through CI_SETUP_GH and writes --facts-out', (t) => {
+  const dir = tempDir(t);
+  const responses = {};
+  for (const [path, r] of Object.entries(routes())) responses[path] = r;
+  const fake = join(dir, 'gh');
+  writeFileSync(fake, `#!/usr/bin/env node
+const responses = ${JSON.stringify(responses)};
+const r = responses[process.argv[5]];
+if (!r) { process.stderr.write('no route ' + process.argv[5]); process.exit(1); }
+process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exit(r.status);
+`);
+  chmodSync(fake, 0o755);
+  cpSync(fixtureRepo('docs-repo'), join(dir, 'repo'), { recursive: true });
+  const factsOut = join(dir, '.ci-setup', 'facts.json');
+  const r = cli(['--repo-dir', join(dir, 'repo'), '--online', '--repo', 'octo/demo', '--facts-out', factsOut, '--json'], { CI_SETUP_GH: fake });
+  assert.equal(r.status, 0, r.stderr);
+  const d = JSON.parse(r.stdout);
+  assert.equal(d.shape, 'docs-repo');
+  assert.equal(d.agent_account.login, 'octo-agent');
+  assert.equal(JSON.parse(readFileSync(factsOut, 'utf8')).plan, 'free');
+});

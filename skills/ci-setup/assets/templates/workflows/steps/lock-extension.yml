@@ -1,0 +1,4 @@
+- name: install gh-actions-lock
+  run: gh extension install __LOCK_EXTENSION_REPO__ --pin __LOCK_EXTENSION_PIN__
+- name: verify gh-actions-lock
+  run: echo "__LOCK_EXTENSION_SHA256__  ${XDG_DATA_HOME:-$HOME/.local/share}/gh/extensions/gh-actions-lock/gh-actions-lock" | sha256sum --check --strict -

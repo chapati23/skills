@@ -1,0 +1,25 @@
+lint:
+  name: lint
+  needs: classify
+  runs-on: __RUNNER_HEAVY__
+  timeout-minutes: __TIMEOUT_LINT__
+  permissions:
+    contents: read
+  steps:
+    __STEP_CHECKOUT_FULL__
+    __STEP_CACHE_RESTORE__
+    __STEP_MISE__
+    - name: secret scan
+      env:
+        SCAN_BASE: ${{ needs.classify.outputs.base }}
+      run: mise run secrets
+    - name: docs lint
+      if: ${{ !cancelled() }}
+      run: mise run lint-docs
+    - name: shell lint
+      if: ${{ !cancelled() && needs.classify.outputs.code == 'true' }}
+      run: mise run lint-shell
+    - name: skill lint
+      if: ${{ !cancelled() && needs.classify.outputs.code == 'true' }}
+      run: mise run lint-skills
+    __STEP_CACHE_SAVE__

@@ -1,0 +1,10 @@
+# Private-name digests for scripts/leak-check/scan.mjs.
+#
+# This public repository ships no digests. An unsalted digest of a short word
+# can be found by guessing, so publishing one would publish the word. The owner
+# keeps a private digest file outside this repository and passes it to
+# scripts/leak-check.sh through the LEAK_CHECK_DIGESTS environment variable.
+#
+# Format: one lowercase hex SHA-256 digest of a lowercased word token per line.
+# Lines that start with "#" and blank lines are skipped.
+# Make a digest with: printf %s '<token>' | tr '[:upper:]' '[:lower:]' | shasum -a 256

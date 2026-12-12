@@ -1,0 +1,4 @@
+interface:
+  display_name: Impeccable
+  short_description: Design, review, and refine frontend interfaces
+  default_prompt: Use Impeccable to redesign, critique, audit, or polish this frontend.

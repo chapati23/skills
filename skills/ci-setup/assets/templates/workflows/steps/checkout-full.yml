@@ -1,0 +1,5 @@
+- name: checkout (full history for the diff and the secret scan range)
+  uses: __USES_CHECKOUT__
+  with:
+    persist-credentials: false
+    fetch-depth: 0

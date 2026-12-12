@@ -1,0 +1,286 @@
+# Third-party skills
+
+Some skills in this repository come from other repositories. The copies here carry local edits. This file records where each one came from and which upstream commit to use as the merge base for the next upstream sync.
+
+## Syncing with upstream
+
+Do not run `npx skills update` or `npx skills add` for these skills. That tool replaces the local edits with plain upstream copies.
+
+To take upstream changes:
+
+1. Clone the upstream repository.
+2. List the commits that touched the skill folder since the recorded base: `git log <base>..HEAD -- <upstream path>`.
+3. For each file, run a 3-way merge on a branch of this repository: `git merge-file <local file> <file at base> <file at upstream HEAD>`.
+4. Resolve conflicts in favor of the local edits, unless the upstream change is the point of the sync.
+5. Run the checks in `AGENTS.md` and open a pull request.
+6. Update the base commit below to the upstream commit you merged.
+
+## Sources
+
+"Base" is the upstream commit whose skill folder matches what the local copy was last synced from. "Upstream newer" means commits have touched the folder since that base. Each row records the state at the skill's last check; check "Upstream newer" again before a sync.
+
+| Skill | Upstream repository | Upstream path | License | Base | Upstream newer |
+|---|---|---|---|---|---|
+| `dune` | `duneanalytics/skills` | `skills/dune` | MIT | `cf5c7fa` | yes |
+| `find-skills` | `vercel-labs/skills` | `skills/find-skills` | MIT | `ceea008` | yes |
+| `teach` | `mattpocock/skills` | `skills/productivity/teach` | MIT | unknown; closest is `321658273cb1d20b76026717d027d505790106d4` | yes |
+| `impeccable` | `pbakaus/impeccable` | `.agents/skills/impeccable` | Apache-2.0 | `b4bff1626c344067788c2679f048a20057c7cc5a` | no |
+| `wait-what` | `mattpocock/skills` | `skills/productivity/wait-what` | MIT | `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d` | no |
+| `ketchup` | `cursor/plugins` | `pstack/skills/ketchup` | MIT (pstack/LICENSE) | `978ca6e9c0e012047cd5058b8e829240336e704e` | no |
+| `cmux-workspace` | `manaflow-ai/cmux` | `skills/cmux-workspace` | GPL-3.0-or-later | `a84b7c278b5444820cff5b1f67addcf980f02b90` | no |
+| `architecture-diagram` | `konraddzbik/architecture-diagram-skill` | `skills/architecture-diagram` | MIT | `e0e43282dd9c9a3482331e674b39d518c2239c29` | yes (v1.6.0, v1.7.0) |
+
+`typefully` started from `gisk0/typefully-skill`; its `SKILL.md` frontmatter records the origin. `gisk0/typefully-skill` is MIT, with the same copyright holder as this repository, and `skills/typefully/LICENSE` is its `LICENSE` file unchanged.
+
+The `LICENSE` files of `dune`, `find-skills` and `teach` were copied from the upstream repository root on 2026-12-11, because the skill folders carried none.
+
+## Local edits
+
+### dune
+
+Two local edits. The `SKILL.md` frontmatter description is rewritten to route aggregations and trends to Dune and to exclude live single-address lookups. `references/install-and-recovery.md` no longer links to upstream `skills/shared/cli-install.md`, which the import did not bring: when the CLI is missing, the agent asks the user to install it, because the upstream reference downloads and runs an unpinned installer without asking. The version-compatibility text of that upstream file is copied into `references/install-and-recovery.md`, with the pointer to the automated install replaced. `SKILL.md` and `references/install-and-recovery.md` also end with a newline, which their upstream versions at `cf5c7fa` lack.
+
+### find-skills, wait-what
+
+The `find-skills` frontmatter matches upstream `ceea008`. The local body rewrites the upstream text in shorter form: one numbered "How to help" list replaces the six steps, and the example responses, the "Common Skill Categories" table and the "Tips for Effective Searches" section are dropped. A 3-way merge will conflict in most of the body. `wait-what` matches the recorded upstream commit. Its metadata prevents automatic invocation in Codex, Claude Code and OpenClaw.
+
+### teach
+
+Two local edits followed the import: the skill requires a subdirectory when workspace paths collide, and the glossary paragraph stands on its own. The current upstream folder no longer has `GLOSSARY-FORMAT.md`. The import commit was not recorded; of the 16 upstream commits that touched the folder, `321658273cb1d20b76026717d027d505790106d4` differs least from the local copy. `LEARNING-RECORD-FORMAT.md` also differs from that commit: it uses relative Markdown links where upstream uses `[[...]]` and `LR-NNNN` references. The next sync is a manual reconciliation, not a 3-way merge from a known base.
+
+### ketchup
+
+The local `SKILL.md` rewrites the upstream text in short sentences, drops the reference to pstack's `/bro` skill, and adds two sentences about drift: "Do not rely on what this chat said earlier" and Gather step 3. The description and the boundary sentence name explicit invocation in each runtime (`/ketchup` in Claude Code, `$ketchup` in Codex). Write step 1 stops early only when nothing still runs (agents, CI, background commands). A 3-way merge with upstream will conflict in most lines.
+
+### cmux-workspace
+
+The directory includes the upstream `LICENSE` (GPL-3.0-or-later); that license covers this directory, not the rest of the repository. The other upstream end-user skills are not imported. Local edits remove the reference to the `cmux-browser` skill and route messages addressed by tab title to the `cmux-message` skill. Every creation and move example passes `--focus false`, input goes only through `--surface`, the message-by-title example is gone, short refs are said to resolve relative to a window, and the `agents/openai.yaml` metadata is shorter. The local `NOTICE.md` (added 2026-12-12) states these modifications inside the directory, as GPL-3.0 section 5(a) requires.
+
+### impeccable
+
+Imported on 2026-11-12 from [Impeccable](https://impeccable.style/), version
+4.8.2. The source is the upstream generated shared skill, not its build
+sources or a provider-specific plugin. Its directory structure, reference
+guides, helper launchers, browser assets, and optional agent definitions are
+preserved. The directory includes upstream `LICENSE` (Apache-2.0) and
+`NOTICE.md`. Local bundle edits shorten the Codex display description and quote the
+launcher's empty `CDPATH` assignment for shellcheck. The entry also documents
+managed updates, runtime invocation syntax, and the fallback for unregistered
+native agents. A local notice and license file cover the bundled
+`modern-screenshot` library. Upstream's implicit invocation behavior is preserved.
+
+Invoke `$impeccable <command>` in Codex or `/impeccable <command>` in Claude
+Code and OpenClaw. Resolve every launcher path from the installed skill's
+base directory, as Setup specifies. Keep the working directory at the target
+project. A link refresh after a merge exposes the shared skill through
+`~/.agents/skills`, `~/.codex/skills`, and `~/.claude/skills`. Verify each intended OpenClaw
+agent with `openclaw skills info impeccable --agent <id> --json`, including
+`commandVisible` and `blockedByAgentFilter`; eligibility alone is insufficient.
+
+The bundled download pins engine 0.1.22 and verifies the binary against the
+SHA-256 manifest before caching it under `~/.impeccable/bin/0.1.22/`.
+The launcher can select a preinstalled binary first: `IMPECCABLE_BIN`, a sibling
+binary, and the unversioned home binary precede the versioned cache; a PATH
+binary precedes a download. The home and PATH candidates need only pass the
+engine handshake, so they can select a different version. Before activation,
+inspect those candidates and confirm that `engine-probe` prints
+`impeccable-engine 0.1.22`; `--help` alone does not prove the version or hash.
+A download needs network and cache write access. Binaries and cache state are
+not tracked here. The skill documents a context-reading fallback when the
+launcher cannot run.
+
+This import installs the shared skill. It does not enable project hooks,
+install native custom agents into runtime configuration, or initialize
+PRODUCT.md or DESIGN.md. The bundled fallback references support runtimes
+without the optional native agents. OpenClaw has no upstream hook integration;
+use the design commands and manual detector there. Hook setup is separate,
+with each runtime's trust requirements. For a user-level Claude installation,
+`hooks on` can wire the hook into account-wide `~/.claude/settings.json` when
+there is no project-level skill. Inspect `hooks status` and the target settings
+before enabling it. The hook reference documents `off` and `reset` controls;
+do not assume an action launched in one project writes only to that project.
+Use this repository's three-way sync procedure for updates; do not run the
+upstream install or update command against the assembled skill links.
+
+Link and command-catalog checks establish discovery. They do not establish
+that a fresh agent session completed a design workflow.
+
+Local addition for component motion and gestures (2026-12-09).
+`reference/motion-craft.md` is a new local file. `reference/animate.md`
+gains one pointer to it under "Implement to the runtime", marked "local
+edit", and the "Managed installation" section of `SKILL.md` tells every
+command to read it before component or gesture work. The file restates, in this repository's words, the parts of the
+archived `emil-design-eng` and `apple-design` skills (upstream
+`emilkowalski/skills`, MIT, base `d16ebe6`) that `animate.md` lacks: when
+not to animate, press and popover details, spring defaults, and drag and
+swipe handling. It leaves out their rule to animate only transform and
+opacity, because `animate.md` allows other properties. A 3-way merge can
+conflict only at the two pointers.
+
+Local additions for the annotated critique page (2026-11-26). `critique`
+builds a copy of the reviewed web page with a numbered circle on each element
+that a final finding names, and a side panel of the issues. This is separate
+from the upstream detector overlay in the `[Human]` tab, which is unchanged.
+
+- `reference/critique.md`: a new "Annotated Critique Page (local addition)"
+  section between the report structure and "Deliver the Report". It covers the
+  data format, the build, the browser check (`window.__impeccableAnnotate.check()`)
+  and the hand-off. The Run Notes list gains an `annotated page` item, marked
+  "local edit". Native targets skip the step. The two files go into a new
+  system temporary directory, not `.impeccable/critique/`: the snapshot's
+  timestamped name exists only after the report is delivered, and a project
+  that opts out of saved reports must not get a copy of its page.
+- `scripts/critique-annotate-engine.js`: the browser engine. It places the
+  circles, docks the panel at 1560px and wider and floats it below, outlines a
+  target on hover, jumps to a target on click with one ripple, and hides
+  circles under a sticky or fixed header. It has no page-specific code.
+- `scripts/critique-annotate.mjs`: a dependency-free Node ESM builder. It checks
+  the data and writes one self-contained HTML file. Node fits because the
+  engine and the data are JavaScript, so the builder runs the data file in a
+  VM to check it, and the repository gate already runs `*.test.mjs` files. The
+  upstream launcher needs no Node; only this step does. Without Node the
+  step is reported as failed with its error (see the hardening below).
+- `tests/critique-annotate.test.mjs` with a synthetic fixture in
+  `tests/fixtures/annotate/` (not upstream's). The tests need only Node; the
+  engine's browser behaviour was checked in Chrome on the fixture.
+
+Hardening (2026-11-27), after a critique of a single-page app behind a login
+ended with a text-only report and no page:
+
+- `reference/critique.md`: a Hard Invariants bullet makes the page required.
+  A web critique that ends without the page's absolute path in the report is
+  an incomplete run; only native targets are exempt. The "Annotated Critique
+  Page" section replaces "skip the page when the dev-server copy does not show
+  the reviewed state" with a fallback ladder: self-contained HTML, the page
+  with `--base-url`, a static DOM snapshot of the live tab, and a full-page
+  screenshot with positioned spots. It tells the agent to check that the
+  browser can open the output directory (a sandboxed `TMPDIR` gave
+  `ERR_FILE_NOT_FOUND` in Chrome), and to report `hidden` rows from
+  `check()`. Run Notes and "Close the run" require the page's absolute path.
+  The tab rule under the sub-agent gate says to close only tabs you opened.
+- `scripts/critique-annotate.mjs`: the "run as a script" check compares real
+  paths. Through the `~/.claude/skills` symlink it compared the link path with
+  the real path, so the builder exited 0 and wrote nothing.
+- `scripts/critique-annotate-engine.js`: header detection ignores a fixed or
+  sticky box taller than 40% of the window (an app shell or overlay root hid
+  every circle); `check()` also lists a circle hidden where no detected header
+  covers its spot (`hidden: true`); the panel floats over a page that does
+  not reflow when docked, instead of adding sideways scroll.
+- `scripts/critique-snapshot.js` and `scripts/critique-snapshot-receive.mjs`:
+  the snapshot rung. The function runs in the live tab and POSTs the HTML to a
+  one-shot receiver on 127.0.0.1, so the 2-7 MB page never enters the agent's
+  context. `impeccable live-server` is the upstream binary and is not edited.
+- `tests/critique-snapshot.test.mjs` and new cases in
+  `tests/critique-annotate.test.mjs` (the symlink run, the header rule, the
+  invariant text). The snapshot function and the engine changes were checked
+  in Chrome on a synthetic single-page app.
+
+A 3-way merge does not conflict on the new files. It can conflict in
+`reference/critique.md` in Hard Invariants, near the Run Notes list, at the
+tab rule under the sub-agent gate, in "Close the run", and above "Deliver the
+Report".
+
+Local additions for copy and status tells (2026-12-09). The ideas come from the
+public gist "LLM UI Smells & How to Avoid Them" by `birep`
+(`gist.github.com/birep/bb865b2799d3f86d55fde62d7911afbb`, revision
+`3a763f1c06cd710e21c7d5966256ac6ac8809e2c`). The gist states no license, so
+no text is copied; the rules are written in this repository's words. Impeccable
+4.8.2 already covers most of the gist's eight smells:
+
+| Gist smell | Impeccable 4.8.2 | Added here |
+|---|---|---|
+| 1. Monospace eyebrows | `craft-floor.md` bans the kicker and refuses by default section numbers and "monospace as a costume"; detector rules `kicker-above-heading`, `hero-eyebrow-chip`, `numbered-section-labels` | nothing |
+| 2. Context leakage in copy | `clarify.md` covers internal jargon and internal codes only | "Builder's context in the reader's copy" |
+| 3. Pulsing badges, fake telemetry | detector rule `pulsing-dot` covers the animation only | "Standing-state badges" |
+| 4. Purple and aurora palette | detector rules `ai-color-palette`, `radial-halo`, `radial-spotlight-glow`, `dark-glow`, `gradient-text` | nothing |
+| 5. Tabbed and nested cards | `nested-cards`, `side-tab`, `border-accent-on-rounded`; `craft-floor.md` on same-size cards | "Tabs and notches on a card edge" |
+| 6. Emoji as icons | `craft-floor.md`: "Unicode glyphs or emoji standing in for an icon system" | nothing |
+| 7. Marketing copy | `marketing-buzzword`, `aphoristic-cadence`; `clarify.md` on helper text that restates a control | "Slogans on task screens", "Instructions as control labels" |
+| 8. The cream-and-serif overcorrection | `new-work.md` calibration paragraph and face list; `cream-palette`, `italic-serif-display`, `overused-font` | nothing |
+
+Not adopted: the gist's account of why models produce these patterns, which is
+unverified and is not an instruction; and its palette fix (neutrals with one
+accent) and its layout fix for cards, because Impeccable takes the color
+strategy and the layout from the mode and the brief (`new-work.md` offers
+neutrals with one accent as one of four color strategies).
+
+- `reference/craft-floor.md`: a new "Copy and status tells (local addition)"
+  section after the closing paragraph, with five rules. The skill reads this
+  file before every UI edit.
+- `reference/critique.md`: the Evaluate list of Assessment A gains a "Copy
+  and status tells" bullet, marked "local edit", that points to that section.
+- `reference/clarify.md`: the "Audit the language" list gains one item,
+  marked "local edit", that points to that section.
+
+Known limit: the finish reviewer and the documenter (`agents/` and
+`reference/degraded/`) read only the Refuse list of `craft-floor.md`, so
+they do not apply this section. The builder, `critique` and `clarify` do.
+
+A 3-way merge can conflict at the end of `craft-floor.md`, in the Evaluate
+list of Assessment A, and in the "Audit the language" list.
+
+### architecture-diagram
+
+Imported on 2026-11-24 from upstream version 1.5.0. The skill folder's
+template, CSS tokens, references, examples, and `screenshot.js` are preserved.
+The directory includes the upstream MIT `LICENSE`, copied from the repository
+root. Upstream repository files outside the skill folder are not imported: the
+Claude plugin manifests, CI workflow, `scripts/check.js` repository lint, the
+prompt-and-grader `evals/` cases, and the `tests/` UI regression suite.
+
+Local edits:
+
+- The frontmatter moves upstream's top-level `version` field under `metadata`,
+  because the skill validator rejects unknown top-level keys.
+- A `Local integration` section hands the generated HTML to `design-me` for
+  browser verification, one independent `design-review`, and repair; routes
+  restyles to `impeccable` through the CSS tokens; replaces the upstream
+  `open architecture.html` delivery with a verified accessible surface; and
+  names the boundary with `show-me` and OpenClaw's `diagram-maker`. Upstream
+  Step 6 keeps its text with a note pointing to that section.
+- `agents/openai.yaml` adds Codex display metadata and keeps upstream's
+  implicit invocation.
+- The static check in `references/validation.md` fails when it finds no
+  inline script or no `flows` object; upstream reported a pass with those
+  checks skipped.
+- `Local integration` also tells the agent to check for an existing
+  `architecture.html` or `architecture.md` before writing, so a second diagram
+  does not overwrite the first; to write design-me's §1 task note in Step 1
+  for the review packet; and to keep `architecture.md` in step with repairs.
+- Fixes from the first live test (2026-11-25), each marked "local edit" or
+  "local addition" where it touches upstream text:
+  - `template.html`: system font stacks and a CSP with no font hosts, so a page
+    makes no network request; a `--stage-h` canvas-height variable (EDIT
+    THESE THINGS item 8); a `data-status="planned"` node style with a
+    `data-legend="planned"` legend item and lint (item 9); scrolling the
+    active node into view on step changes (instant under reduced motion); and
+    a tile-overlap and stage-clipping check in `validateDiagram()`, between
+    `tile-geometry:start` / `:end` markers. `css-tokens.css` mirrors the font
+    stacks and `--stage-h`.
+  - `screenshot.js` reruns `window.archValidate()` in every mode at 1480px,
+    1200px and 390px, so overlaps in any mode or width exit 2; the page also
+    logs layout warnings again once its boot mode is applied, and fullscreen
+    keeps `--stage-h` as its minimum height.
+  - Docs: `SKILL.md` gains "Template additions", review-loop cost, a large
+    pipeline scope pointer, and an "OpenClaw gateway host" section (loopback
+    serving, previews, puppeteer-core, delivery order); short local notes in
+    `component-library.md`, `flow-design-patterns.md` (crowded canvases,
+    modes as a status overlay, chips replacement), and `validation.md`.
+  - New `tests/` directory (not upstream's `tests/`): a VM unit test of the
+    geometry function and an end-to-end `screenshot.js` test that skips
+    without puppeteer-core or Chrome, both built from the shipped template.
+  - Role icons float: a 20px chip pinned bottom-right (`position:absolute`),
+    so they take no row; `.port`, and `.tech` when no port follows, reserve
+    28px on the right; tiles keep a 64px minimum height; `data-icon="top-left"`
+    moves the chip for a tile with a busy corner. `component-library.md`
+    describes it.
+  A 3-way merge will conflict in the template's `:root`, CSP, and
+  `validateDiagram()` regions and in the CSS-token type block.
+
+`show-me` routes interactive click-through architecture diagrams here.
+OpenClaw's bundled `diagram-maker` is part of the installed runtime and is not
+edited, so it has no reverse route to this skill.
+
+The static check in `references/validation.md` needs only `node`.
+`references/screenshot.js` needs `puppeteer-core` and a local Chrome; it
+reads the HTML and writes PNG captures to the output directory it is given.

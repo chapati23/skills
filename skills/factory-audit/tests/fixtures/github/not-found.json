@@ -1,0 +1,18 @@
+{
+  "repos/octo-org/widget": {
+    "http": 404,
+    "body": {
+      "message": "Not Found",
+      "documentation_url": "https://docs.github.com/rest/repos/repos#get-a-repository",
+      "status": "404"
+    }
+  },
+  "repos/octo-org/widget/actions/runs?event=pull_request&status=completed&per_page=50": {
+    "http": 404,
+    "body": {
+      "message": "Not Found",
+      "documentation_url": "https://docs.github.com/rest/repos/repos#get-a-repository",
+      "status": "404"
+    }
+  }
+}

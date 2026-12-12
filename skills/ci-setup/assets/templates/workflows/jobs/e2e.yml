@@ -1,0 +1,19 @@
+e2e:
+  name: e2e
+  needs: __FLAGS_JOB__
+  if: needs.__FLAGS_JOB__.outputs.e2e == 'true' && github.event.pull_request.draft != true
+  runs-on: __RUNNER_HEAVY__
+  timeout-minutes: __TIMEOUT_E2E__
+  permissions:
+    contents: read
+  steps:
+    __STEP_CHECKOUT__
+    __STEP_CACHE_RESTORE__
+    __STEP_MISE__
+    - name: install
+      run: mise run install
+    - name: install browsers
+      run: __PM_EXEC__ playwright install --with-deps
+    - name: e2e
+      run: mise run e2e
+    __STEP_UPLOAD_REPORT__
