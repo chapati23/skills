@@ -37,17 +37,21 @@ If a live RPC or API result conflicts with CoinTracking, do not assume either si
    - On-chain data is usually UTC.
    - Use exact block numbers for final balance comparisons whenever possible.
 3. Choose the lookup path from the table above.
-4. For EVM historical balances, run:
+4. For EVM historical balances, put the RPC endpoint in the `ETH_RPC_URL` environment variable (from existing config, not typed into the command) and run:
 
 ```bash
-python3 "<skill-root>/scripts/evm_balance_at.py" --rpc-url <rpc> --wallet <0xwallet> --token <native-or-token> --at "2026-01-01 10:00:00" --timezone Europe/Berlin --markdown /tmp/balance.md --json /tmp/balance.json
+python3 "<skill-root>/scripts/evm_balance_at.py" --wallet <0xwallet> --token <native-or-token> --at "2026-01-01 10:00:00" --timezone Europe/Berlin --markdown /tmp/balance.md --json /tmp/balance.json
 ```
+
+   The script passes the endpoint to `cast` through `ETH_RPC_URL`, never as an argument, and records only the scheme, host and port. With `--at` it selects the last block at or before that time: `cast find-block` returns the closest block, which can be after the cutoff. The output records the block time (`timestamp`, `timestamp_utc`) apart from the requested time (`requested_timestamp`, `requested_timestamp_utc`). It rejects `cast` output that is not one integer, apart from a display annotation such as `1000000000000000000 [1e18]`.
 
 5. Compare a CoinTracking export row or sum to the on-chain snapshot:
 
 ```bash
 python3 "<skill-root>/scripts/compare_balances.py" --cointracking-csv balance.csv --onchain-json /tmp/balance.json --account "ETH Ledger" --coin ETH --balance-column "Calculated Balance"
 ```
+
+   Amounts may use either decimal separator, scientific notation (`1E+8`) and unit text (`1.5 ETH`); any other format is an error. When no export row matches the filters, the script prints `"status": "no_match"` with no export balance and exits 1, since the export established no balance.
 
 6. For unresolved differences, inspect transfer windows, tx receipts, and importer coverage. Load `references/evm-cast.md`, `references/onchain-data-routing.md`, or `references/solana-hyperliquid.md` as needed.
 7. In the final report, include a full explorer link for every on-chain transaction and state whether the result is exact state, indexed reconstruction, or current-state only.

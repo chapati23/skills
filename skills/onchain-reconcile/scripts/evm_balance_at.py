@@ -6,11 +6,13 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import os
 import subprocess
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, getcontext
 from pathlib import Path
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 
@@ -35,6 +37,8 @@ class BalanceResult:
     block: int
     timestamp: int | None
     timestamp_utc: str | None
+    requested_timestamp: int | None
+    requested_timestamp_utc: str | None
     raw_balance: str
     normalized_balance: str
     rpc_url_redacted: str
@@ -68,28 +72,52 @@ def parse_dt(value: str, tz_name: str) -> int:
     return int(parsed.astimezone(timezone.utc).timestamp())
 
 
-def run_cast(args: list[str], dry_run: bool) -> str:
+def secret_parts(url: str) -> list[str]:
+    """Return the parts of an RPC URL that can hold a credential."""
+    parts = [url, url.rstrip("/")]
+    split = urlsplit(url)
+    if "@" in split.netloc:
+        parts.append(split.netloc.rsplit("@", 1)[0])
+    if split.path not in ("", "/"):
+        parts.append(split.path)
+    if split.query:
+        parts.append(split.query)
+    if split.fragment:
+        parts.append(split.fragment)
+    return sorted({part for part in parts if part}, key=len, reverse=True)
+
+
+def sanitize(text: str, rpc_url: str) -> str:
+    for part in secret_parts(rpc_url):
+        text = text.replace(part, "[REDACTED]")
+    return text
+
+
+def run_cast(args: list[str], dry_run: bool, rpc_url: str) -> str:
+    """Run cast with the RPC endpoint in ETH_RPC_URL, never in the argument list."""
     command = ["cast", *args]
     if dry_run:
         return "DRY_RUN " + " ".join(command)
-    completed = subprocess.run(command, text=True, capture_output=True, check=False)
+    env = {**os.environ, "ETH_RPC_URL": rpc_url}
+    completed = subprocess.run(command, text=True, capture_output=True, check=False, env=env)
     if completed.returncode != 0:
-        message = (completed.stderr or completed.stdout).strip()
+        message = sanitize((completed.stderr or completed.stdout).strip(), rpc_url)
         raise RuntimeError(message or f"cast failed: {' '.join(command)}")
     return completed.stdout.strip()
 
 
 def parse_int(output: str) -> int:
+    """Parse one integer that cast printed: decimal, hex, or decimal with a display annotation."""
     text = output.strip()
     if text.startswith("DRY_RUN"):
         return 0
-    hex_match = re.search(r"0x[0-9a-fA-F]+", text)
-    if hex_match:
-        return int(hex_match.group(0), 16)
-    numbers = re.findall(r"-?\d+", text.replace("_", ""))
-    if not numbers:
-        raise ValueError(f"no integer found in output: {output!r}")
-    return int(numbers[-1])
+    if re.fullmatch(r"0x[0-9a-fA-F]+", text):
+        return int(text, 16)
+    # cast 1.9 decodes large uint values as "1000000000000000000 [1e18]".
+    match = re.fullmatch(r"(-?\d+)(?:\s+\[[^\]]*\])?", text)
+    if not match:
+        raise ValueError(f"unexpected integer output from cast: {output!r}")
+    return int(match.group(1))
 
 
 def normalize(raw: int, decimals: int) -> str:
@@ -98,7 +126,40 @@ def normalize(raw: int, decimals: int) -> str:
 
 
 def redact_rpc(url: str) -> str:
-    return re.sub(r"(?i)(apikey=|api-key=|key=|token=)[^&]+", r"\1[REDACTED]", url)
+    """Keep only the scheme, host and port; the path, query and userinfo can hold a credential."""
+    split = urlsplit(url)
+    if not split.hostname:
+        return "[REDACTED]"
+    port = f":{split.port}" if split.port else ""
+    return f"{split.scheme}://{split.hostname}{port}"
+
+
+def resolve_block_at(cutoff: int, candidate: int, block_timestamp, max_steps: int = 256) -> tuple[int, int]:
+    """Return the last block at or before cutoff, and its timestamp.
+
+    cast find-block returns the block closest to the cutoff, which can be after it.
+    """
+    timestamp = block_timestamp(candidate)
+    steps = 0
+    while timestamp > cutoff:
+        if candidate == 0 or steps >= max_steps:
+            raise RuntimeError(f"no block at or before {cutoff} near block {candidate}")
+        candidate -= 1
+        timestamp = block_timestamp(candidate)
+        steps += 1
+    while steps < max_steps:
+        try:
+            next_timestamp = block_timestamp(candidate + 1)
+        except Exception:
+            break
+        if next_timestamp > cutoff:
+            break
+        candidate += 1
+        timestamp = next_timestamp
+        steps += 1
+    else:
+        raise RuntimeError(f"could not settle the last block at or before {cutoff} near block {candidate}")
+    return candidate, timestamp
 
 
 def archive_warning(error: Exception) -> str | None:
@@ -121,7 +182,8 @@ def write_outputs(result: BalanceResult, json_path: Path | None, markdown_path: 
             f"- Symbol: `{result.symbol or 'unknown'}`",
             f"- Decimals: {result.decimals}",
             f"- Block: {result.block}",
-            f"- Time UTC: {result.timestamp_utc or 'unknown'}",
+            f"- Block time UTC: {result.timestamp_utc or 'unknown'}",
+            f"- Requested as-of UTC: {result.requested_timestamp_utc or 'none (block given)'}",
             f"- Raw balance: `{result.raw_balance}`",
             f"- Normalized balance: `{result.normalized_balance}`",
             f"- Method: `{result.method}`",
@@ -134,7 +196,11 @@ def write_outputs(result: BalanceResult, json_path: Path | None, markdown_path: 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rpc-url", required=True)
+    parser.add_argument(
+        "--rpc-url",
+        default=os.environ.get("ETH_RPC_URL"),
+        help="RPC endpoint. Default: the ETH_RPC_URL environment variable. Prefer the variable for a URL that holds an API key.",
+    )
     parser.add_argument("--wallet", required=True)
     parser.add_argument("--token", default="native", help="'native' or ERC20 token address")
     parser.add_argument("--at", help="Datetime or Unix timestamp. Used with cast find-block when --block is omitted.")
@@ -149,26 +215,31 @@ def main() -> int:
 
     if args.block is None and not args.at:
         parser.error("provide --block or --at")
+    if not args.rpc_url:
+        parser.error("set ETH_RPC_URL or pass --rpc-url")
+    rpc_url = args.rpc_url
 
-    timestamp = parse_dt(args.at, args.timezone) if args.at else None
+    def cast(cast_args: list[str], dry_run: bool = args.dry_run) -> str:
+        return run_cast(cast_args, dry_run, rpc_url)
+
+    def block_timestamp(number: int) -> int:
+        return parse_int(cast(["block", str(number), "--field", "timestamp"], False))
+
+    requested = parse_dt(args.at, args.timezone) if args.at else None
+    requested_utc = datetime.fromtimestamp(requested, tz=timezone.utc).isoformat() if requested is not None else None
+    timestamp: int | None = None
     if args.block is None:
-        block_output = run_cast(["find-block", str(timestamp), "--rpc-url", args.rpc_url], args.dry_run)
-        block = parse_int(block_output)
+        block = parse_int(cast(["find-block", str(requested)]))
+        if not args.dry_run:
+            block, timestamp = resolve_block_at(requested, block, block_timestamp)
     else:
         block = args.block
-
-    timestamp_utc: str | None = None
-    if timestamp is not None:
-        timestamp_utc = datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
-    elif not args.dry_run:
-        try:
-            block_timestamp = parse_int(
-                run_cast(["block", str(block), "--field", "timestamp", "--rpc-url", args.rpc_url], args.dry_run)
-            )
-            timestamp_utc = datetime.fromtimestamp(block_timestamp, tz=timezone.utc).isoformat()
-            timestamp = block_timestamp
-        except Exception:
-            timestamp = None
+        if not args.dry_run:
+            try:
+                timestamp = block_timestamp(block)
+            except Exception:
+                timestamp = None
+    timestamp_utc = datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat() if timestamp is not None else None
 
     token = args.token
     decimals = args.decimals
@@ -177,29 +248,23 @@ def main() -> int:
 
     try:
         if token.lower() == "native":
-            raw = parse_int(run_cast(["balance", args.wallet, "--block", str(block), "--rpc-url", args.rpc_url], args.dry_run))
+            raw = parse_int(cast(["balance", args.wallet, "--block", str(block)]))
             decimals = decimals if decimals is not None else 18
             symbol = symbol or "native"
             method = "cast balance"
         else:
             if decimals is None:
                 decimals = parse_int(
-                    run_cast(
-                        ["call", token, "decimals()(uint8)", "--block", str(block), "--rpc-url", args.rpc_url],
-                        args.dry_run,
-                    )
+                    cast(["call", token, "decimals()(uint8)", "--block", str(block)])
                 )
             if symbol is None and not args.dry_run:
                 try:
-                    symbol = run_cast(["call", token, "symbol()(string)", "--block", str(block), "--rpc-url", args.rpc_url], False)
+                    symbol = cast(["call", token, "symbol()(string)", "--block", str(block)], False)
                     symbol = symbol.strip().strip('"')
                 except Exception:
                     symbol = None
             raw = parse_int(
-                run_cast(
-                    ["call", token, "balanceOf(address)(uint256)", args.wallet, "--block", str(block), "--rpc-url", args.rpc_url],
-                    args.dry_run,
-                )
+                cast(["call", token, "balanceOf(address)(uint256)", args.wallet, "--block", str(block)])
             )
             method = "cast call balanceOf"
     except Exception as exc:
@@ -216,9 +281,11 @@ def main() -> int:
         block=block,
         timestamp=timestamp,
         timestamp_utc=timestamp_utc,
+        requested_timestamp=requested,
+        requested_timestamp_utc=requested_utc,
         raw_balance=str(raw),
         normalized_balance=normalize(raw, decimals if decimals is not None else 0),
-        rpc_url_redacted=redact_rpc(args.rpc_url),
+        rpc_url_redacted=redact_rpc(rpc_url),
         method=method,
         archive_warning=warning,
     )

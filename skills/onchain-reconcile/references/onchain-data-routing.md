@@ -52,7 +52,9 @@ WITH transfers AS (
     AND ("from" = 0x... OR "to" = 0x...)
 )
 SELECT
-  SUM(CASE WHEN "to" = 0x... THEN value ELSE -value END) AS raw_balance
+  -- Count incoming and outgoing separately: a self-transfer matches both and nets to zero.
+  SUM(CASE WHEN "to" = 0x... THEN value ELSE 0 END)
+    - SUM(CASE WHEN "from" = 0x... THEN value ELSE 0 END) AS raw_balance
 FROM transfers;
 ```
 

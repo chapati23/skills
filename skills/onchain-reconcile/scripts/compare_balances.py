@@ -17,10 +17,11 @@ from pathlib import Path
 class Comparison:
     account_filter: str | None
     coin_filter: str | None
+    status: str
     rows_matched: int
-    cointracking_balance: str
+    cointracking_balance: str | None
     onchain_balance: str
-    difference: str
+    difference: str | None
     relative_difference: str | None
     within_tolerance: bool
     tolerance_absolute: str
@@ -32,11 +33,21 @@ def norm_header(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", ascii_value).strip()
 
 
+NUMBER_PATTERN = re.compile(
+    r"(?P<prefix>[^\d.,+\-]*)(?P<mantissa>[+-]?[\d.,]+)(?P<exponent>[eE][+-]?\d+)?(?P<suffix>[^\d.,+\-]*)"
+)
+
+
 def parse_decimal(value: str) -> Decimal:
-    raw = str(value).strip().replace("\u00a0", " ")
-    raw = re.sub(r"[^0-9,.\-]", "", raw)
-    if not raw:
+    """Parse an amount: separators in either locale, optional scientific notation, optional unit text."""
+    text = re.sub(r"\s+", "", str(value).replace("\u00a0", " "))
+    if not text:
         return Decimal(0)
+    match = NUMBER_PATTERN.fullmatch(text)
+    if not match:
+        raise ValueError(f"unsupported amount format {value!r}")
+    raw = match.group("mantissa")
+    exponent = match.group("exponent") or ""
     if "," in raw and "." in raw:
         if raw.rfind(",") > raw.rfind("."):
             raw = raw.replace(".", "").replace(",", ".")
@@ -45,7 +56,7 @@ def parse_decimal(value: str) -> Decimal:
     elif "," in raw:
         raw = raw.replace(",", ".")
     try:
-        return Decimal(raw)
+        return Decimal(raw + exponent)
     except InvalidOperation as exc:
         raise ValueError(f"could not parse decimal {value!r}") from exc
 
@@ -127,6 +138,27 @@ def main() -> int:
     onchain_payload = json.loads(args.onchain_json.read_text(encoding="utf-8"))
     onchain_balance = parse_decimal(str(onchain_payload["normalized_balance"]))
 
+    if matched == 0:
+        # No export row matched the filters, so the export established no balance.
+        comparison = Comparison(
+            account_filter=args.account,
+            coin_filter=args.coin,
+            status="no_match",
+            rows_matched=0,
+            cointracking_balance=None,
+            onchain_balance=str(onchain_balance),
+            difference=None,
+            relative_difference=None,
+            within_tolerance=False,
+            tolerance_absolute=args.tolerance_absolute,
+            tolerance_relative=args.tolerance_relative,
+        )
+        output = json.dumps(asdict(comparison), indent=2)
+        if args.json:
+            args.json.write_text(output + "\n", encoding="utf-8")
+        print(output)
+        return 1
+
     difference = onchain_balance - cointracking_balance
     rel = None if onchain_balance == 0 else abs(difference) / abs(onchain_balance)
     tolerance_abs = parse_decimal(args.tolerance_absolute)
@@ -138,6 +170,7 @@ def main() -> int:
     comparison = Comparison(
         account_filter=args.account,
         coin_filter=args.coin,
+        status="compared",
         rows_matched=matched,
         cointracking_balance=str(cointracking_balance),
         onchain_balance=str(onchain_balance),

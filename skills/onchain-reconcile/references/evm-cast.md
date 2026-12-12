@@ -12,6 +12,10 @@ cast block <block> --field hash --rpc-url <rpc>
 
 For CoinTracking Germany workflows, convert Berlin local time to UTC before calling `find-block`.
 
+`find-block` returns the block closest to the timestamp, which can be after it. For an as-of balance, read that block's timestamp and step back to the last block at or before the cutoff; `scripts/evm_balance_at.py --at` does this.
+
+Put the endpoint in `ETH_RPC_URL` instead of `--rpc-url` when the URL holds an API key; `cast` reads the variable.
+
 ## Native Balance
 
 ```bash
