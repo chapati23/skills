@@ -126,21 +126,22 @@ def main():
         return s.lower().replace("-", "_").removesuffix(".md")
 
     name_re = re.compile(r"^name:\s*(.+?)\s*$", re.M)
-    known = set()        # resolvable link targets (normalized): filename stems + name: slugs
+    # normalized link target -> the filenames it names (filename stem or name: slug)
+    resolves = defaultdict(set)
     for p in glob.glob(os.path.join(memdir, "*.md")):
         base = os.path.basename(p)
         if base == "MEMORY.md":
             continue
-        known.add(norm(base))
+        resolves[norm(base)].add(base)
         try:
             head = open(p, encoding="utf-8").read()[:600]
         except Exception:
             continue
         nm = name_re.search(head)
         if nm:
-            known.add(norm(nm.group(1)))
+            resolves[norm(nm.group(1))].add(base)
 
-    backlinks = defaultdict(set)
+    backlinks = defaultdict(set)  # canonical filename -> referrer filenames
     dangling = []        # (referrer, raw_target)
     linkre = re.compile(r"\[\[([a-z0-9_\-]+)\]\]", re.I)
     for p in glob.glob(os.path.join(memdir, "*.md")):
@@ -152,14 +153,18 @@ def main():
         except Exception:
             continue
         for tgt in linkre.findall(body):
-            backlinks[tgt + ".md"].add(base)
-            backlinks[tgt].add(base)  # tolerate name-vs-filename link forms
-            if norm(tgt) not in known:
+            # Store the backlink under the file the link resolves to, so a link
+            # written as a name: slug is found when section [7] looks up the
+            # target by its filename. The dangling check uses the same map.
+            targets = resolves.get(norm(tgt))
+            if not targets:
                 dangling.append((base, tgt))
+                continue
+            for target in targets:
+                backlinks[target].add(base)
 
     def bl(fn):
-        s = backlinks.get(fn, set()) | backlinks.get(fn[:-3], set())
-        return sorted(s - {fn})
+        return sorted(backlinks.get(fn, set()) - {fn})
 
     print("=" * 72)
     print(f"MEMORY.md: {mem}")
