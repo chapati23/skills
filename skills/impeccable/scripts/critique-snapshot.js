@@ -122,7 +122,8 @@ async (endpoint) => {
     } else if (c.tagName === "TEXTAREA") t.textContent = c.value;
     else if (c.tagName === "SELECT") [...t.options].forEach((o, i) => o.toggleAttribute("selected", c.options[i] && c.options[i].selected));
     else if (c.type === "checkbox" || c.type === "radio") t.toggleAttribute("checked", c.checked);
-    else if (c.type === "password") t.removeAttribute("value"); // never write a password into the copy
+    // never write a password or a hidden input (CSRF tokens, private form state) into the copy
+    else if (c.type === "password" || c.type === "hidden") t.removeAttribute("value");
     else if (c.type !== "file") t.setAttribute("value", c.value);
   }
   // 3. The document scrolls instead of an inner box: the copy has no app code to scroll it.
@@ -144,6 +145,8 @@ async (endpoint) => {
     if (e.tagName !== "LINK" || /(^|\s)(stylesheet|preload|modulepreload|prefetch|manifest|icon)(\s|$)/i.test(e.rel)) e.remove();
   });
   for (const e of H.querySelectorAll("*")) for (const a of [...e.attributes]) if (/^on/i.test(a.name)) e.removeAttribute(a.name);
+  // a frame would load its page or run its srcdoc when the copy opens: keep it as an empty box
+  H.querySelectorAll("iframe, frame").forEach((e) => { e.removeAttribute("src"); e.removeAttribute("srcdoc"); });
   // 5. Absolute URLs: the copy is opened from another directory.
   for (const e of H.querySelectorAll("[src], [href], [poster], [action], [srcset], [style]")) {
     for (const a of ["src", "href", "poster", "action"]) { const v = e.getAttribute(a); if (v && !isAbs(v)) e.setAttribute(a, abs(v)); }

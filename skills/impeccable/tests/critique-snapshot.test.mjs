@@ -1,10 +1,11 @@
 // Tests for the static DOM snapshot receiver (local addition, see
-// docs/third-party-skills.md). They need only Node: the in-page function in
-// scripts/critique-snapshot.js was checked in Chrome, as reference/critique.md says.
+// docs/third-party-skills.md). Most need only Node; the test of the in-page
+// function in scripts/critique-snapshot.js runs it in headless Chrome and skips
+// where no Chrome or Chromium is found.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -73,4 +74,35 @@ test('the receiver exits 1 and writes nothing when no snapshot arrives in time',
 test('the receiver refuses a call without --out', async () => {
   const child = spawn(process.execPath, [RECEIVER], { stdio: 'ignore' });
   assert.equal(await new Promise((ok) => child.on('exit', ok)), 2);
+});
+
+// The in-page function itself, in a real browser. Skips where no Chrome or Chromium
+// is found; set CHROME_PATH to point at one.
+const CHROME = [process.env.CHROME_PATH, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser']
+  .find((p) => p && existsSync(p));
+
+test('the snapshot drops hidden input values and empties frames', { skip: !CHROME && 'no Chrome or Chromium found' }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cq-snapshot-'));
+  const { child, ready, exit } = start(join(dir, 'page.snapshot.html'));
+  try {
+    const info = await ready;
+    const fn = readFileSync(info.evaluate, 'utf8');
+    writeFileSync(join(dir, 'page.html'), `<!doctype html><html><head><title>t</title></head><body>
+<form><input type="hidden" name="csrf" value="MARKUP-TOKEN"><input type="hidden" id="dyn"><input name="q" value="visible"></form>
+<iframe id="f1" src="https://example.invalid/remote.html" width="300" height="100"></iframe>
+<iframe id="f2" srcdoc="<p>FRAME-DOC</p>"></iframe>
+<script>document.getElementById('dyn').value = 'DYNAMIC-TOKEN';
+addEventListener('load', () => (${fn})());</script></body></html>`);
+    const chrome = spawn(CHROME, ['--headless=new', '--disable-gpu', '--no-first-run', `--user-data-dir=${join(dir, 'profile')}`,
+      '--virtual-time-budget=8000', '--dump-dom', `file://${join(dir, 'page.html')}`], { stdio: 'ignore' });
+    await new Promise((ok) => chrome.on('exit', ok));
+    assert.equal(await exit, 0);
+    const html = readFileSync(info.out, 'utf8');
+    assert.doesNotMatch(html, /MARKUP-TOKEN|DYNAMIC-TOKEN|example\.invalid|FRAME-DOC|srcdoc/);
+    assert.match(html, /<input name="q" value="visible">/);
+    assert.match(html, /<iframe id="f1" width="300" height="100"><\/iframe>/);
+  } finally {
+    child.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
