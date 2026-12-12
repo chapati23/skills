@@ -22,12 +22,14 @@
 //                  LEAK_CHECK_DIGESTS names it
 //
 // Binary files (a NUL byte in the first 8 KiB) are skipped.
-// Exit 0: no finding. Exit 1: findings. Exit 2: an operational error.
+// Exit 0: no finding. Exit 1: findings. Exit 2: an operational error or a
+// missing argument.
 
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const HOME_PLACEHOLDERS = new Set([
   'a', 'alice', 'bob', 'ci', 'dev', 'example', 'jane', 'john', 'me', 'name',
@@ -97,6 +99,10 @@ export function scanText(text, digests, cache = new Map()) {
 }
 
 function main(root, digestFile) {
+  if (!root || !digestFile) {
+    console.error('usage: node scan.mjs <repo-root> <digest-file>');
+    return 2;
+  }
   let digests;
   let listing;
   try {
@@ -128,6 +134,18 @@ function main(root, digestFile) {
   return count === 0 ? 0 : 1;
 }
 
-if (process.argv[1] && import.meta.url === new URL('file://' + process.argv[1]).href) {
+// Compare real paths, not URL strings: a path through a symlink or one that
+// holds "#" or "%" gives another URL string for the same file, and a guard
+// that never matches would exit 0 without scanning a file.
+function isMain() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMain()) {
   process.exit(main(process.argv[2], process.argv[3]));
 }

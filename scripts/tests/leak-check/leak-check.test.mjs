@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -121,6 +121,30 @@ test('the script skips binary files and refuses a directory outside git', (t) =>
   const dir = mkdtempSync(join(tmpdir(), 'leak-check-nogit-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   assert.equal(run(dir).status, 2);
+});
+
+test('the scanner runs when started through a symlink or from a path with "#"', (t) => {
+  const dir = repo(t, { 'a.md': 'ok\n' + 'op:' + '//Vault/item\n' });
+  const out = mkdtempSync(join(tmpdir(), 'leak-check-paths-'));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  const link = join(out, 'link');
+  symlinkSync(join(HERE, '..', '..', '..'), link);
+  const hashDir = join(out, 'a#b');
+  mkdirSync(hashDir);
+  copyFileSync(SCAN, join(hashDir, 'scan.mjs'));
+  for (const scan of [join(link, 'scripts', 'leak-check', 'scan.mjs'), join(hashDir, 'scan.mjs')]) {
+    const r = spawnSync('node', [scan, dir, DIGEST_FILE], { encoding: 'utf8' });
+    assert.equal(r.status, 1, scan + ': ' + r.stdout + r.stderr);
+    assert.match(r.stdout, /^a\.md:2: op-reference$/m, scan);
+    assert.match(r.stdout, /^leak-check: 1 finding\(s\) in 1 text file\(s\)$/m, scan);
+  }
+});
+
+test('the scanner refuses to run without its arguments', () => {
+  const r = spawnSync('node', [SCAN], { encoding: 'utf8' });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /usage:/);
+  assert.equal(r.stdout, '');
 });
 
 test('this repository passes', () => {
