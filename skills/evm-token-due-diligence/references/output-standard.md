@@ -117,8 +117,13 @@ to equal the manifest's `coverage_limitations` (same kind, description, and
 comma-separated affected check ids), with no extra or missing rows.
 `--report` is mandatory in broad and formal mode.
 
-The validator further requires that the report contains the manifest's
-verdict statement verbatim, has a "Coverage limitations" heading, and has a
+The validator further requires exactly one heading titled "Verdict" and
+exactly one titled "Coverage limitations" (any heading level, title exact,
+case-insensitive); a second section with either title fails, so a report
+cannot carry two verdicts or two limitation tables. A sub-heading such as
+"Verdict rationale" is not counted, and its text is not read as part of the
+section above it. The Verdict section must contain the manifest's verdict
+statement verbatim. The report must also have a
 "Finding-to-evidence ledger" heading followed by a Markdown table with one
 row per manifest finding: the first cell is the finding id, the second the
 proposition verbatim, the eighth the evidence type and the ninth the

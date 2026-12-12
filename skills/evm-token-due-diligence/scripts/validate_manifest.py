@@ -822,6 +822,23 @@ def check_report(m: dict, res: Result, report_path: str | None, manifest_path: s
 RATINGS_BLOCK_RE = re.compile(r"```ratings\s*\n(.*?)\n```", re.DOTALL)
 
 
+def _unique_section(res: Result, text: str, title: str) -> "re.Match[str] | None":
+    """Return the body of the one heading whose title is exactly `title`; record an error otherwise.
+
+    Only exact titles count, so a sub-heading such as "### Verdict rationale" is not a second section.
+    """
+    pattern = re.compile(r"^#+[ \t]*" + re.escape(title) + r"[ \t#]*\r?(?:\n|\Z)(.*?)(?=^#+\s|\Z)",
+                         re.IGNORECASE | re.MULTILINE | re.DOTALL)
+    found = list(pattern.finditer(text))
+    if not found:
+        res.error("REPORT", f"broad/formal report lacks a '{title}' section")
+        return None
+    if len(found) > 1:
+        res.error("REPORT", f"report has {len(found)} '{title}' sections; exactly one is allowed")
+        return None
+    return found[0]
+
+
 def check_report_content(m: dict, res: Result, text: str) -> None:
     """Broad/formal reports must restate the manifest's ratings, verdict and cited findings."""
     ratings = m.get("ratings") if isinstance(m.get("ratings"), dict) else {}
@@ -860,10 +877,8 @@ def check_report_content(m: dict, res: Result, text: str) -> None:
                     res.error("REPORT", f"report states {surface} {name} {value!r} but the manifest says {want!r}")
     verdict_obj = m.get("verdict") if isinstance(m.get("verdict"), dict) else {}
     verdict = str(verdict_obj.get("statement") or "").strip()
-    section = re.search(r"^#+\s*verdict[^\n]*\n(.*?)(?=^#+\s|\Z)", text, re.IGNORECASE | re.MULTILINE | re.DOTALL)
-    if not section:
-        res.error("REPORT", "broad/formal report lacks a 'Verdict' section")
-    elif verdict:
+    section = _unique_section(res, text, "Verdict")
+    if section and verdict:
         visible = re.sub(r"<!--.*?-->", " ", section.group(1), flags=re.DOTALL)
         if " ".join(verdict.split()) not in " ".join(visible.split()):
             res.error("REPORT", "the Verdict section does not contain the manifest verdict statement verbatim")
@@ -875,11 +890,8 @@ def check_report_content(m: dict, res: Result, text: str) -> None:
     missing = sorted(fid for fid in cited if not re.search(r"\b" + re.escape(fid) + r"\b", text))
     if missing:
         res.error("REPORT", f"report never cites findings {missing} that back pass/fail checks in the manifest")
-    limits_section = re.search(r"^#+\s*coverage limitations[^\n]*\n(.*?)(?=^#+\s|\Z)", text,
-                               re.IGNORECASE | re.MULTILINE | re.DOTALL)
-    if not limits_section:
-        res.error("REPORT", "broad/formal report lacks a 'Coverage limitations' section")
-    else:
+    limits_section = _unique_section(res, text, "Coverage limitations")
+    if limits_section:
         stated_limits = []
         for line in limits_section.group(1).splitlines():
             if line.strip().startswith("|"):

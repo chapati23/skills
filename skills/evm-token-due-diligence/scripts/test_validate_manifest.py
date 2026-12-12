@@ -728,6 +728,21 @@ class MutationTests(unittest.TestCase):
         res = run_validator(self.m, report)
         self.assertIn("2 ratings blocks", messages(res))
 
+    def test_second_verdict_section_rejected(self):
+        report = valid_report() + "\n## Verdict\n\nNO-GO: holders cannot exit at any size.\n"
+        res = run_validator(self.m, report)
+        self.assertIn("report has 2 'Verdict' sections; exactly one is allowed", messages(res))
+
+    def test_second_coverage_limitations_section_rejected(self):
+        report = valid_report() + "\n## Coverage limitations\n\nNone.\n"
+        res = run_validator(self.m, report)
+        self.assertIn("report has 2 'Coverage limitations' sections; exactly one is allowed", messages(res))
+
+    def test_sub_headings_starting_with_section_names_are_not_counted(self):
+        report = valid_report() + "\n### Verdict rationale\n\nSee main reasons.\n\n### Coverage limitations of the explorer\n\nNone.\n"
+        res = run_validator(self.m, report)
+        self.assertTrue(res.ok, messages(res))
+
     def test_malformed_ledger_rows_rejected(self):
         report = valid_report() + "| F-X | fabricated | 1 | x | 1 | a | b | runtime | proven | c | d | e |\n"
         res = run_validator(self.m, report)
