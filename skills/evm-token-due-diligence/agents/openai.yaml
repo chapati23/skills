@@ -1,0 +1,4 @@
+interface:
+  display_name: "EVM Token Due Diligence"
+  short_description: "Pinned, evidence-ledgered diligence on an exact EVM token"
+  default_prompt: "Use $evm-token-due-diligence on chain <id> token <address>: <decision question>."

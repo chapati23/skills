@@ -1,0 +1,34 @@
+ci-ok:
+  name: ci-ok
+  if: always()
+  needs: __CI_OK_NEEDS__
+  runs-on: __RUNNER_CI_OK__
+  timeout-minutes: __TIMEOUT_CI_OK__
+  permissions: {}
+  steps:
+    - name: Require a trusted author for fork PRs
+      if: github.event_name == 'pull_request'
+      env:
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        ASSOC: ${{ github.event.pull_request.author_association }}
+      run: |
+        [ "$HEAD_REPO" = "$GITHUB_REPOSITORY" ] && exit 0
+        case "$ASSOC" in
+          OWNER|MEMBER|COLLABORATOR) exit 0 ;;
+        esac
+        echo "::error title=ci-ok::PR from an outside fork: the owner reviews it and merges it with the admin bypass"
+        exit 1
+    - name: Evaluate needed jobs
+      env:
+        NEEDS: ${{ toJSON(needs) }}
+        DRAFT: ${{ github.event.pull_request.draft }}
+      run: |
+        jq -e --arg draft "$DRAFT" '
+          .__FLAGS_JOB__.outputs as $f
+          | __FLAG_MAP__ as $flag
+          | to_entries | all(
+              .value.result == "success" or
+              (.value.result == "skipped" and ($flag[.key] // null) != null
+                and ($f[$flag[.key]] == "false"
+                  or (.key == "e2e" and $draft == "true" and $f.e2e == "true")))
+            )' <<<"$NEEDS"

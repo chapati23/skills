@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "repo": {
+    "owner": "octo",
+    "name": "demo",
+    "full_name": "octo/demo",
+    "visibility": "public",
+    "owner_type": "User",
+    "default_branch": "main",
+    "admin": true,
+    "fork": false,
+    "archived": false
+  },
+  "plan": "free",
+  "empty": false,
+  "collaborators": [
+    {
+      "login": "octo",
+      "permission": "admin"
+    },
+    {
+      "login": "octo-agent",
+      "permission": "write"
+    },
+    {
+      "login": "reader",
+      "permission": "read"
+    }
+  ],
+  "invitations": [],
+  "rulesets": []
+}

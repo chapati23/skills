@@ -1,0 +1,7 @@
+# Seeded by ci-setup __SKILL_VERSION__ on __GENERATED_DATE__. This file now belongs to the repo.
+# gitleaks reads this file from the repo root. It extends the default rule set.
+# Add a rule here for a provider key that the default rules do not cover.
+title = "gitleaks config"
+
+[extend]
+useDefault = true

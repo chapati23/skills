@@ -1,0 +1,20 @@
+- name: classify changes
+  id: flags
+  env:
+    EVENT: ${{ github.event_name }}
+    PR_BASE: ${{ github.event.pull_request.base.sha }}
+  run: |
+    base=""
+    [ "$EVENT" = pull_request ] && base="$PR_BASE"
+    if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+      git diff --name-only -z --no-renames "$base...HEAD" > "$RUNNER_TEMP/changed.txt"
+      node .github/ci/classify.mjs < "$RUNNER_TEMP/changed.txt" > "$RUNNER_TEMP/flags.json"
+      node .github/ci/classify.mjs --protected < "$RUNNER_TEMP/changed.txt"
+    else
+      base=""
+      node .github/ci/classify.mjs --all < /dev/null > "$RUNNER_TEMP/flags.json"
+    fi
+    jq -r 'to_entries[] | "\(.key)=\(.value)"' "$RUNNER_TEMP/flags.json" >> "$GITHUB_OUTPUT"
+    echo "base=$base" >> "$GITHUB_OUTPUT"
+- name: languages without a job
+  run: node .github/ci/classify.mjs --languages

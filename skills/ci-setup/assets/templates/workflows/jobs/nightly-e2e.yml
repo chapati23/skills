@@ -1,0 +1,21 @@
+e2e:
+  name: e2e (nightly)
+  runs-on: __RUNNER_HEAVY__
+  timeout-minutes: __TIMEOUT_E2E__
+  permissions:
+    contents: read
+  steps:
+    __STEP_CHECKOUT__
+    __STEP_CACHE_RESTORE__
+    __STEP_MISE__
+    __STEP_FLAGS_ALL__
+    - name: install
+      if: steps.flags.outputs.code == 'true' && steps.flags.outputs.e2e == 'true'
+      run: mise run install
+    - name: install browsers
+      if: steps.flags.outputs.code == 'true' && steps.flags.outputs.e2e == 'true'
+      run: __PM_EXEC__ playwright install --with-deps
+    - name: e2e
+      if: steps.flags.outputs.code == 'true' && steps.flags.outputs.e2e == 'true'
+      run: mise run e2e
+    __STEP_UPLOAD_REPORT__

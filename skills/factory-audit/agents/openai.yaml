@@ -1,0 +1,5 @@
+interface:
+  display_name: "Factory Audit"
+  short_description: "Score a repository's checks and rank what to automate next"
+policy:
+  allow_implicit_invocation: true

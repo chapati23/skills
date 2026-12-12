@@ -1,0 +1,25 @@
+test:
+  name: test
+  needs: classify
+  if: needs.classify.outputs.code == 'true'
+  runs-on: __RUNNER_HEAVY__
+  timeout-minutes: __TIMEOUT_TEST__
+  permissions:
+    contents: read
+  steps:
+    __STEP_CHECKOUT__
+    __STEP_CACHE_RESTORE__
+    __STEP_MISE__
+    - name: install
+      run: mise run install
+    - name: unit
+      run: mise run test
+    - name: integration
+      if: ${{ !cancelled() }}
+      run: mise run test-integration
+    - name: test baseline
+      if: ${{ !cancelled() }}
+      run: mise run test-baseline
+    - name: build
+      if: ${{ !cancelled() }}
+      run: mise run build

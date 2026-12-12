@@ -1,0 +1,4 @@
+- name: checkout
+  uses: __USES_CHECKOUT__
+  with:
+    persist-credentials: false

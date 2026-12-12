@@ -1,0 +1,19 @@
+{
+  "name": "ts-wired",
+  "private": true,
+  "packageManager": "pnpm@9.15.0",
+  "scripts": {
+    "check": "pnpm lint && pnpm typecheck && pnpm format && pnpm test",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "format": "prettier --check .",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "eslint": "^9.0.0",
+    "knip": "^5.0.0",
+    "prettier": "^3.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^2.0.0"
+  }
+}

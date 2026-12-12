@@ -1,0 +1,73 @@
+# Seeded by ci-setup __SKILL_VERSION__ on __GENERATED_DATE__. This file now belongs to the repo.
+# `mise run check` is the Gate: it runs the same tasks as CI. See "Build and test commands" in AGENTS.md.
+# mise.lock pins the exact version and checksum of every tool in [tools]. After a version change,
+# run `mise lock --platform linux-x64,<your platform>` and commit mise.lock and the npm tool
+# sidecars under .mise/locks/ with mise.toml: `mise install --locked` in CI needs all three.
+min_version = "__MISE_VERSION__"
+
+[settings]
+# Read and write mise.lock, so CI and the local Gate install the same tool releases.
+lockfile = true
+
+[tools]
+node = "__NODE_VERSION__"
+gitleaks = "__GITLEAKS_VERSION__"
+"npm:markdownlint-cli2" = "__MARKDOWNLINT_VERSION__"
+actionlint = "__ACTIONLINT_VERSION__"
+zizmor = "__ZIZMOR_VERSION__"
+shellcheck = "__SHELLCHECK_VERSION__"
+shfmt = "__SHFMT_VERSION__"
+
+[tasks.secrets]
+description = "Secret scan: the diff from SCAN_BASE when it is set, else the whole tree"
+# --remerge-diff gives each merge commit a patch of the changes its author made beyond the
+# automatic merge, so a secret that only a conflict resolution adds is scanned too.
+# The git log probe runs first: when git log fails (a git older than 2.36, or a SCAN_BASE that
+# does not exist), gitleaks reports "0 commits scanned" and exits 0 (gitleaks 8.30.1).
+run = 'if [ -n "${SCAN_BASE:-}" ]; then git log -n 0 --remerge-diff "${SCAN_BASE}..HEAD" >/dev/null && gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff ${SCAN_BASE}..HEAD"; else gitleaks dir --redact --exit-code 1 .; fi'
+
+[tasks.lint-docs]
+description = "Markdown lint (.markdownlint-cli2.yaml skips the paths that .gitignore ignores)"
+run = "markdownlint-cli2 '**/*.md' '#**/node_modules'"
+
+[tasks.lint-shell]
+description = "Shell lint (shellcheck) and format check (shfmt) of the shell files that git does not ignore"
+# shfmt -f=0 lists the shell files that shfmt detects, also by shebang. git ls-files lists the
+# tracked files and the untracked files that no ignore rule matches. awk reads the git list up
+# to the empty record, then prints each shfmt path that the git list holds. So a script in a
+# gitignored agent worktree, or inside a submodule, cannot fail the Gate; CI has neither.
+# The NUL-ended lists keep file names as they are (git quotes a name such as café.sh in line
+# output), and "./" keeps a name that starts with "-" from being an option. A file name with a
+# line break is not supported.
+# The two probes before the pipeline fail the task when shfmt or git cannot run: a pipeline
+# hides those failures, and an empty file list would pass.
+run = [
+  "git ls-files -z '*.sh' '*.bash' | xargs -0 -r shellcheck",
+  "shfmt -f . >/dev/null",
+  "git rev-parse --is-inside-work-tree >/dev/null",
+  '''{ git ls-files -z --cached --others --exclude-standard; printf '\0'; shfmt -f=0 .; } | tr '\0' '\n' | awk 'sep == 0 { if ($0 == "") sep = 1; else keep[$0] = 1; next } ($0 in keep) { print "./" $0 }' | tr '\n' '\0' | xargs -0 -r shfmt -d --''',
+]
+
+[tasks.lint-skills]
+description = "Check every SKILL.md: frontmatter, name, description and relative links"
+run = "node .github/ci/lint-skills.mjs"
+
+[tasks.lint-workflows]
+description = "Workflow lint: actionlint and zizmor__LOCK_VERIFY_DESCRIPTION__"
+run = __LINT_WORKFLOWS_RUN__
+
+[tasks."check:base"]
+description = "Checks that run in every repo, also before any stack files exist"
+run = __CHECK_BASE_RUN__
+
+[tasks."check:stack"]
+description = "Checks that need the repo's shell and skill files"
+run = __CHECK_STACK_RUN__
+
+[tasks."check:fast"]
+description = "check:base, then check:stack"
+run = ["mise run check:base", "mise run check:stack"]
+
+[tasks.check]
+description = "The Gate: the same checks as CI, skipped where the change does not need them"
+run = "node .github/ci/gate.mjs"

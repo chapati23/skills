@@ -1,0 +1,5 @@
+interface:
+  display_name: "Design Me"
+  short_description: "Build and verify explanatory HTML pages"
+policy:
+  allow_implicit_invocation: true

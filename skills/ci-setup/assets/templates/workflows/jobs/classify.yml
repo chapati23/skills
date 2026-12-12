@@ -1,0 +1,16 @@
+classify:
+  name: classify
+  runs-on: __RUNNER_LIGHT__
+  timeout-minutes: __TIMEOUT_CLASSIFY__
+  permissions:
+    contents: read
+  outputs:
+    code: ${{ steps.flags.outputs.code }}
+    e2e: ${{ steps.flags.outputs.e2e }}
+    docs: ${{ steps.flags.outputs.docs }}
+    workflows: ${{ steps.flags.outputs.workflows }}
+    deps: ${{ steps.flags.outputs.deps }}
+    base: ${{ steps.flags.outputs.base }}
+  steps:
+    __STEP_CHECKOUT_FULL__
+    __STEP_FLAGS__

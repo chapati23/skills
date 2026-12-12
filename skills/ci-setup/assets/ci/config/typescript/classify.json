@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "flags": {
+    "code": ["src/**", "**/*.{ts,tsx,js,jsx,mjs,cjs,mts,cts}", "package.json", "tsconfig*.json", "biome.json*"],
+    "e2e": ["src/**", "app/**", "pages/**", "components/**", "lib/**", "public/**", "index.html", "package.json",
+            "{next,vite,astro,nuxt,svelte,remix,tailwind,postcss}.config.*", "e2e/**", "playwright.config.*"],
+    "docs": ["**/*.md", "**/*.mdx"],
+    "workflows": [".github/**"],
+    "deps": ["package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]
+  },
+  "always_all": [".github/**", "mise.toml", "mise.lock", "pnpm-lock.yaml", "pnpm-workspace.yaml"],
+  "requires": {
+    "code": ["package.json"],
+    "e2e": ["playwright.config.*"],
+    "deps": ["pnpm-lock.yaml"]
+  },
+  "ignore": ["LICENSE", "LICENSE.*", ".gitignore", "reports/**", "test-results/**", "playwright-report/**", "coverage/**"],
+  "warn_languages": {
+    "python": ["**/*.py", "pyproject.toml", "uv.lock", "requirements*.txt"],
+    "rust": ["Cargo.toml", "**/*.rs"],
+    "solidity": {"patterns": ["foundry.toml", "hardhat.config.*", "**/*.sol"], "v1": false},
+    "go": {"patterns": ["go.mod"], "v1": false},
+    "jvm": {"patterns": ["pom.xml", "build.gradle*"], "v1": false},
+    "dotnet": {"patterns": ["**/*.csproj"], "v1": false},
+    "ruby": {"patterns": ["Gemfile"], "v1": false},
+    "php": {"patterns": ["composer.json"], "v1": false},
+    "terraform": {"patterns": ["**/*.tf"], "v1": false}
+  },
+  "gate": {
+    "always": ["secrets", "lint-docs"],
+    "workflows": ["lint-workflows"],
+    "code": ["install", "lint", "typecheck", "test", "test-integration", "test-baseline", "build"],
+    "deps": ["audit"],
+    "e2e": ["install", "e2e"]
+  }
+}

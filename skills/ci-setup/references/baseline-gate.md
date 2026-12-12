@@ -1,0 +1,67 @@
+# Phase 6: Baseline Gate
+
+This file holds the steps of SKILL.md phase 6 ("6. Baseline Gate").
+
+TypeScript repo (the report has no `dormant_stack`):
+
+```
+mise run test
+mise run test-integration
+node .github/ci/test-baseline.mjs reports --seed --require-reports
+mise run check
+```
+
+Always run the seed with `--require-reports` in a TypeScript repo. Do not pick
+the flag from file names: a file name cannot tell a Vitest `*.spec.ts` suite
+from a Playwright spec. The flag makes `--seed` exit 1 in two cases. Read the
+stderr line to tell them apart:
+
+- `no JUnit report files`: the test tasks did not write a report. Fix the
+  task that failed, then run the two test tasks and the seed again.
+- `hold 0 executed tests`: this is the zero-test question. It is the only
+  question that phase 6 adds, and it is not a repeat of the baseline question.
+  It fires in any repo with no unit or integration tests, for example a new
+  TypeScript repo that has only Playwright specs. Ask the owner, and wait for the answer:
+  "Does this repo have unit or integration tests?"
+  - Yes: the Vitest or Jest `include` patterns miss the test files (for
+    example, a Vitest suite named `*.spec.ts`). Fix the patterns in a separate
+    commit on the Setup PR, run the two test tasks and the seed again.
+  - No: the repo has only Playwright specs, or no tests yet. Run
+    `node .github/ci/test-baseline.mjs reports --seed` without the flag. The
+    seed then sets `min_tests` to 0. Say that in the Setup PR body.
+
+Never seed a baseline of 0 for a repo that has tests. A seed with the flag
+that fails is the signal to ask, not a reason to remove the flag. Playwright
+specs do not count as unit tests: the e2e task runs them, and the seeded
+Vitest config matches `*.test.*` only and skips `e2e/`.
+
+Docs repo, or a TypeScript repo with `dormant_stack: true`: `mise run check`
+only. A docs repo has no test tasks and no test baseline. A dormant stack has
+no tests yet, and the Classifier keeps its tasks off.
+
+The order matters. The seeded `.github/ci/test-baseline.json` has
+`min_tests: 0` and `max_skipped: 0`. The Gate runs the `test-baseline` task,
+so a repo with one skipped test fails its first Gate before a seed. The test
+tasks write the JUnit reports to `reports/`. `--seed` then sets `min_tests`
+and `max_skipped` to the counts of those reports, and the Gate checks against
+them. Use `--seed` only here; later runs use `--update`, which only raises
+`min_tests`.
+
+The Setup PR changes `.github/**`, so every Change flag is true and every task
+runs, except a task whose flag the Classifier forces off. If a task fails on
+unchanged repo code (also a test task before the seed), show the failures by
+layer and ask the baseline question:
+
+- A: fix the code in a separate commit on the Setup PR (recommended for
+  format and lint autofixes);
+- B: stop. Report each failing layer and its failures. No file or setting
+  changes.
+
+This version cannot make a layer advisory or drop it: `render` has no option
+for that, and a hand edit of `ci.yml` breaks its hash in
+`.github/ci-setup.json`. Never edit a generated file to get either result.
+
+After the Gate passes, commit these files in one commit: the generated files,
+`.github/ci/test-baseline.json`, `mise.lock`, the sidecars under
+`.mise/locks/`, `.github/workflows/actions.lock`, and `package.json` with its
+lockfile when phase 4 step 3 (references/generate.md) changed them.

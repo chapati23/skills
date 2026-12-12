@@ -1,0 +1,4 @@
+# Managed by ci-setup; see .github/ci-setup.json
+name: ci
+on: pull_request
+# edited by hand

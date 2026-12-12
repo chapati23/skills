@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>{{SUBJECT_TITLE}} — Spaced Study</title>
+<style>
+  :root{
+    --bg:#0E1621;
+    --bg2:#0B121B;
+    --surface:#17222E;
+    --surface2:#1E2C3A;
+    --line:rgba(233,238,244,.08);
+    --line2:rgba(233,238,244,.14);
+    --ink:#E9EFF5;
+    --muted:#8A9BAA;
+    --faint:#5E6F7E;
+    --amber:#EBB04A;      /* signature: mastery / brand */
+    --green:#5FC28C;      /* good / correct */
+    --coral:#E8816A;      /* again / incorrect */
+    --blue:#6EA9E2;       /* info */
+    --font-mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
+    --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;
+    --font-serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Times New Roman",serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{
+    background:
+      radial-gradient(120% 80% at 50% -10%, #14202D 0%, var(--bg) 45%, var(--bg2) 100%);
+    color:var(--ink);
+    font-family:var(--font-sans);
+    -webkit-font-smoothing:antialiased;
+    min-height:100vh;
+    line-height:1.5;
+  }
+  .wrap{max-width:640px;margin:0 auto;padding:22px 18px 64px;padding-top:max(22px,env(safe-area-inset-top))}
+  .eyebrow{font-family:var(--font-mono);font-size:11px;letter-spacing:.16em;text-transform:uppercase;color:var(--amber)}
+  .muted{color:var(--muted)}
+  .faint{color:var(--faint)}
+  button{font-family:inherit;cursor:pointer;border:none;background:none;color:inherit}
+  button:focus-visible{outline:2px solid var(--amber);outline-offset:2px;border-radius:8px}
+
+  /* ---------- Header ---------- */
+  .head{border:1px solid var(--line);background:linear-gradient(180deg,var(--surface),rgba(23,34,46,.6));border-radius:16px;padding:18px 18px 16px;margin-bottom:16px}
+  .head .tag{font-family:var(--font-mono);font-size:11px;letter-spacing:.14em;color:var(--faint);text-transform:uppercase;margin-bottom:9px}
+  .head h1{margin:0;font-size:21px;font-weight:650;letter-spacing:-.01em;line-height:1.2}
+  .head .sub{margin-top:6px;font-size:13px;color:var(--muted)}
+  .schema{margin-top:14px;font-family:var(--font-mono);font-size:12px;color:var(--muted);background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:11px 12px;overflow:hidden}
+  .schema .k{color:var(--amber)}
+  .schema .v{color:var(--ink)}
+  .schema .c{color:var(--faint)}
+
+  /* ---------- Stat record ---------- */
+  .record{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:16px}
+  .stat{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:11px 8px;text-align:center}
+  .stat .n{font-family:var(--font-mono);font-size:22px;font-weight:600;line-height:1}
+  .stat .l{font-family:var(--font-mono);font-size:9.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--faint);margin-top:6px}
+  .stat.due .n{color:var(--amber)} .stat.new .n{color:var(--blue)} .stat.mast .n{color:var(--green)} .stat.streak .n{color:var(--ink)}
+
+  /* ---------- Buttons / primary ---------- */
+  .cta{display:block;width:100%;text-align:center;padding:16px;border-radius:14px;font-weight:600;font-size:16px;letter-spacing:-.01em;background:linear-gradient(180deg,#F0BC5E,#E3A337);color:#241a07;box-shadow:0 6px 18px -8px rgba(235,176,74,.55);transition:transform .12s ease, box-shadow .12s ease}
+  .cta:active{transform:translateY(1px)}
+  .cta[disabled]{background:var(--surface2);color:var(--faint);box-shadow:none;cursor:default}
+  .cta .hint{display:block;font-family:var(--font-mono);font-weight:500;font-size:11px;letter-spacing:.06em;margin-top:4px;color:rgba(36,26,7,.62);text-transform:uppercase}
+  .row{display:flex;gap:10px;margin-top:12px}
+  .ghost{flex:1;text-align:center;padding:12px;border-radius:12px;border:1px solid var(--line2);background:var(--surface);color:var(--muted);font-size:13px;font-family:var(--font-mono);letter-spacing:.03em}
+  .ghost:active{background:var(--surface2)}
+
+  /* ---------- Card / session ---------- */
+  .screen{animation:fade .35s ease both}
+  @keyframes fade{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  .bytes{display:flex;gap:4px;margin-bottom:16px;flex-wrap:wrap}
+  .byte{width:16px;height:9px;border-radius:2px;background:var(--surface2);border:1px solid var(--line)}
+  .byte.done{background:var(--amber);border-color:var(--amber)}
+  .byte.cur{background:transparent;border-color:var(--amber);box-shadow:inset 0 0 0 1px var(--amber)}
+
+  .card{background:var(--surface);border:1px solid var(--line2);border-radius:16px;padding:18px;min-height:180px}
+  .fieldtag{display:inline-flex;align-items:center;gap:7px;font-family:var(--font-mono);font-size:11px;letter-spacing:.05em;color:var(--faint);margin-bottom:14px}
+  .fieldtag b{color:var(--amber);font-weight:600}
+  .fieldtag .type{margin-left:auto;padding:2px 7px;border:1px solid var(--line2);border-radius:6px;text-transform:uppercase;letter-spacing:.1em;font-size:9.5px}
+  .qtype-recall .type{color:var(--blue);border-color:rgba(110,169,226,.35)}
+  .qtype-mc .type{color:var(--amber);border-color:rgba(235,176,74,.35)}
+  .q{font-family:var(--font-serif);font-size:19px;line-height:1.42;color:var(--ink)}
+
+  .opts{margin-top:16px;display:flex;flex-direction:column;gap:9px}
+  .opt{text-align:left;padding:13px 14px;border-radius:11px;border:1px solid var(--line2);background:var(--bg2);color:var(--ink);font-size:14.5px;line-height:1.35;transition:border-color .15s,background .15s}
+  .opt:active{background:var(--surface2)}
+  .opt.correct{border-color:var(--green);background:rgba(95,194,140,.12)}
+  .opt.wrong{border-color:var(--coral);background:rgba(232,129,106,.1)}
+  .opt.dim{opacity:.5}
+  .opt .mk{font-family:var(--font-mono);font-size:11px;color:var(--faint);margin-right:9px}
+
+  .reveal{margin-top:8px}
+  .showbtn{width:100%;padding:13px;border-radius:11px;border:1px dashed var(--line2);background:transparent;color:var(--amber);font-family:var(--font-mono);font-size:12.5px;letter-spacing:.08em;text-transform:uppercase}
+  .showbtn:active{background:var(--surface2)}
+  .answer{margin-top:14px;border-top:1px solid var(--line);padding-top:14px;animation:fade .3s ease both}
+  .answer .lab{font-family:var(--font-mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:var(--green);margin-bottom:8px}
+  .answer p{margin:0 0 10px;font-size:14.5px;line-height:1.5;color:#D6E0E9}
+  .points{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:7px}
+  .points li{position:relative;padding-left:20px;font-size:13.5px;line-height:1.45;color:var(--muted)}
+  .points li::before{content:"›";position:absolute;left:4px;top:-1px;color:var(--amber);font-family:var(--font-mono)}
+  .explain{margin-top:12px;font-size:13.5px;line-height:1.5;color:var(--muted)}
+  .explain .lab{color:var(--amber)}
+
+  .grades{margin-top:16px;display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
+  .grade{padding:12px 4px;border-radius:11px;border:1px solid var(--line2);background:var(--surface2);text-align:center}
+  .grade .g{font-size:13px;font-weight:600}
+  .grade .t{display:block;font-family:var(--font-mono);font-size:9px;letter-spacing:.05em;color:var(--faint);margin-top:3px}
+  .grade:active{transform:translateY(1px)}
+  .grade.again{border-color:rgba(232,129,106,.4)} .grade.again .g{color:var(--coral)}
+  .grade.hard{border-color:rgba(235,176,74,.4)} .grade.hard .g{color:var(--amber)}
+  .grade.good{border-color:rgba(110,169,226,.4)} .grade.good .g{color:var(--blue)}
+  .grade.easy{border-color:rgba(95,194,140,.4)} .grade.easy .g{color:var(--green)}
+
+  .contbtn{margin-top:16px;width:100%;padding:14px;border-radius:12px;background:var(--surface2);border:1px solid var(--line2);color:var(--ink);font-weight:600;font-size:15px}
+  .contbtn:active{transform:translateY(1px)}
+
+  /* ---------- Panels (info / add / done) ---------- */
+  .panel{background:var(--surface);border:1px solid var(--line2);border-radius:16px;padding:20px}
+  .panel h2{margin:0 0 4px;font-size:18px;font-weight:640;letter-spacing:-.01em}
+  .panel h3{font-family:var(--font-mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--amber);margin:20px 0 8px}
+  .panel p{font-size:14px;line-height:1.55;color:#CBD6DF;margin:0 0 11px}
+  .panel .step{display:flex;gap:12px;margin-bottom:12px}
+  .panel .step .num{font-family:var(--font-mono);font-size:12px;color:var(--amber);border:1px solid var(--line2);border-radius:8px;min-width:26px;height:26px;display:flex;align-items:center;justify-content:center;flex:none;margin-top:1px}
+  .panel .step .txt{font-size:13.5px;line-height:1.5;color:#CBD6DF}
+  .panel .step .txt b{color:var(--ink);font-weight:600}
+  .sched{font-family:var(--font-mono);font-size:12px;background:var(--bg2);border:1px solid var(--line);border-radius:10px;padding:12px;color:var(--muted);line-height:1.9}
+  .sched .i{color:var(--amber)}
+  .field{margin:14px 0}
+  .field label{display:block;font-family:var(--font-mono);font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-bottom:7px}
+  .field textarea,.field input{width:100%;background:var(--bg2);border:1px solid var(--line2);border-radius:10px;color:var(--ink);font-family:var(--font-sans);font-size:15px;padding:12px;resize:vertical}
+  .field textarea:focus,.field input:focus{outline:none;border-color:var(--amber)}
+  .backlink{display:inline-flex;align-items:center;gap:6px;font-family:var(--font-mono);font-size:12px;letter-spacing:.04em;color:var(--muted);margin-bottom:14px}
+  .backlink:active{color:var(--ink)}
+  .done-big{font-family:var(--font-mono);font-size:44px;font-weight:600;color:var(--amber);line-height:1;margin:6px 0 2px}
+  .warn{font-size:11.5px;color:var(--faint);text-align:center;margin-top:18px;font-family:var(--font-mono);letter-spacing:.02em}
+  .savednote{font-family:var(--font-mono);font-size:11px;color:var(--green);margin-left:8px;opacity:0;transition:opacity .2s}
+  .savednote.show{opacity:1}
+  @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+
+<script>
+/* ============================================================
+   {{SUBJECT_TITLE}}
+   Spaced retrieval-practice trainer.
+   Generated from the learning-coach study-app template.
+   ============================================================ */
+
+const DAY = 86400000;
+const SESSION_CAP = 12;
+const MASTERED_DAYS = 21;
+
+/* ============================================================
+   EDIT THIS: the question bank.
+   One object per card. Two card types:
+     • "recall"  — open recall. User recalls, then self-grades. USE THIS FOR MOST CARDS.
+                   (Producing an answer from blank beats recognizing one — it's the
+                    stronger retrieval. Reserve "mc" for crisp factual either/ors.)
+     • "mc"      — multiple choice with automatic grading.
+   Fields:
+     id     unique string
+     topic  short key used for INTERLEAVING (sessions avoid two same-topic cards in a row)
+            and shown on the card. Add a matching label in TOPIC_LABEL below.
+     q      the prompt. For recall, ask "why/how", not just "what" — reasoning sticks.
+     recall → answer (model answer that teaches) + points[] (the must-hit ideas)
+     mc     → options[] + correct (0-based index) + explain (shown after answering)
+   Aim for ~15–30 cards per chapter/unit. Delete these two examples once you add real ones.
+   ============================================================ */
+const BANK = [
+  {id:"ex-01",ch:1,topic:"example-concept",type:"recall",
+   q:`Replace me: ask a "why" or "how" question that forces the learner to reconstruct the reasoning, not just name a term.`,
+   answer:`Replace me with a model answer that actually teaches — a few sentences explaining the idea well enough that reading it after a failed recall fills the gap.`,
+   points:[`The first must-hit idea`,`The second must-hit idea`,`A third, if useful`]},
+
+  {id:"ex-02",ch:1,topic:"example-fact",type:"mc",
+   q:`Replace me: a multiple-choice item for a crisp factual distinction where recognition is enough.`,
+   options:[`The correct option`,`A plausible distractor`,`Another plausible distractor`,`A fourth option`],
+   correct:0,
+   explain:`Replace me: explain why the right answer is right (and why the tempting wrong one is wrong). This shows after the learner answers.`}
+];
+
+const TOPIC_LABEL = {
+  // EDIT THIS: map each topic key used above to a short human label shown on the card.
+  "example-concept":"core concept","example-fact":"key fact","custom":"your card"
+};
+
+/* ============================================================
+   Persistence  (window.storage with in-memory fallback)
+   ============================================================ */
+// EDIT THIS: a unique slug for this deck (letters/digits/underscores only).
+// It namespaces saved progress so a French deck and a biology deck don't share state.
+const DECK_ID="replace_me_deck";
+const K_SCHED="sched_"+DECK_ID, K_STATS="stats_"+DECK_ID, K_USER="usercards_"+DECK_ID;
+let mem={}; // fallback store
+const hasStore = (()=>{ try{ return !!(window.storage && window.storage.get); }catch(e){ return false; } })();
+
+async function load(key, fallback){
+  if(hasStore){
+    try{ const r = await window.storage.get(key, false); return r && r.value!=null ? JSON.parse(r.value) : (key in mem ? mem[key] : fallback); }
+    catch(e){ return (key in mem) ? mem[key] : fallback; }
+  }
+  return (key in mem) ? mem[key] : fallback;
+}
+async function save(key, val){
+  mem[key]=val;
+  if(hasStore){ try{ await window.storage.set(key, JSON.stringify(val), false); }catch(e){/* keep in mem */} }
+}
+
+/* ============================================================
+   State
+   ============================================================ */
+let sched={};     // id -> {reps,interval,ease,lapses,due,seen}
+let stats={streak:0,last:null,reviews:0};
+let userCards=[];
+let allCards=[];
+
+function rebuildCards(){ allCards = BANK.concat(userCards); }
+
+function stateFor(id){
+  return sched[id] || {reps:0,interval:0,ease:2.3,lapses:0,due:0,seen:false};
+}
+function isDue(id){ const s=sched[id]; return s && s.seen && s.due<=Date.now(); }
+function isNew(id){ const s=sched[id]; return !s || !s.seen; }
+function isMastered(id){ const s=sched[id]; return s && s.interval>=MASTERED_DAYS; }
+
+/* ---- scheduler: SM-2-lite ---- */
+function grade(id, g){
+  const now=Date.now();
+  let s = Object.assign({reps:0,interval:0,ease:2.3,lapses:0,due:now,seen:true}, sched[id]||{});
+  s.seen=true;
+  if(g==="again"){ s.lapses++; s.reps=0; s.interval=0; s.ease=Math.max(1.3,s.ease-0.2); s.due=now; }
+  else if(g==="hard"){ s.reps++; s.interval = s.reps<=1?1:Math.max(1,Math.round(s.interval*1.2)); s.ease=Math.max(1.3,s.ease-0.15); s.due=now+s.interval*DAY; }
+  else if(g==="good"){ s.reps++; s.interval = s.reps<=1?1:Math.round(s.interval*s.ease); s.due=now+s.interval*DAY; }
+  else if(g==="easy"){ s.reps++; s.interval = s.reps<=1?3:Math.round(s.interval*s.ease*1.3); s.ease=s.ease+0.1; s.due=now+s.interval*DAY; }
+  sched[id]=s;
+  return s;
+}
+function intervalLabel(id){
+  const s=sched[id]; if(!s||!s.seen) return "";
+  if(s.interval<=0) return "soon";
+  if(s.interval===1) return "1 day";
+  if(s.interval<30) return s.interval+" days";
+  const m=Math.round(s.interval/30); return m<=1?"~1 month":"~"+m+" months";
+}
+
+/* ---- streak ---- */
+function todayStr(){ const d=new Date(); return d.getFullYear()+"-"+(d.getMonth()+1)+"-"+d.getDate(); }
+function bumpStreak(){
+  const t=todayStr();
+  if(stats.last===t) return;
+  const y=new Date(Date.now()-DAY); const ystr=y.getFullYear()+"-"+(y.getMonth()+1)+"-"+y.getDate();
+  stats.streak = (stats.last===ystr) ? stats.streak+1 : 1;
+  stats.last=t;
+}
+
+/* ============================================================
+   Session builder  (spacing priority + topic interleaving)
+   ============================================================ */
+function buildSession(){
+  const due = allCards.filter(c=>isDue(c.id));
+  const fresh = allCards.filter(c=>isNew(c.id));
+  shuffle(due); shuffle(fresh);
+  let pool = due.slice(0, SESSION_CAP);
+  if(pool.length < SESSION_CAP) pool = pool.concat(fresh.slice(0, SESSION_CAP-pool.length));
+  return interleave(pool);
+}
+function shuffle(a){ for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
+// greedy: avoid two same-topic cards in a row where possible
+function interleave(cards){
+  const out=[]; const rest=cards.slice();
+  while(rest.length){
+    let idx=0;
+    if(out.length){ const prev=out[out.length-1].topic; const k=rest.findIndex(c=>c.topic!==prev); if(k>=0) idx=k; }
+    out.push(rest.splice(idx,1)[0]);
+  }
+  return out;
+}
+
+/* ============================================================
+   Rendering
+   ============================================================ */
+const app=document.getElementById("app");
+let session=null, pos=0, reviewedThisSession=0;
+// Set while a click saves and moves on. A second click before the save ends
+// would otherwise grade the same card twice or add the same card twice.
+let busy=false;
+
+function counts(){
+  return {
+    due: allCards.filter(c=>isDue(c.id)).length,
+    fresh: allCards.filter(c=>isNew(c.id)).length,
+    mastered: allCards.filter(c=>isMastered(c.id)).length,
+    total: allCards.length
+  };
+}
+
+function renderHome(){
+  const c=counts();
+  const canStudy = (c.due+c.fresh)>0;
+  const nextDue = nextDueLabel();
+  app.innerHTML = `
+  <div class="screen">
+    <div class="head">
+      <div class="tag">{{SOURCE_LABEL}}</div>
+      <h1>{{SUBJECT_TITLE}}</h1>
+      <div class="sub">Retrieval practice on a spaced schedule. {{ONE_LINE_SCOPE}}</div>
+      <div class="schema">
+<span class="c">// what you're training</span><br>
+<span class="k">›</span> {{TOPIC_1}}<br>
+<span class="k">›</span> {{TOPIC_2}}<br>
+<span class="k">›</span> {{TOPIC_3}}
+      </div>
+    </div>
+
+    <div class="record">
+      <div class="stat due"><div class="n">${c.due}</div><div class="l">Due</div></div>
+      <div class="stat new"><div class="n">${c.fresh}</div><div class="l">New</div></div>
+      <div class="stat mast"><div class="n">${c.mastered}</div><div class="l">Mastered</div></div>
+      <div class="stat streak"><div class="n">${stats.streak}</div><div class="l">Streak</div></div>
+    </div>
+
+    <button class="cta" id="start" ${canStudy?"":"disabled"}>
+      ${canStudy? "Start session" : "All caught up"}
+      <span class="hint">${canStudy? (c.due>0? c.due+" due · ":"")+ (c.fresh>0? c.fresh+" new":"") : (nextDue? "next review "+nextDue : "add cards below")}</span>
+    </button>
+
+    <div class="row">
+      <button class="ghost" id="addbtn">+ add card</button>
+      <button class="ghost" id="infobtn">how it works</button>
+    </div>
+    <div class="warn">Progress saves on this device. ${hasStore?"":"(session-only — storage unavailable here)"}</div>
+  </div>`;
+  document.getElementById("start").onclick=()=>{ if(canStudy) startSession(); };
+  document.getElementById("addbtn").onclick=renderAdd;
+  document.getElementById("infobtn").onclick=renderInfo;
+}
+
+function nextDueLabel(){
+  const seen = allCards.map(c=>sched[c.id]).filter(s=>s&&s.seen&&s.due>Date.now());
+  if(!seen.length) return "";
+  const soonest = Math.min(...seen.map(s=>s.due));
+  const d = Math.ceil((soonest-Date.now())/DAY);
+  return d<=1? "tomorrow" : "in "+d+" days";
+}
+
+function startSession(){
+  session=buildSession(); pos=0; reviewedThisSession=0;
+  if(!session.length){ renderHome(); return; }
+  renderCard();
+}
+
+function bytesBar(){
+  let b="";
+  for(let i=0;i<session.length;i++){
+    const cls = i<pos? "byte done" : (i===pos? "byte cur":"byte");
+    b+=`<span class="${cls}"></span>`;
+  }
+  return `<div class="bytes">${b}</div>`;
+}
+
+function renderCard(){
+  if(pos>=session.length){ renderDone(); return; }
+  const card=session[pos];
+  const tl = TOPIC_LABEL[card.topic]||card.topic;
+  const tag = `<div class="fieldtag"><b>field ${String(card.ch).padStart(2,"0")}.${String(pos+1).padStart(2,"0")}</b> · ${tl}<span class="type">${card.type==="mc"?"choice":"recall"}</span></div>`;
+
+  if(card.type==="mc"){
+    app.innerHTML = `<div class="screen">${bytesBar()}
+      <div class="card qtype-mc">
+        ${tag}
+        <div class="q">${card.q}</div>
+        <div class="opts" id="opts">
+          ${card.options.map((o,i)=>`<button class="opt" data-i="${i}"><span class="mk">${String.fromCharCode(97+i)}</span>${o}</button>`).join("")}
+        </div>
+        <div id="mcfollow"></div>
+      </div></div>`;
+    const opts=[...document.querySelectorAll("#opts .opt")];
+    opts.forEach(b=> b.onclick=()=>answerMC(card, parseInt(b.dataset.i), opts));
+  } else {
+    app.innerHTML = `<div class="screen">${bytesBar()}
+      <div class="card qtype-recall">
+        ${tag}
+        <div class="q">${card.q}</div>
+        <div class="reveal">
+          <button class="showbtn" id="show">Recall it, then reveal &nbsp;→</button>
+          <div id="ans"></div>
+        </div>
+      </div></div>`;
+    document.getElementById("show").onclick=()=>revealRecall(card);
+  }
+}
+
+function answerMC(card, choice, opts){
+  const correct = choice===card.correct;
+  opts.forEach((b,i)=>{
+    b.disabled=true;
+    if(i===card.correct) b.classList.add("correct");
+    else if(i===choice) b.classList.add("wrong");
+    else b.classList.add("dim");
+  });
+  document.getElementById("mcfollow").innerHTML =
+    `<div class="explain"><span class="lab">${correct?"Correct.":"Not quite."}</span> ${card.explain}</div>
+     <button class="contbtn" id="cont">Continue &nbsp;→</button>`;
+  document.getElementById("cont").onclick=()=>{ commitGrade(card.id, correct?"good":"again"); };
+}
+
+function revealRecall(card){
+  document.getElementById("show").style.display="none";
+  const pts = (card.points||[]).map(p=>`<li>${p}</li>`).join("");
+  document.getElementById("ans").innerHTML=
+    `<div class="answer">
+       <div class="lab">Model answer</div>
+       <p>${card.answer}</p>
+       ${pts?`<ul class="points">${pts}</ul>`:""}
+       <div class="grades">
+         <button class="grade again" data-g="again"><span class="g">Again</span><span class="t">&lt;10m</span></button>
+         <button class="grade hard"  data-g="hard"><span class="g">Hard</span><span class="t">shorter</span></button>
+         <button class="grade good"  data-g="good"><span class="g">Good</span><span class="t">on track</span></button>
+         <button class="grade easy"  data-g="easy"><span class="g">Easy</span><span class="t">longer</span></button>
+       </div>
+     </div>`;
+  [...document.querySelectorAll(".grade")].forEach(b=> b.onclick=()=>commitGrade(card.id, b.dataset.g));
+}
+
+async function commitGrade(id, g){
+  if(busy) return;
+  busy=true;
+  try{
+    document.querySelectorAll(".grade, #cont").forEach(b=>{ b.disabled=true; });
+    grade(id,g);
+    stats.reviews++;
+    reviewedThisSession++;
+    bumpStreak();
+    await save(K_SCHED, sched);
+    await save(K_STATS, stats);
+    // "again" → requeue later in this session
+    if(g==="again"){
+      const card=session[pos];
+      session.splice(pos,1);
+      const insertAt=Math.min(session.length, pos+3);
+      session.splice(insertAt,0,card);
+      renderCard(); // pos now points at the next card
+    } else {
+      pos++;
+      renderCard();
+    }
+  }finally{ busy=false; }
+}
+
+function renderDone(){
+  const c=counts();
+  app.innerHTML=`<div class="screen">
+    <div class="panel" style="text-align:center">
+      <div class="tag" style="font-family:var(--font-mono);font-size:11px;letter-spacing:.14em;color:var(--faint);text-transform:uppercase">session flushed to memory</div>
+      <div class="done-big">${reviewedThisSession}</div>
+      <div class="muted" style="font-size:13px;margin-bottom:6px">cards reviewed · streak ${stats.streak}</div>
+      <p style="color:var(--muted);font-size:13.5px">Spacing does the rest. ${c.due>0? c.due+" more due now.":"Come back "+(nextDueLabel()||"after your next reading")+" for the next review."}</p>
+      <button class="cta" id="again2" style="margin-top:8px">${c.due+c.fresh>0?"Keep going":"Done for now"}</button>
+      <div class="row"><button class="ghost" id="home2">← home</button></div>
+    </div></div>`;
+  document.getElementById("home2").onclick=renderHome;
+  document.getElementById("again2").onclick=()=>{ if(c.due+c.fresh>0) startSession(); else renderHome(); };
+}
+
+/* ---- add card ---- */
+function renderAdd(){
+  app.innerHTML=`<div class="screen">
+    <button class="backlink" id="back">← back</button>
+    <div class="panel">
+      <h2>Add a recall card</h2>
+      <p class="muted" style="margin-top:2px">As you read further, turn each key idea into a "why / how" prompt. Recall prompts beat fact prompts — ask for reasoning, not just a term.</p>
+      <div class="field"><label>Prompt (question)</label><textarea id="q" rows="3" placeholder="e.g. Why must durable-execution workflow code be deterministic?"></textarea></div>
+      <div class="field"><label>Model answer</label><textarea id="a" rows="4" placeholder="What a good answer contains…"></textarea></div>
+      <button class="cta" id="savecard">Save card<span class="savednote" id="saved">saved ✓</span></button>
+    </div></div>`;
+  document.getElementById("back").onclick=renderHome;
+  document.getElementById("savecard").onclick=async ()=>{
+    const q=document.getElementById("q").value.trim();
+    const a=document.getElementById("a").value.trim();
+    if(!q||!a||busy){ return; }
+    busy=true;
+    const card={id:"u-"+Date.now(),ch:5,topic:"custom",type:"recall",q:q,answer:a,points:[]};
+    userCards.push(card); rebuildCards();
+    try{ await save(K_USER, userCards); }finally{ busy=false; }
+    const note=document.getElementById("saved"); note.classList.add("show");
+    document.getElementById("q").value=""; document.getElementById("a").value="";
+    setTimeout(()=>note.classList.remove("show"),1400);
+  };
+}
+
+/* ---- info / method ---- */
+function renderInfo(){
+  app.innerHTML=`<div class="screen">
+    <button class="backlink" id="back">← back</button>
+    <div class="panel">
+      <h2>How this trains you</h2>
+      <p>This tool runs the two learning methods with the strongest evidence base — <b>retrieval practice</b> (testing yourself instead of rereading) and <b>spaced practice</b> (revisiting on a widening schedule). Combining them outperforms either alone.</p>
+
+      <h3>The loop, per chapter</h3>
+      <div class="step"><div class="num">1</div><div class="txt"><b>Read a section</b> once, actively — but don't count reading as studying. It's the setup, not the work.</div></div>
+      <div class="step"><div class="num">2</div><div class="txt"><b>Brain-dump</b> immediately: close the book and write what you remember. This first act of retrieval is where memory forms.</div></div>
+      <div class="step"><div class="num">3</div><div class="txt"><b>Quiz here the next day</b>, not the same minute. Recall prompts ask you to <i>reason</i> — grade yourself honestly.</div></div>
+      <div class="step"><div class="num">4</div><div class="txt"><b>Let it interleave.</b> Sessions mix topics (and later, chapters) on purpose — deciding <i>which</i> idea applies is half the skill.</div></div>
+      <div class="step"><div class="num">5</div><div class="txt"><b>Weekly, teach one hard idea aloud</b> in plain words. If you can't, you've found the gap.</div></div>
+
+      <h3>The spacing schedule</h3>
+      <div class="sched">
+new → <span class="i">1 day</span> → <span class="i">~3 days</span> → <span class="i">~1 week</span><br>
+&nbsp;&nbsp;&nbsp;→ <span class="i">~2 weeks</span> → <span class="i">~1 month</span> → beyond
+      </div>
+      <p class="muted" style="font-size:13px;margin-top:11px">Your <b>Again / Hard / Good / Easy</b> grade adjusts each card's next interval. A card clears "Mastered" once its interval passes three weeks.</p>
+
+      <h3>One honesty note</h3>
+      <p class="muted" style="font-size:13px">Rereading <i>feels</i> like learning because the text gets familiar — that fluency is an illusion. Trust the schedule and your recall, not the feeling of recognition.</p>
+    </div></div>`;
+  document.getElementById("back").onclick=renderHome;
+}
+
+/* ============================================================
+   Boot
+   ============================================================ */
+(async function boot(){
+  app.innerHTML=`<div style="padding:60px 0;text-align:center;color:var(--faint);font-family:var(--font-mono);font-size:12px;letter-spacing:.1em">loading…</div>`;
+  sched = await load(K_SCHED, {});
+  stats = await load(K_STATS, {streak:0,last:null,reviews:0});
+  userCards = await load(K_USER, []);
+  rebuildCards();
+  renderHome();
+})();
+</script>
+</body>
+</html>

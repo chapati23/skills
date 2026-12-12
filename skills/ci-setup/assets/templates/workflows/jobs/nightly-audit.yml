@@ -1,0 +1,14 @@
+audit:
+  name: audit (nightly)
+  runs-on: __RUNNER_HEAVY__
+  timeout-minutes: __TIMEOUT_AUDIT__
+  permissions:
+    contents: read
+  steps:
+    __STEP_CHECKOUT__
+    __STEP_CACHE_RESTORE__
+    __STEP_MISE__
+    __STEP_FLAGS_ALL__
+    - name: dependency audit
+      if: steps.flags.outputs.deps == 'true'
+      run: mise run audit

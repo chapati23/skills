@@ -1,0 +1,885 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { JOBS, LAYOUTS } from './lib/constants.mjs';
+import { makeGh } from './lib/gh.mjs';
+import { buildCase, caseIds, caseIdsFor, compareBuckets, OUT_OF_SLICE } from './lib/canary-cases.mjs';
+import {
+  assertCase, checksFromRenderReport, cleanup, CANARY_TITLE, BODY_FILE, DEFAULT_TIMEOUT_SEC, makeGit, NO_RUN_TIMEOUT_SEC,
+  PreconditionError, saveState, loadState, startCase, waitCase,
+} from './canary.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const CLI = path.join(HERE, 'canary.mjs');
+const REPO = 'o/r';
+
+function tmp(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'canary-test-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+// Fake gh for CLI tests. Rules match on an argument prefix; `seq` answers in turn and then
+// repeats its last answer. Every call is logged as one JSON line.
+const FAKE_GH = `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+fs.appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify(args) + '\\n');
+const { rules } = JSON.parse(fs.readFileSync(process.env.FAKE_GH_SCENARIO, 'utf8'));
+const i = rules.findIndex((r) => r.match.every((m, k) => args[k] === m));
+if (i === -1) { process.stderr.write('fake gh: no rule for ' + args.join(' ')); process.exit(97); }
+const rule = rules[i];
+let resp = rule;
+if (rule.seq) {
+  const counter = process.env.FAKE_GH_SCENARIO + '.n' + i;
+  const n = fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0;
+  fs.writeFileSync(counter, String(n + 1));
+  resp = rule.seq[Math.min(n, rule.seq.length - 1)];
+}
+process.stdout.write(resp.stdout || '');
+process.stderr.write(resp.stderr || '');
+process.exit(resp.code || 0);
+`;
+
+function fakeGhSetup(dir, rules) {
+  const bin = path.join(dir, 'fake-gh.cjs');
+  fs.writeFileSync(bin, FAKE_GH.replace('#!/usr/bin/env node', '#!' + process.execPath));
+  fs.chmodSync(bin, 0o755);
+  const scenario = path.join(dir, 'scenario.json');
+  const log = path.join(dir, 'gh.log');
+  fs.writeFileSync(log, '');
+  const setRules = (r) => {
+    for (const f of fs.readdirSync(dir)) if (f.startsWith('scenario.json.n')) fs.rmSync(path.join(dir, f));
+    fs.writeFileSync(scenario, JSON.stringify({ rules: r }));
+  };
+  setRules(rules);
+  const calls = () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  return { env: { CI_SETUP_GH: bin, FAKE_GH_SCENARIO: scenario, FAKE_GH_LOG: log }, setRules, calls };
+}
+
+function gitEnv(dir) {
+  return {
+    ...process.env, HOME: dir, TMPDIR: dir, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.invalid',
+    GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.invalid',
+  };
+}
+
+function git(env, cwd, args) {
+  const r = spawnSync('git', args, { cwd, env, encoding: 'utf8' });
+  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+// A bare origin and a clone whose main branch has README and ci.yml. A pre-push hook copies
+// the state file, so a test can see what the state held when the push started.
+function makeRepos(dir) {
+  const env = gitEnv(dir);
+  const origin = path.join(dir, 'origin.git');
+  const work = path.join(dir, 'work');
+  git(env, dir, ['init', '-q', '--bare', '-b', 'main', origin]);
+  git(env, dir, ['init', '-q', '-b', 'main', work]);
+  fs.writeFileSync(path.join(work, 'README.md'), '# r\n');
+  fs.mkdirSync(path.join(work, '.github/workflows'), { recursive: true });
+  fs.writeFileSync(path.join(work, '.github/workflows/ci.yml'), 'name: CI\n');
+  git(env, work, ['add', '.']);
+  git(env, work, ['commit', '-q', '-m', 'init']);
+  git(env, work, ['remote', 'add', 'origin', origin]);
+  git(env, work, ['push', '-q', 'origin', 'main']);
+  const hook = path.join(work, '.git/hooks/pre-push');
+  fs.writeFileSync(hook, '#!/bin/sh\ncp "$CANARY_STATE_FOR_HOOK" "$CANARY_HOOK_MARK"\n');
+  fs.chmodSync(hook, 0o755);
+  return { env, origin, work };
+}
+
+function cli(args, env) {
+  const r = spawnSync(process.execPath, [CLI, ...args, '--json'], { env, encoding: 'utf8' });
+  let out = null;
+  try { out = JSON.parse(r.stdout); } catch { /* keep null */ }
+  return { code: r.status, out, stderr: r.stderr };
+}
+
+// A render report as render.mjs writes it; only the `jobs` keys that canary.mjs reads.
+function renderReport(dir, { forced = [], unproven = [], shape = 'typescript', layout = LAYOUTS.PUBLIC } = {}) {
+  const flagOf = { test: 'code', e2e: 'e2e', workflows: 'workflows' };
+  const list = JOBS[shape][layout].map((id) => ({ id, flag: flagOf[id] ?? null }));
+  const file = path.join(dir, `render-report-${forced.join('-') || 'none'}-${unproven.join('-')}.json`);
+  fs.writeFileSync(file, JSON.stringify({ schema: 1, jobs: { layout, shape, list, unproven, forced_off_flags: forced } }));
+  return file;
+}
+
+const included = (status, body = '') => ({ stdout: `HTTP/2.0 ${status} X\n\n${body}` });
+const runsJson = (sha, status, conclusion = null) => ({
+  stdout: JSON.stringify([{ databaseId: 501, status, conclusion, event: 'pull_request', workflowName: 'CI', headSha: sha }]),
+});
+
+test('start writes the state before the first push, pushes, and opens the PR', (t) => {
+  const dir = tmp(t);
+  const { env, origin, work } = makeRepos(dir);
+  const fake = fakeGhSetup(dir, [
+    { match: ['pr', 'create'], stdout: 'https://github.com/o/r/pull/7\n' },
+    { match: ['pr', 'view'], stdout: '{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}' },
+  ]);
+  const state = path.join(dir, 'state', 'canary.json');
+  const mark = path.join(dir, 'hook-saw-state.json');
+  const e = { ...env, ...fake.env, CANARY_STATE_FOR_HOOK: state, CANARY_HOOK_MARK: mark };
+  const base = ['start', '--repo', REPO, '--base', 'main', '--state', state, '--repo-dir', work,
+    '--shape', 'typescript', '--layout', LAYOUTS.PUBLIC];
+
+  const noReport = cli([...base, '--case', 'a'], e);
+  assert.equal(noReport.code, 2, 'the first case needs the render report');
+  assert.match(noReport.out.error, /--render-report/);
+  base.push('--render-report', renderReport(dir));
+
+  const r = cli([...base, '--case', 'a'], e);
+  assert.equal(r.code, 0, r.stderr + JSON.stringify(r.out));
+  assert.equal(r.out.pr, 7);
+  const sha = r.out.sha;
+  assert.match(sha, /^[0-9a-f]{40}$/);
+
+  const seen = JSON.parse(fs.readFileSync(mark, 'utf8'));
+  assert.equal(seen.canaries[0].branch, 'ci-setup/canary');
+  assert.equal(seen.canaries[0].cases[0].sha, sha);
+  assert.equal(seen.canaries[0].cases[0].state, 'pushing');
+
+  assert.equal(git(env, dir, ['--git-dir', origin, 'rev-parse', 'refs/heads/ci-setup/canary']), sha);
+  assert.equal(git(env, dir, ['--git-dir', origin, 'show', `${sha}:src/ci-setup-canary.ts`]), 'export const ciSetupCanary = true;');
+  assert.equal(git(env, work, ['status', '--porcelain']), '', 'the caller checkout stays unchanged');
+
+  const saved = loadState(state);
+  assert.equal(saved.canaries[0].pr, 7);
+  assert.equal(saved.canaries[0].cases[0].state, 'pushed');
+  const create = fake.calls().find((c) => c[0] === 'pr' && c[1] === 'create');
+  assert.equal(create[create.indexOf('--title') + 1], CANARY_TITLE);
+  assert.equal(create[create.indexOf('--body-file') + 1], BODY_FILE);
+  assert.equal(create[create.indexOf('--head') + 1], 'ci-setup/canary');
+
+  // The next case waits for the run of the last one.
+  const early = cli([...base, '--case', 'e'], e);
+  assert.equal(early.code, 3);
+  assert.match(early.out.error, /run wait/);
+
+  fake.setRules([{ match: ['run', 'list'], ...runsJson(sha, 'completed', 'success') }]);
+  const w = cli(['wait', '--state', state, '--timeout', '0'], e);
+  assert.equal(w.code, 0, JSON.stringify(w.out));
+  assert.equal(loadState(state).canaries[0].cases[0].run_id, 501);
+
+  const r2 = cli([...base, '--case', 'e'], e);
+  assert.equal(r2.code, 0, JSON.stringify(r2.out));
+  assert.equal(r2.out.pr, 7);
+  const sha2 = r2.out.sha;
+  assert.equal(git(env, dir, ['--git-dir', origin, 'rev-parse', `${sha2}^`]), sha);
+  const files = git(env, dir, ['--git-dir', origin, 'ls-tree', '-r', '--name-only', sha2]).split('\n');
+  assert.ok(files.includes('docs/ci-setup-canary.md'));
+  assert.ok(!files.includes('src/ci-setup-canary.ts'), 'the earlier fault is reverted');
+  assert.equal(fake.calls().filter((c) => c[0] === 'pr' && c[1] === 'create').length, 1);
+
+  // Case f is owner-only, then appends a line to ci.yml.
+  fake.setRules([{ match: ['run', 'list'], ...runsJson(sha2, 'completed', 'success') }]);
+  assert.equal(cli(['wait', '--state', state, '--timeout', '0'], e).code, 0);
+  const noOwner = cli([...base, '--case', 'f'], e);
+  assert.equal(noOwner.code, 3);
+  assert.match(noOwner.out.error, /owner session/);
+  const r3 = cli([...base, '--case', 'f', '--owner-session'], e);
+  assert.equal(r3.code, 0, JSON.stringify(r3.out));
+  assert.equal(git(env, dir, ['--git-dir', origin, 'show', `${r3.out.sha}:.github/workflows/ci.yml`]),
+    'name: CI\n# ci-setup canary: workflow touch');
+  const files3 = git(env, dir, ['--git-dir', origin, 'ls-tree', '-r', '--name-only', r3.out.sha]).split('\n');
+  assert.ok(!files3.includes('docs/ci-setup-canary.md'));
+});
+
+test('start retries after a failed push and after a failed gh pr create', (t) => {
+  const dir = tmp(t);
+  const { env, origin, work } = makeRepos(dir);
+  // The pre-push hook fails while FAIL_PUSH is set.
+  fs.writeFileSync(path.join(work, '.git/hooks/pre-push'), '#!/bin/sh\n[ -z "$FAIL_PUSH" ]\n');
+  const fake = fakeGhSetup(dir, [{ match: ['pr', 'create'], code: 1, stderr: 'a pull request already exists' }]);
+  const state = path.join(dir, 'state', 'canary.json');
+  const base = ['start', '--repo', REPO, '--base', 'main', '--state', state, '--repo-dir', work,
+    '--shape', 'typescript', '--layout', LAYOUTS.PUBLIC, '--render-report', renderReport(dir)];
+  const e = { ...env, ...fake.env };
+
+  const failedPush = cli([...base, '--case', 'a'], { ...e, FAIL_PUSH: '1' });
+  assert.equal(failedPush.code, 1, failedPush.stderr);
+  assert.deepEqual(loadState(state).canaries, [], 'the failed case and its empty canary are gone');
+
+  const failedPr = cli([...base, '--case', 'a'], e);
+  assert.equal(failedPr.code, 1);
+  assert.match(failedPr.out.error, /gh pr create failed.*start --case a again/);
+  const pushed = loadState(state).canaries[0];
+  assert.equal(pushed.pr, null);
+  assert.equal(pushed.cases.at(-1).state, 'pushed');
+  const sha = pushed.cases.at(-1).sha;
+  assert.equal(git(env, dir, ['--git-dir', origin, 'rev-parse', 'refs/heads/ci-setup/canary']), sha);
+
+  const other = cli([...base, '--case', 'e'], e);
+  assert.equal(other.code, 3);
+  assert.match(other.out.error, /run start --case a again/);
+
+  fake.setRules([
+    { match: ['pr', 'create'], stdout: 'https://github.com/o/r/pull/7\n' },
+    { match: ['pr', 'view'], stdout: '{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}' },
+  ]);
+  const retry = cli([...base, '--case', 'a'], e);
+  assert.equal(retry.code, 0, retry.stderr + JSON.stringify(retry.out));
+  assert.equal(retry.out.pr, 7);
+  assert.equal(retry.out.sha, sha, 'the retry opens the PR for the pushed head, with no new push');
+  assert.equal(git(env, dir, ['--git-dir', origin, 'rev-parse', 'refs/heads/ci-setup/canary']), sha);
+  const saved = loadState(state).canaries;
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].pr, 7);
+  assert.equal(saved[0].cases.length, 1);
+});
+
+test('start drops a push-failed case from an older state file', (t) => {
+  const dir = tmp(t);
+  const { env, work } = makeRepos(dir);
+  fs.writeFileSync(path.join(work, '.git/hooks/pre-push'), '#!/bin/sh\nexit 0\n');
+  const fake = fakeGhSetup(dir, [
+    { match: ['pr', 'create'], stdout: 'https://github.com/o/r/pull/8\n' },
+    { match: ['pr', 'view'], stdout: '{}' },
+  ]);
+  const state = path.join(dir, 'state', 'canary.json');
+  saveState(state, { schema: 1, repo: REPO, base: 'main', canaries: [{ pr: null, branch: 'ci-setup/canary', base_sha: null,
+    shape: 'typescript', layout: LAYOUTS.PUBLIC, jobs: JOBS.typescript[LAYOUTS.PUBLIC], state: 'open',
+    cases: [{ id: 'a', sha: 'c'.repeat(40), run_id: null, run_ids: [], paths: [], state: 'push-failed' }] }] });
+  const r = cli(['start', '--repo', REPO, '--base', 'main', '--state', state, '--repo-dir', work, '--case', 'a',
+    '--render-report', renderReport(dir)], { ...env, ...fake.env });
+  assert.equal(r.code, 0, r.stderr + JSON.stringify(r.out));
+  assert.equal(r.out.pr, 8);
+  assert.equal(loadState(state).canaries[0].cases.length, 1);
+});
+
+test('start recovers a case that a stopped start left in the pushing state', (t) => {
+  const dir = tmp(t);
+  const { env, origin, work } = makeRepos(dir);
+  fs.writeFileSync(path.join(work, '.git/hooks/pre-push'), '#!/bin/sh\nexit 0\n');
+  const fake = fakeGhSetup(dir, [{ match: ['pr', 'create'], code: 1, stderr: 'HTTP 502' }]);
+  const state = path.join(dir, 'state', 'canary.json');
+  const base = ['start', '--repo', REPO, '--base', 'main', '--state', state, '--repo-dir', work,
+    '--shape', 'typescript', '--layout', LAYOUTS.PUBLIC, '--render-report', renderReport(dir), '--case', 'a'];
+  const e = { ...env, ...fake.env };
+  assert.equal(cli(base, e).code, 1);
+  const pushedSha = loadState(state).canaries[0].cases[0].sha;
+
+  // The push reached the remote, then the process stopped before it saved `pushed`.
+  const s = loadState(state);
+  s.canaries[0].cases[0].state = 'pushing';
+  saveState(state, s);
+  fake.setRules([
+    { match: ['pr', 'create'], stdout: 'https://github.com/o/r/pull/7\n' },
+    { match: ['pr', 'view'], stdout: '{}' },
+  ]);
+  const r = cli(base, e);
+  assert.equal(r.code, 0, r.stderr + JSON.stringify(r.out));
+  assert.equal(r.out.sha, pushedSha, 'the PR opens for the pushed head');
+  assert.equal(loadState(state).canaries[0].cases[0].state, 'pushed');
+
+  // The push never reached the remote: the case is dropped and pushed again.
+  const s2 = loadState(state);
+  s2.canaries[0].pr = null;
+  s2.canaries[0].cases[0] = { ...s2.canaries[0].cases[0], sha: 'c'.repeat(40), state: 'pushing' };
+  saveState(state, s2);
+  git(env, dir, ['--git-dir', origin, 'update-ref', '-d', 'refs/heads/ci-setup/canary']);
+  const r2 = cli(base, e);
+  assert.equal(r2.code, 0, r2.stderr + JSON.stringify(r2.out));
+  const after = loadState(state).canaries;
+  assert.equal(after.length, 1);
+  assert.equal(after[0].cases.length, 1);
+  assert.equal(after[0].cases[0].state, 'pushed');
+  assert.equal(git(env, dir, ['--git-dir', origin, 'rev-parse', 'refs/heads/ci-setup/canary']), r2.out.sha);
+});
+
+test('start records a push that timed out after it updated the remote, and opens the PR', (t) => {
+  const dir = tmp(t);
+  const { env, origin, work } = makeRepos(dir);
+  fs.writeFileSync(path.join(work, '.git/hooks/pre-push'), '#!/bin/sh\nexit 0\n');
+  // Fake git: runs the real git, then hangs after a successful push until makeGit kills it.
+  const bin = path.join(dir, 'fake-git.cjs');
+  fs.writeFileSync(bin, `#!${process.execPath}
+const { spawnSync } = require('node:child_process');
+const args = process.argv.slice(2);
+const r = spawnSync('git', args, { stdio: 'inherit' });
+if (args[0] === 'push' && r.status === 0) setTimeout(() => process.exit(0), 60000);
+else process.exit(r.status ?? 1);
+`);
+  fs.chmodSync(bin, 0o755);
+  const gitRun = makeGit({ cwd: work, env, bin, timeoutMs: 3000 });
+  const calls = [];
+  const gh = makeGh({ run: (args) => {
+    calls.push(args);
+    const s = args.slice(0, 2).join(' ');
+    if (s === 'pr create') return { status: 0, stdout: 'https://github.com/o/r/pull/7\n', stderr: '' };
+    if (s === 'pr view') return { status: 0, stdout: '{}', stderr: '' };
+    throw new Error('unexpected ' + args.join(' '));
+  } });
+  const statePath = path.join(dir, 'state', 'canary.json');
+  const checks = checksFromRenderReport(JSON.parse(fs.readFileSync(renderReport(dir), 'utf8')));
+  const opts = { gh, statePath, repo: REPO, base: 'main', caseId: 'a', shape: 'typescript', layout: LAYOUTS.PUBLIC,
+    testRunner: 'vitest', checks };
+  const r = startCase({ ...opts, git: gitRun });
+  assert.equal(r.pr, 7);
+  assert.equal(git(env, dir, ['--git-dir', origin, 'rev-parse', 'refs/heads/ci-setup/canary']), r.sha);
+  const kase = loadState(statePath).canaries[0].cases[0];
+  assert.equal(kase.sha, r.sha);
+  assert.equal(kase.state, 'pushed');
+  assert.equal(calls.filter((c) => c[1] === 'create').length, 1);
+
+  // A failed push whose remote ref cannot be read keeps the case `pushing` for the next start.
+  const statePath2 = path.join(dir, 'state', 'canary-2.json');
+  const real = makeGit({ cwd: work, env });
+  const broken = (args, o) => {
+    if (args[0] === 'push' || args[0] === 'ls-remote') throw new Error(`git ${args[0]} timed out after 3000 ms`);
+    return real(args, o);
+  };
+  assert.throws(() => startCase({ ...opts, statePath: statePath2, branch: 'ci-setup/canary-2', git: broken }),
+    /could not be read.*stays pushing/);
+  assert.equal(loadState(statePath2).canaries[0].cases[0].state, 'pushing');
+});
+
+test('the git runner sets GIT_TERMINAL_PROMPT=0 and stops at its deadline', (t) => {
+  const dir = tmp(t);
+  const bin = path.join(dir, 'fake-git.cjs');
+  fs.writeFileSync(bin, `#!${process.execPath}\nif (process.argv[2] === 'sleep') setTimeout(() => {}, 10000);\nelse process.stdout.write(String(process.env.GIT_TERMINAL_PROMPT));\n`);
+  fs.chmodSync(bin, 0o755);
+  const g = makeGit({ cwd: dir, env: { PATH: process.env.PATH }, bin, timeoutMs: 300 });
+  assert.equal(g(['env']), '0');
+  const t0 = Date.now();
+  assert.throws(() => g(['sleep']), /timed out after 300 ms/);
+  assert.ok(Date.now() - t0 < 5000);
+});
+
+test('the CLI rejects an unknown option with a usage error', (t) => {
+  const dir = tmp(t);
+  const fake = fakeGhSetup(dir, []);
+  for (const args of [['wait', '--prr', '7'], ['cleanup', '--all', '--yes'], ['assert', '--case', 'a', '--pr', '7', '--branch', 'x']]) {
+    const r = cli([...args, '--state', path.join(dir, 's.json')], { ...gitEnv(dir), ...fake.env });
+    assert.equal(r.code, 2, args.join(' '));
+    assert.match(r.out.error, /unknown option/);
+  }
+  assert.equal(fake.calls().length, 0);
+});
+
+test('start skips the code cases while code is forced off and expects forced-off jobs to skip', (t) => {
+  const dir = tmp(t);
+  const { env, origin, work } = makeRepos(dir);
+  fs.writeFileSync(path.join(work, '.git/hooks/pre-push'), '#!/bin/sh\nexit 0\n');
+  const fake = fakeGhSetup(dir, [
+    { match: ['pr', 'create'], stdout: 'https://github.com/o/r/pull/7\n' },
+    { match: ['pr', 'view'], stdout: '{}' },
+  ]);
+  const state = path.join(dir, 'state', 'canary.json');
+  const base = ['start', '--repo', REPO, '--base', 'main', '--state', state, '--repo-dir', work,
+    '--shape', 'typescript', '--layout', LAYOUTS.PUBLIC, '--tests', 'vitest',
+    '--render-report', renderReport(dir, { forced: ['code', 'deps', 'e2e'], unproven: ['test', 'e2e'] })];
+  const e = { ...env, ...fake.env };
+  for (const id of ['b', 'd', 'f']) {
+    const r = cli([...base, '--case', id, '--owner-session'], e);
+    assert.equal(r.code, 0, JSON.stringify(r.out));
+    assert.equal(r.out.not_run, true);
+    assert.match(r.out.reason, /code flag off/);
+  }
+  assert.equal(fake.calls().length, 0, 'a case that is not run pushes nothing and opens no PR');
+  assert.equal(spawnSync('git', ['--git-dir', origin, 'rev-parse', '--verify', '-q', 'refs/heads/ci-setup/canary'], { env }).status, 1);
+  const a = cli([...base, '--case', 'a'], e);
+  assert.equal(a.code, 0, JSON.stringify(a.out));
+  assert.equal(a.out.expect.test, 'skipping');
+  assert.equal(a.out.expect.e2e, 'skipping');
+  assert.deepEqual(loadState(state).canaries[0].checks.forced_off_flags, ['code', 'deps', 'e2e']);
+});
+
+test('start plants a Jest-globals test for a Jest repo found by discovery', (t) => {
+  const dir = tmp(t);
+  const { env, origin, work } = makeRepos(dir);
+  fs.writeFileSync(path.join(work, '.git/hooks/pre-push'), '#!/bin/sh\nexit 0\n');
+  const fake = fakeGhSetup(dir, [
+    { match: ['pr', 'create'], stdout: 'https://github.com/o/r/pull/7\n' },
+    { match: ['pr', 'view'], stdout: '{}' },
+  ]);
+  const discovery = path.join(dir, 'discovery.json');
+  fs.writeFileSync(discovery, JSON.stringify({ shape: 'typescript', layout: LAYOUTS.PUBLIC, facts: { tests: 'jest' } }));
+  const r = cli(['start', '--repo', REPO, '--base', 'main', '--state', path.join(dir, 's.json'), '--repo-dir', work,
+    '--discovery', discovery, '--render-report', renderReport(dir), '--case', 'd'], { ...env, ...fake.env });
+  assert.equal(r.code, 0, r.stderr + JSON.stringify(r.out));
+  const text = git(env, dir, ['--git-dir', origin, 'show', `${r.out.sha}:src/ci-setup-canary.test.ts`]);
+  assert.ok(!text.includes('vitest'), text);
+  assert.match(text, /^test\("ci-setup canary fails on purpose"/);
+});
+
+test('start refuses a branch without a canary prefix', (t) => {
+  const dir = tmp(t);
+  const fake = fakeGhSetup(dir, []);
+  const r = cli(['start', '--repo', REPO, '--base', 'main', '--case', 'a', '--branch', 'feature/x',
+    '--shape', 'typescript', '--layout', LAYOUTS.PUBLIC, '--state', path.join(dir, 's.json')],
+  { ...gitEnv(dir), ...fake.env });
+  assert.equal(r.code, 2);
+  assert.equal(fake.calls().length, 0);
+});
+
+const NO_CHECKS = { forced_off_flags: [], unproven: [], off_jobs: [] };
+
+function writeState(dir, { shape = 'typescript', layout = LAYOUTS.PUBLIC, caseId = 'a', sha = 'a'.repeat(40), caseState = 'pushed',
+  checks = NO_CHECKS, tests = 'vitest', pr = 7, extra = [] } = {}) {
+  const file = path.join(dir, 'canary.json');
+  saveState(file, {
+    schema: 1, repo: REPO, base: 'main',
+    canaries: [{ pr, branch: 'ci-setup/canary', base_sha: 'b'.repeat(40), shape, layout, jobs: JOBS[shape][layout], checks, tests,
+      state: 'open', cases: [{ id: caseId, sha, run_id: null, run_ids: [], paths: [], state: caseState }] }, ...extra],
+  });
+  return file;
+}
+
+test('wait exits 3 while a run runs, and 0 when every run finished', (t) => {
+  const dir = tmp(t);
+  const fake = fakeGhSetup(dir, [{ match: ['run', 'list'], ...runsJson('a'.repeat(40), 'in_progress') }]);
+  const state = writeState(dir);
+  const e = { ...gitEnv(dir), ...fake.env };
+  assert.equal(cli(['wait', '--state', state, '--timeout', '0'], e).code, 3);
+  assert.equal(loadState(state).canaries[0].cases[0].state, 'running');
+  fake.setRules([{ match: ['run', 'list'], seq: [runsJson('a'.repeat(40), 'queued'), runsJson('a'.repeat(40), 'completed', 'failure')] }]);
+  const r = cli(['wait', '--state', state, '--timeout', '30', '--interval', '0'], e);
+  assert.equal(r.code, 0, JSON.stringify(r.out));
+  const kase = loadState(state).canaries[0].cases[0];
+  assert.equal(kase.state, 'completed');
+  assert.deepEqual(kase.run_ids, [501]);
+});
+
+test('waitCase stops at the deadline', (t) => {
+  const dir = tmp(t);
+  const state = writeState(dir);
+  let now = 0;
+  let polls = 0;
+  const gh = makeGh({ run: () => { polls++; return { status: 0, ...runsJson('a'.repeat(40), 'in_progress'), stderr: '' }; } });
+  const r = waitCase({ gh, statePath: state, timeoutSec: 60, intervalSec: 15, clock: () => now, sleep: (ms) => { now += ms; } });
+  assert.equal(r.code, 3);
+  assert.equal(polls, 5);
+});
+
+test('wait exits 1 with no_run when no pull_request run can start or none came by the deadline', (t) => {
+  const sha = 'a'.repeat(40);
+  const view = (v) => JSON.stringify({ mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: sha, ...v });
+  // The branch ref agrees with a moved PR head: the head really moved.
+  const ghFor = (prView, branchSha = 'f'.repeat(40)) => makeGh({ run: (args) => {
+    const s = args.slice(0, 2).join(' ');
+    if (s === 'run list') return { status: 0, stdout: '[]', stderr: '' };
+    if (s === 'pr view') return { status: 0, stdout: prView, stderr: '' };
+    if (s === 'api -X' && args[2] === 'GET') {
+      return { status: 0, stdout: `HTTP/2.0 200 OK\n\n${JSON.stringify({ object: { sha: branchSha } })}`, stderr: '' };
+    }
+    throw new Error('unexpected ' + args.join(' '));
+  } });
+  for (const [prView, reason] of [
+    [view({ mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }), /merge conflict/],
+    [view({ headRefOid: 'f'.repeat(40) }), /head moved/],
+  ]) {
+    const dir = tmp(t);
+    const state = writeState(dir, { sha });
+    const r = waitCase({ gh: ghFor(prView), statePath: state, timeoutSec: 600, intervalSec: 15, clock: () => 0, sleep: () => { throw new Error('no sleep'); } });
+    assert.equal(r.code, 1);
+    assert.match(r.no_run, reason);
+    assert.equal(loadState(state).canaries[0].cases[0].state, 'no-run');
+  }
+
+  // No run at all, in the documented flow (540 s calls): the first call exits 3, and the
+  // second ends with no_run 600 s after the first wait.
+  const dir = tmp(t);
+  const state = writeState(dir, { sha });
+  let now = 0;
+  const gh = ghFor(view({}));
+  const step = { clock: () => now, sleep: (ms) => { now += ms; } };
+  const first = waitCase({ gh, statePath: state, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step });
+  assert.equal(first.code, 3);
+  assert.equal(now, DEFAULT_TIMEOUT_SEC * 1000);
+  const second = waitCase({ gh, statePath: state, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step });
+  assert.equal(second.code, 1);
+  assert.match(second.no_run, /no run within 600 s/);
+  assert.equal(now, NO_RUN_TIMEOUT_SEC * 1000);
+  assert.equal(loadState(state).canaries[0].cases[0].first_wait_ms, 0);
+
+  const fake = fakeGhSetup(dir, [{ match: ['run', 'list'], stdout: '[]' }, { match: ['pr', 'view'], stdout: view({}) }]);
+  const c = cli(['wait', '--state', state, '--timeout', '0'], { ...gitEnv(dir), ...fake.env });
+  assert.equal(c.code, 1);
+  assert.match(c.out.no_run, /no run/);
+});
+
+test('wait keeps waiting while the PR head lags behind a branch that holds the case commit', (t) => {
+  // Live run 2026-11-26: right after each push, gh pr view still showed the previous case's
+  // commit, and wait ended every case after the first with "the PR head moved".
+  // A ref read that proves nothing (a 404, an answer without a SHA) also keeps the wait going.
+  const sha = 'a'.repeat(40);
+  const refAnswers = {
+    'branch holds the case commit': { status: 0, stdout: `HTTP/2.0 200 OK\n\n${JSON.stringify({ object: { sha } })}`, stderr: '' },
+    'ref 404': { status: 1, stdout: 'HTTP/2.0 404 X\n\n{"message":"Not Found"}', stderr: '' },
+    'answer without a SHA': { status: 0, stdout: 'HTTP/2.0 200 OK\n\n{}', stderr: '' },
+  };
+  for (const [label, refAnswer] of Object.entries(refAnswers)) {
+    const dir = tmp(t);
+    const state = writeState(dir, { sha });
+    let polls = 0;
+    const refReads = [];
+    const gh = makeGh({ run: (args) => {
+      const s = args.slice(0, 2).join(' ');
+      if (s === 'run list') {
+        polls++;
+        return polls < 3 ? { status: 0, stdout: '[]', stderr: '' } : { status: 0, ...runsJson(sha, 'completed', 'success'), stderr: '' };
+      }
+      if (s === 'pr view') {
+        return { status: 0, stdout: JSON.stringify({ mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: 'e'.repeat(40) }), stderr: '' };
+      }
+      if (s === 'api -X' && args[2] === 'GET') {
+        refReads.push(args[3]);
+        return refAnswer;
+      }
+      throw new Error('unexpected ' + args.join(' '));
+    } });
+    let now = 0;
+    const r = waitCase({ gh, statePath: state, timeoutSec: 600, intervalSec: 15, clock: () => now, sleep: (ms) => { now += ms; } });
+    // Asserted here, not in the mock: noRunCause catches a throw from the read and keeps waiting.
+    assert.deepEqual(refReads, Array(2).fill(`/repos/${REPO}/git/ref/heads/ci-setup/canary`), label);
+    assert.equal(r.code, 0, `${label}: ${JSON.stringify(r)}`);
+    assert.equal(r.no_run, undefined, label);
+    assert.equal(loadState(state).canaries[0].cases[0].state, 'completed', label);
+  }
+});
+
+test('wait --timeout 0 on a fresh case returns no_run only 600 s after the first wait', (t) => {
+  const sha = 'a'.repeat(40);
+  const dir = tmp(t);
+  const state = writeState(dir, { sha });
+  const gh = makeGh({ run: (args) => {
+    const s = args.slice(0, 2).join(' ');
+    if (s === 'run list') return { status: 0, stdout: '[]', stderr: '' };
+    if (s === 'pr view') return { status: 0, stdout: JSON.stringify({ mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: sha }), stderr: '' };
+    throw new Error('unexpected ' + args.join(' '));
+  } });
+  let now = 1000;
+  const call = () => waitCase({ gh, statePath: state, timeoutSec: 0, intervalSec: 15, clock: () => now, sleep: () => { throw new Error('no sleep'); } });
+  const first = call();
+  assert.equal(first.code, 3, JSON.stringify(first));
+  assert.equal(loadState(state).canaries[0].cases[0].first_wait_ms, 1000);
+  now += 1000;
+  assert.equal(call().code, 3, 'a second short call is still before the no-run deadline');
+  now = 1000 + NO_RUN_TIMEOUT_SEC * 1000 - 1;
+  assert.equal(call().code, 3);
+  now += 1;
+  const late = call();
+  assert.equal(late.code, 1);
+  assert.match(late.no_run, /no run within 600 s of the first wait/);
+});
+
+// A fake gh that answers pr view, run list and pr checks for an assert call.
+// `jobs` answers `gh run view`; by default every expected step has its expected conclusion.
+function jobsFor(built, override = {}) {
+  const byJob = {};
+  for (const s of built.expectSteps) {
+    byJob[s.job] ??= { name: s.job, conclusion: 'success', steps: [] };
+    const full = s.step === 'biome' ? 'biome (format and lint)' : s.step === 'check:stack' ? 'check:stack (install, lint)' : s.step;
+    byJob[s.job].steps.push({ name: full, conclusion: override[`${s.job}/${s.step}`] ?? s.conclusion });
+  }
+  return Object.values(byJob);
+}
+
+function assertGh({ sha, checks, runs, headSha = sha, jobs = [] }) {
+  const run = (args) => {
+    const s = args.slice(0, 2).join(' ');
+    if (s === 'pr view') return { status: 0, stdout: JSON.stringify({ headRefOid: headSha, headRefName: 'ci-setup/canary', state: 'OPEN' }), stderr: '' };
+    if (s === 'run list') return { status: 0, stdout: JSON.stringify(runs), stderr: '' };
+    if (s === 'run view') return { status: 0, stdout: JSON.stringify({ jobs }), stderr: '' };
+    if (s === 'pr checks') {
+      const failed = checks.some((c) => c.bucket === 'fail');
+      return { status: failed ? 1 : 0, stdout: JSON.stringify(checks), stderr: '' };
+    }
+    throw new Error('unexpected gh call: ' + args.join(' '));
+  };
+  return makeGh({ run });
+}
+
+const okRuns = (sha) => [{ databaseId: 9, status: 'completed', conclusion: 'success', event: 'pull_request', workflowName: 'CI', headSha: sha }];
+const checksFrom = (buckets) => [
+  ...Object.entries(buckets).map(([name, bucket]) => ({ name, bucket, state: bucket.toUpperCase(), workflow: 'CI' })),
+  { name: 'Analyze (actions)', bucket: 'fail', state: 'FAILURE', workflow: 'CodeQL' },
+];
+
+for (const shape of ['typescript', 'docs-repo']) {
+  for (const layout of [LAYOUTS.PUBLIC, LAYOUTS.PRIVATE]) {
+    for (const id of caseIdsFor(shape)) {
+      test(`assert case ${id} on ${shape} ${layout}`, (t) => {
+        const dir = tmp(t);
+        const sha = 'c'.repeat(40);
+        const built = buildCase(id, { shape, layout, testRunner: 'vitest' });
+        const ciOkFails = built.expect['ci-ok'] === 'fail';
+        const jobs = jobsFor(built);
+
+        const state = writeState(dir, { shape, layout, caseId: id, sha });
+        const good = assertCase({ gh: assertGh({ sha, checks: checksFrom(built.expect), runs: okRuns(sha), jobs }), statePath: state, caseId: id, pr: 7 });
+        assert.equal(good.code, 0, JSON.stringify(good));
+        assert.equal(loadState(state).canaries[0].cases[0].state, 'asserted');
+
+        const flipped = { ...built.expect, 'ci-ok': ciOkFails ? 'pass' : 'fail' };
+        const bad = assertCase({ gh: assertGh({ sha, checks: checksFrom(flipped), runs: okRuns(sha), jobs }), statePath: state, caseId: id, pr: 7 });
+        assert.equal(bad.code, 1);
+        assert.deepEqual(bad.results.filter((x) => !x.ok).map((x) => x.job), ['ci-ok']);
+
+        const startup = [...okRuns(sha), { databaseId: 10, status: 'completed', conclusion: 'startup_failure', event: 'pull_request', workflowName: 'Nightly', headSha: sha }];
+        const sf = assertCase({ gh: assertGh({ sha, checks: checksFrom(built.expect), runs: startup, jobs }), statePath: state, caseId: id, pr: 7 });
+        assert.equal(sf.code, 1);
+        assert.match(sf.problems.join(), /startup_failure/);
+
+        // A negative case passes only when the planted fault is the step that failed.
+        if (['b', 'd'].includes(id)) {
+          assert.ok(built.expectSteps.some((s) => s.conclusion === 'failure'));
+          const first = built.expectSteps[0];
+          const broken = jobsFor(built, { [`${first.job}/${first.step}`]: 'failure' });
+          const r = assertCase({ gh: assertGh({ sha, checks: checksFrom(built.expect), runs: okRuns(sha), jobs: broken }), statePath: state, caseId: id, pr: 7 });
+          assert.equal(r.code, 1, `${id}: a failed ${first.step} step is not the planted fault`);
+          assert.match(r.problems.join(), new RegExp(`expected success, got failure`));
+        }
+      });
+    }
+  }
+}
+
+test('assert accepts a skip for a skippable job, but not for a job the case must run', (t) => {
+  const dir = tmp(t);
+  const sha = 'd'.repeat(40);
+  const clean = buildCase('a', { shape: 'typescript', layout: LAYOUTS.PUBLIC });
+  const s1 = writeState(dir, { caseId: 'a', sha });
+  const skipped = { ...clean.expect, e2e: 'skipping', workflows: 'skipping' };
+  assert.equal(assertCase({ gh: assertGh({ sha, checks: checksFrom(skipped), runs: okRuns(sha) }), statePath: s1, caseId: 'a', pr: 7 }).code, 0);
+  const lintSkipped = { ...clean.expect, lint: 'skipping' };
+  assert.equal(assertCase({ gh: assertGh({ sha, checks: checksFrom(lintSkipped), runs: okRuns(sha) }), statePath: s1, caseId: 'a', pr: 7 }).code, 1);
+
+  const touch = buildCase('f', { shape: 'typescript', layout: LAYOUTS.PUBLIC });
+  const s2 = writeState(dir, { caseId: 'f', sha });
+  const wfSkipped = { ...touch.expect, workflows: 'skipping' };
+  const r = assertCase({ gh: assertGh({ sha, checks: checksFrom(wfSkipped), runs: okRuns(sha), jobs: jobsFor(touch) }), statePath: s2, caseId: 'f', pr: 7 });
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.results.filter((x) => !x.ok).map((x) => x.job), ['workflows']);
+});
+
+test('assert reads the enabled checks from the render report', (t) => {
+  const dir = tmp(t);
+  const sha = 'd'.repeat(40);
+  const report = JSON.parse(fs.readFileSync(renderReport(dir, { forced: ['e2e'], unproven: ['e2e'] }), 'utf8'));
+  const checks = checksFromRenderReport(report);
+  assert.deepEqual(checks, { forced_off_flags: ['e2e'], unproven: ['e2e'], off_jobs: ['e2e'] });
+  assert.throws(() => checksFromRenderReport({ jobs: { unproven: [] } }), /forced_off_flags/);
+  assert.throws(() => checksFromRenderReport({ jobs: { forced_off_flags: ['nope'] } }), /forced_off_flags/);
+
+  // Case f with e2e forced off: e2e must skip, and it leaves mustRun.
+  const touch = buildCase('f', { shape: 'typescript', layout: LAYOUTS.PUBLIC, offJobs: checks.off_jobs, forcedOffFlags: checks.forced_off_flags });
+  assert.equal(touch.expect.e2e, 'skipping');
+  assert.ok(!touch.mustRun.includes('e2e'));
+  const state = writeState(dir, { caseId: 'f', sha, checks });
+  const gh = (buckets) => assertGh({ sha, checks: checksFrom(buckets), runs: okRuns(sha), jobs: jobsFor(touch) });
+  assert.equal(assertCase({ gh: gh(touch.expect), statePath: state, caseId: 'f', pr: 7 }).code, 0);
+  assert.equal(assertCase({ gh: gh({ ...touch.expect, e2e: 'pass' }), statePath: state, caseId: 'f', pr: 7 }).code, 1,
+    'a job whose flag is forced off cannot pass');
+  // The flag overrides the state: with code forced off, case d is not run.
+  const off = checksFromRenderReport(JSON.parse(fs.readFileSync(renderReport(dir, { forced: ['code', 'e2e'] }), 'utf8')));
+  const nr = assertCase({ gh: gh(touch.expect), statePath: writeState(dir, { caseId: 'd', sha }), caseId: 'd', pr: 7, checks: off });
+  assert.equal(nr.code, 0);
+  assert.equal(nr.not_run, true);
+});
+
+test('assert reports a missing check, a pending check and a moved head', (t) => {
+  const dir = tmp(t);
+  const sha = 'e'.repeat(40);
+  const built = buildCase('b', { shape: 'typescript', layout: LAYOUTS.PUBLIC });
+  const state = writeState(dir, { caseId: 'b', sha });
+  const missing = { ...built.expect };
+  delete missing.lint;
+  const r = assertCase({ gh: assertGh({ sha, checks: checksFrom(missing), runs: okRuns(sha) }), statePath: state, caseId: 'b', pr: 7 });
+  assert.equal(r.code, 1);
+  assert.equal(r.results.find((x) => x.job === 'lint').actual, 'missing');
+  assert.throws(() => assertCase({ gh: assertGh({ sha, checks: checksFrom({ ...built.expect, test: 'pending' }), runs: okRuns(sha) }), statePath: state, caseId: 'b', pr: 7 }), PreconditionError);
+  assert.throws(() => assertCase({ gh: assertGh({ sha, headSha: 'f'.repeat(40), checks: checksFrom(built.expect), runs: okRuns(sha) }), statePath: state, caseId: 'b', pr: 7 }), PreconditionError);
+  const running = [{ ...okRuns(sha)[0], status: 'in_progress', conclusion: null }];
+  assert.throws(() => assertCase({ gh: assertGh({ sha, checks: checksFrom(built.expect), runs: running }), statePath: state, caseId: 'b', pr: 7 }), PreconditionError);
+});
+
+test('assert CLI exits 1 on a mismatch', (t) => {
+  const dir = tmp(t);
+  const sha = 'a'.repeat(40);
+  const state = writeState(dir, { caseId: 'e', sha });
+  const built = buildCase('e', { shape: 'typescript', layout: LAYOUTS.PUBLIC });
+  const fake = fakeGhSetup(dir, [
+    { match: ['pr', 'view'], stdout: JSON.stringify({ headRefOid: sha, headRefName: 'ci-setup/canary', state: 'OPEN' }) },
+    { match: ['run', 'list'], stdout: JSON.stringify(okRuns(sha)) },
+    { match: ['pr', 'checks'], stdout: JSON.stringify(checksFrom({ ...built.expect, test: 'pass' })) },
+  ]);
+  const r = cli(['assert', '--case', 'e', '--pr', '7', '--state', state], { ...gitEnv(dir), ...fake.env });
+  assert.equal(r.code, 1, JSON.stringify(r.out));
+  assert.deepEqual(r.out.results.filter((x) => !x.ok).map((x) => x.job), ['test']);
+});
+
+function cleanupRules(view, liveHead = 'a'.repeat(40)) {
+  return [
+    { match: ['pr', 'view'], stdout: JSON.stringify(view) },
+    { match: ['api', '-X', 'GET'], stdout: `HTTP/2.0 200 OK\n\n${JSON.stringify({ object: { sha: liveHead } })}` },
+    { match: ['pr', 'close'], stdout: '' },
+    { match: ['api', '-X', 'DELETE'], seq: [included(204), included(422, '{"message":"Reference does not exist"}')] },
+    { match: ['cache', 'delete'], stdout: '' },
+    { match: ['pr', 'list'], stdout: '[]' },
+  ];
+}
+
+test('cleanup refuses a PR whose head branch is not a canary branch', (t) => {
+  const dir = tmp(t);
+  const state = writeState(dir);
+  for (const view of [
+    { number: 7, state: 'OPEN', headRefName: 'feature/x', isCrossRepository: false },
+    { number: 7, state: 'OPEN', headRefName: 'ci-setup/canary', isCrossRepository: true },
+  ]) {
+    const fake = fakeGhSetup(dir, cleanupRules(view));
+    const r = cli(['cleanup', '--canary', '7', '--state', state], { ...gitEnv(dir), ...fake.env });
+    assert.equal(r.code, 1);
+    assert.match(r.out.results[0].error, /refused/);
+    const verbs = fake.calls().map((c) => c.slice(0, 2).join(' '));
+    assert.deepEqual(verbs, ['pr view'], 'no close, delete or cache call');
+  }
+  assert.equal(loadState(state).canaries[0].state, 'open');
+});
+
+test('cleanup refuses to close or delete a reused branch whose live head is not recorded', (t) => {
+  for (const view of [
+    { number: 7, state: 'OPEN', headRefName: 'ci-setup/canary', isCrossRepository: false },
+    { number: 7, state: 'CLOSED', headRefName: 'ci-setup/canary', isCrossRepository: false },
+  ]) {
+    const dir = tmp(t);
+    const state = writeState(dir);
+    // A later session pushed its own commit to the reused branch.
+    const fake = fakeGhSetup(dir, cleanupRules(view, 'c'.repeat(40)));
+    const r = cli(['cleanup', '--canary', '7', '--state', state], { ...gitEnv(dir), ...fake.env });
+    assert.equal(r.code, 1);
+    assert.match(r.out.results[0].error, /not a commit the state file records/);
+    const verbs = fake.calls().map((c) => c.slice(0, 2).join(' '));
+    assert.ok(!verbs.includes('pr close'), 'no close with --delete-branch');
+    assert.ok(!fake.calls().some((c) => c[0] === 'api' && c[2] === 'DELETE'), 'no branch delete');
+    assert.ok(!fake.calls().some((c) => c[0] === 'cache'), 'no cache delete');
+  }
+});
+
+test('cleanup is idempotent', (t) => {
+  const dir = tmp(t);
+  const state = writeState(dir);
+  const view = { number: 7, state: 'OPEN', headRefName: 'ci-setup/canary', isCrossRepository: false };
+  const fake = fakeGhSetup(dir, cleanupRules(view));
+  const e = { ...gitEnv(dir), ...fake.env };
+  const first = cli(['cleanup', '--canary', '7', '--state', state], e);
+  assert.equal(first.code, 0, JSON.stringify(first.out));
+  assert.deepEqual(first.out.results[0].steps, ['closed', 'branch deleted', 'merge-ref caches deleted']);
+  const cache = fake.calls().find((c) => c[0] === 'cache');
+  assert.deepEqual(cache, ['cache', 'delete', '--all', '--ref', 'refs/pull/7/merge', '--repo', REPO, '--succeed-on-no-caches']);
+  assert.ok(fake.calls().some((c) => c[3] === '/repos/o/r/git/refs/heads/ci-setup/canary'));
+  assert.equal(loadState(state).canaries[0].state, 'closed');
+
+  fake.setRules(cleanupRules({ ...view, state: 'CLOSED' }).map((r) => (r.seq ? { match: r.match, ...included(422, '{}') } : r)));
+  const before = fake.calls().length;
+  const second = cli(['cleanup', '--canary', '7', '--state', state], e);
+  assert.equal(second.code, 0, JSON.stringify(second.out));
+  assert.deepEqual(second.out.results[0].steps, ['already closed', 'branch already gone', 'merge-ref caches deleted']);
+  assert.ok(!fake.calls().slice(before).some((c) => c[1] === 'close'));
+});
+
+test('cleanup --all adopts only open PRs and branches whose head the state file records', (t) => {
+  const dir = tmp(t);
+  const ours = '1'.repeat(40);
+  const journaled = '2'.repeat(40);
+  const moved = '3'.repeat(40);
+  const noPr = (branch, sha) => ({ pr: null, branch, base_sha: 'b'.repeat(40), shape: 'typescript', layout: LAYOUTS.PUBLIC,
+    jobs: [], state: 'open', cases: [{ id: 'a', sha, run_id: null, run_ids: [], paths: [], state: 'pushed' }] });
+  const state = writeState(dir, { sha: 'a'.repeat(40), pr: 5, extra: [
+    // No PR number in the state: the PR list finds PR 9 by its recorded head.
+    noPr('ci-setup/canary-x', ours),
+    noPr('ci-setup/canary-2', journaled),
+    noPr('ci-setup/canary-3', journaled),
+    noPr('ci-setup/canary-4', journaled),
+  ] });
+  const heads = { 'ci-setup/canary-2': journaled, 'ci-setup/canary-3': moved };
+  const calls = [];
+  const run = (args) => {
+    calls.push(args);
+    const s = args.slice(0, 2).join(' ');
+    if (s === 'pr list') {
+      return { status: 0, stdout: JSON.stringify([
+        { number: 9, headRefName: 'ci-setup/canary-x', headRefOid: ours },
+        { number: 11, headRefName: 'ci-setup/canary', headRefOid: 'e'.repeat(40) },
+        { number: 3, headRefName: 'feat/y', headRefOid: ours },
+      ]), stderr: '' };
+    }
+    if (s === 'pr view') {
+      const n = Number(args[2]);
+      return { status: 0, stdout: JSON.stringify({ number: n, state: n === 5 ? 'CLOSED' : 'OPEN', headRefName: n === 5 ? 'ci-setup/canary' : 'ci-setup/canary-x', isCrossRepository: false }), stderr: '' };
+    }
+    if (s === 'pr close' || s === 'cache delete') return { status: 0, stdout: '', stderr: '' };
+    if (args[0] === 'api' && args[2] === 'GET') {
+      const branch = args[3].replace('/repos/o/r/git/ref/heads/', '');
+      if (!heads[branch]) return { status: 1, stdout: 'HTTP/2.0 404 X\n\n{"message":"Not Found"}', stderr: '' };
+      return { status: 0, stdout: `HTTP/2.0 200 OK\n\n${JSON.stringify({ object: { sha: heads[branch] } })}`, stderr: '' };
+    }
+    if (args[0] === 'api' && args[2] === 'DELETE') return { status: 0, stdout: 'HTTP/2.0 204 X\n\n', stderr: '' };
+    throw new Error('unexpected ' + args.join(' '));
+  };
+  const r = cleanup({ gh: makeGh({ run }), statePath: state, all: true });
+  assert.deepEqual(calls.filter((c) => c[1] === 'close').map((c) => c[2]), ['9'], 'PR 11 has an unrecorded head and stays open');
+  assert.ok(r.results.some((x) => x.pr === 11 && /left open/.test(x.steps[0])));
+  const deletes = calls.filter((c) => c[2] === 'DELETE').map((c) => c[3]);
+  assert.ok(deletes.includes('/repos/o/r/git/refs/heads/ci-setup/canary-2'), 'a journaled branch at its recorded head is deleted');
+  assert.ok(!deletes.includes('/repos/o/r/git/refs/heads/ci-setup/canary-3'), 'a branch that moved is kept');
+  assert.ok(!deletes.some((p) => p.includes('agent-probe')), 'agent-probe is never deleted unless recorded');
+  assert.equal(r.code, 1, 'the refused branch fails the cleanup');
+  assert.match(r.results.find((x) => x.branch === 'ci-setup/canary-3').error, /not a commit the state file records/);
+  const after = loadState(state).canaries;
+  assert.deepEqual(after.map((c) => c.state), ['closed', 'closed', 'closed', 'open', 'closed']);
+});
+
+test('cases: slice-1 ids, shapes and expectations per layout', () => {
+  assert.deepEqual(caseIds(), ['a', 'b', 'd', 'e', 'f']);
+  assert.deepEqual(caseIdsFor('typescript'), ['a', 'b', 'd', 'e', 'f']);
+  assert.deepEqual(caseIdsFor('docs-repo'), ['a', 'b', 'e']);
+  for (const id of OUT_OF_SLICE) assert.throws(() => buildCase(id, { shape: 'typescript', layout: LAYOUTS.PUBLIC }), /out of slice 1/);
+  assert.throws(() => buildCase('d', { shape: 'docs-repo', layout: LAYOUTS.PUBLIC }), /does not apply/);
+  for (const shape of ['typescript', 'docs-repo']) {
+    for (const layout of [LAYOUTS.PUBLIC, LAYOUTS.PRIVATE]) {
+      for (const id of caseIdsFor(shape)) {
+        const b = buildCase(id, { shape, layout, testRunner: 'vitest' });
+        assert.deepEqual(Object.keys(b.expect), JOBS[shape][layout]);
+        assert.ok(b.changes.length > 0);
+      }
+    }
+  }
+  // Case d plants a test for the repo's runner, and is not run for an unknown one.
+  const vitestD = buildCase('d', { shape: 'typescript', layout: LAYOUTS.PUBLIC, testRunner: 'vitest' });
+  assert.match(vitestD.changes[0].content, /from "vitest"/);
+  const jestD = buildCase('d', { shape: 'typescript', layout: LAYOUTS.PUBLIC, testRunner: 'jest' });
+  assert.ok(!jestD.changes[0].content.includes('vitest'));
+  assert.equal(jestD.notRun, null);
+  const unknownD = buildCase('d', { shape: 'typescript', layout: LAYOUTS.PUBLIC });
+  assert.match(unknownD.notRun, /no known test runner/);
+  assert.deepEqual(unknownD.changes, []);
+  for (const id of ['b', 'd', 'f']) {
+    assert.match(buildCase(id, { shape: 'typescript', layout: LAYOUTS.PRIVATE, testRunner: 'vitest', forcedOffFlags: ['code'] }).notRun, /code flag off/);
+  }
+  assert.equal(buildCase('b', { shape: 'docs-repo', layout: LAYOUTS.PUBLIC, forcedOffFlags: ['code'] }).notRun !== null, true);
+  const noE2e = buildCase('f', { shape: 'typescript', layout: LAYOUTS.PUBLIC, jobs: ['classify', 'lint', 'test', 'workflows', 'ci-ok'] });
+  assert.ok(!('e2e' in noE2e.expect));
+  assert.deepEqual(noE2e.mustRun, ['test', 'workflows']);
+  assert.equal(buildCase('b', { shape: 'docs-repo', layout: LAYOUTS.PRIVATE }).expect.check, 'fail');
+  assert.equal(buildCase('e', { shape: 'typescript', layout: LAYOUTS.PRIVATE }).expect.e2e, 'skipping');
+  assert.equal(compareBuckets(buildCase('a', { shape: 'docs-repo', layout: LAYOUTS.PUBLIC }), {}).ok, false);
+});
+
+test('the Canary PR body has the ship-pr shape and at most 250 words', () => {
+  const body = fs.readFileSync(BODY_FILE, 'utf8');
+  const headings = body.split('\n').filter((l) => l.startsWith('## '));
+  assert.deepEqual(headings, ['## tl;dr', '## The Problem', '## The Solution', '## Risk', '## Validation', '## Deferrals']);
+  assert.ok(body.startsWith('## tl;dr\n'));
+  const words = body.split(/\s+/).filter(Boolean).length;
+  assert.ok(words <= 250, `${words} words`);
+  assert.match(body, /Do not merge/);
+});

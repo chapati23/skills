@@ -1,0 +1,276 @@
+// Canary PR fault cases (report section "9. Validation protocol", stage 9).
+//
+// Each case is one commit on the Canary PR branch. A case gives the file changes to write, the
+// expected `gh pr checks` bucket for each job id of the layout, and for a negative case the
+// steps whose conclusion proves that the planted fault ran (`expectSteps`).
+//
+// Slice 1 builds these cases:
+//   a  clean            every job passes (skippable jobs may skip)
+//   b  lint error       typescript: a file with a `debugger` statement and bad formatting;
+//                       docs-repo: a shell script with a shellcheck error (SC2045)
+//   d  failing test     typescript only: a test that expects 1 to be 2 (Vitest import, or Jest
+//                       globals in a Jest repo)
+//   e  docs-only        only a Markdown file changes
+//   f  workflow touch   typescript only: a comment line appended to .github/workflows/ci.yml.
+//                       Only an owner session can push it, because the Agent account has no
+//                       `workflow` scope.
+// Cases c and g to m are out of slice 1. Their checks run offline in this slice (fixtures and
+// generator invariants); `OUT_OF_SLICE` lists them so callers can report them as not run.
+//
+// The enabled checks come from the render report: a job whose Change flag the Classifier
+// forces off (`jobs.forced_off_flags`, for example `code` in an empty repo with a Declared
+// stack, or `e2e` without Playwright) or that the report lists in `jobs.unproven` always
+// skips. A case expects `skipping` for such a job, and never lists it in `mustRun`. Cases b, d
+// and f prove a code job, so they do not run while `code` is forced off: `buildCase` returns
+// them with `notRun` set, and the caller reports them as not run (unproven).
+//
+// Assumptions that other generated files must meet:
+// - The seeded Vitest `unit` project includes `src/**/*.test.ts` (case d).
+// - The seeded Biome config keeps the defaults for quotes (double) and semicolons (always), so
+//   the case files of a, d and e pass `biome ci`.
+// - The Classifier marks `*.ts` and `*.sh` as `code`, and `docs/**` Markdown as `docs`.
+// - The job templates name the steps that `expectSteps` lists (assets/templates/workflows/jobs).
+
+import { JOBS, LAYOUTS, CI_OK_JOB } from './constants.mjs';
+
+export const OUT_OF_SLICE = ['c', 'g', 'h', 'i', 'j', 'k', 'l', 'm'];
+
+// Buckets that `gh pr checks --json bucket` reports.
+export const BUCKETS = ['pass', 'fail', 'pending', 'skipping', 'cancel'];
+
+// The Change flag that gates each skippable job (render-workflows.mjs, JOB_FLAG). The render
+// report's `jobs.list` gives the same map; this copy serves a report without that list.
+export const JOB_FLAGS = { test: 'code', e2e: 'e2e', workflows: 'workflows' };
+
+// The test runners that case d can plant a test for.
+export const TEST_RUNNERS = ['vitest', 'jest'];
+
+// Cases that prove a code job. They need the `code` flag.
+const NEEDS_CODE = ['b', 'd', 'f'];
+
+// Jobs that CI-OK accepts as skipped (report section "2.4 The ci-ok job": the `$flag` map).
+// For these jobs an expected `pass` also accepts `skipping`, unless the case lists the job in
+// `mustRun`. Every other job (classify, lint, check, ci-ok) must report exactly what is expected.
+export function skippableJobs(layout) {
+  if (layout === LAYOUTS.PUBLIC) return ['test', 'e2e', 'workflows'];
+  if (layout === LAYOUTS.PRIVATE) return ['e2e'];
+  throw new Error(`unknown layout: ${layout}`);
+}
+
+const TS_CLEAN = 'export const ciSetupCanary = true;\n';
+// Biome reports `noDebugger` and a format difference. tsc and the tests still pass.
+const TS_LINT_FAULT = 'export function ciSetupCanaryLint(  ) {debugger\nreturn 1}\n';
+// One line per statement, so the file passes `biome ci` with any indent setting.
+const TS_FAILING_TEST = {
+  vitest: [
+    'import { expect, test } from "vitest";',
+    '',
+    'test("ci-setup canary fails on purpose", () => expect(1).toBe(2));',
+    '',
+  ].join('\n'),
+  // Jest provides `test` and `expect` as globals; an import of vitest would fail first.
+  jest: 'test("ci-setup canary fails on purpose", () => expect(1).toBe(2));\n',
+};
+const SH_CLEAN = '#!/usr/bin/env bash\nset -euo pipefail\necho "ci-setup canary"\n';
+// SC2045 (error level): iterating over ls output.
+const SH_LINT_FAULT = '#!/usr/bin/env bash\nfor f in $(ls ./*.md); do echo "$f"; done\n';
+const DOC_PAGE = '# ci-setup canary\n\nThis file belongs to a Canary PR. The skill closes the PR and deletes it.\n';
+const WORKFLOW_COMMENT = '# ci-setup canary: workflow touch\n';
+
+const step = (job, name, conclusion) => ({ job, step: name, conclusion });
+// The private layout runs every stack task in one step, so the step proof there is weaker:
+// check:base passed (the install of mise and the tools worked) and check:stack failed.
+const PRIVATE_STACK_FAILS = [step('check', 'check:base', 'success'), step('check', 'check:stack', 'failure')];
+
+// expect: job id -> bucket, per layout. A job that the layout does not have is ignored.
+// expectSteps: shape -> layout -> steps whose conclusion `assert` reads from `gh run view`.
+const CASES = {
+  a: {
+    name: 'clean',
+    shapes: {
+      typescript: [{ path: 'src/ci-setup-canary.ts', content: TS_CLEAN }],
+      'docs-repo': [{ path: 'scripts/ci-setup-canary.sh', content: SH_CLEAN }],
+    },
+    expect: {
+      [LAYOUTS.PUBLIC]: { classify: 'pass', lint: 'pass', test: 'pass', e2e: 'pass', workflows: 'pass', [CI_OK_JOB]: 'pass' },
+      [LAYOUTS.PRIVATE]: { check: 'pass', e2e: 'pass', [CI_OK_JOB]: 'pass' },
+    },
+    mustRun: [],
+  },
+  b: {
+    name: 'lint error',
+    shapes: {
+      typescript: [{ path: 'src/ci-setup-canary-lint.ts', content: TS_LINT_FAULT }],
+      'docs-repo': [{ path: 'scripts/ci-setup-canary-lint.sh', content: SH_LINT_FAULT }],
+    },
+    expect: {
+      [LAYOUTS.PUBLIC]: { classify: 'pass', lint: 'fail', test: 'pass', e2e: 'pass', workflows: 'skipping', [CI_OK_JOB]: 'fail' },
+      [LAYOUTS.PRIVATE]: { check: 'fail', e2e: 'pass', [CI_OK_JOB]: 'fail' },
+    },
+    expectSteps: {
+      typescript: {
+        [LAYOUTS.PUBLIC]: [step('lint', 'install', 'success'), step('lint', 'biome', 'failure')],
+        [LAYOUTS.PRIVATE]: PRIVATE_STACK_FAILS,
+      },
+      'docs-repo': {
+        [LAYOUTS.PUBLIC]: [step('lint', 'docs lint', 'success'), step('lint', 'shell lint', 'failure')],
+        [LAYOUTS.PRIVATE]: PRIVATE_STACK_FAILS,
+      },
+    },
+    mustRun: [],
+  },
+  d: {
+    name: 'failing test',
+    shapes: {
+      typescript: [{ path: 'src/ci-setup-canary.test.ts', content: TS_FAILING_TEST }],
+    },
+    expect: {
+      [LAYOUTS.PUBLIC]: { classify: 'pass', lint: 'pass', test: 'fail', e2e: 'pass', workflows: 'skipping', [CI_OK_JOB]: 'fail' },
+      [LAYOUTS.PRIVATE]: { check: 'fail', e2e: 'pass', [CI_OK_JOB]: 'fail' },
+    },
+    expectSteps: {
+      typescript: {
+        [LAYOUTS.PUBLIC]: [step('test', 'install', 'success'), step('test', 'unit', 'failure')],
+        [LAYOUTS.PRIVATE]: PRIVATE_STACK_FAILS,
+      },
+    },
+    mustRun: [],
+  },
+  e: {
+    name: 'docs-only',
+    shapes: {
+      typescript: [{ path: 'docs/ci-setup-canary.md', content: DOC_PAGE }],
+      'docs-repo': [{ path: 'docs/ci-setup-canary.md', content: DOC_PAGE }],
+    },
+    expect: {
+      [LAYOUTS.PUBLIC]: { classify: 'pass', lint: 'pass', test: 'skipping', e2e: 'skipping', workflows: 'skipping', [CI_OK_JOB]: 'pass' },
+      [LAYOUTS.PRIVATE]: { check: 'pass', e2e: 'skipping', [CI_OK_JOB]: 'pass' },
+    },
+    mustRun: [],
+  },
+  f: {
+    name: 'workflow touch',
+    ownerOnly: true,
+    shapes: {
+      typescript: [{ path: '.github/workflows/ci.yml', append: WORKFLOW_COMMENT }],
+    },
+    // A workflow file turns every Change flag on (minus the forced-off flags), so every
+    // enabled job runs.
+    expect: {
+      [LAYOUTS.PUBLIC]: { classify: 'pass', lint: 'pass', test: 'pass', e2e: 'pass', workflows: 'pass', [CI_OK_JOB]: 'pass' },
+      [LAYOUTS.PRIVATE]: { check: 'pass', e2e: 'pass', [CI_OK_JOB]: 'pass' },
+    },
+    expectSteps: {
+      typescript: {
+        [LAYOUTS.PUBLIC]: [step('workflows', 'workflow lint', 'success'), step('test', 'unit', 'success')],
+        [LAYOUTS.PRIVATE]: [step('check', 'check:base', 'success'), step('check', 'check:stack', 'success')],
+      },
+    },
+    mustRun: ['test', 'e2e', 'workflows'],
+  },
+};
+
+export function caseIds() {
+  return Object.keys(CASES);
+}
+
+export function caseIdsFor(shape) {
+  return Object.keys(CASES).filter((id) => CASES[id].shapes[shape]);
+}
+
+// True when a `gh run view` step name is the step that an expectation names: the same name,
+// or the name followed by a space (for example "check:stack (install, lint, ...)").
+export function stepMatches(actualName, expectedName) {
+  return actualName === expectedName || String(actualName).startsWith(`${expectedName} `);
+}
+
+function notRunReason(id, { forcedOffFlags, testRunner }) {
+  if (NEEDS_CODE.includes(id) && forcedOffFlags.includes('code')) {
+    return 'the Classifier forces the code flag off (no stack files yet), so no code job runs';
+  }
+  if (id === 'd' && !TEST_RUNNERS.includes(testRunner)) {
+    return `no known test runner (${testRunner ?? 'none'}); the case plants a Vitest or Jest test`;
+  }
+  return null;
+}
+
+// Returns { id, name, ownerOnly, notRun, changes, expect, expectSteps, mustRun, skippable,
+// offJobs, jobs }. `notRun` is null, or the reason the case cannot prove anything here; the
+// caller then pushes nothing and reports the case as not run (unproven).
+// `jobs` overrides the job list (for example a typescript repo without an e2e job).
+// `offJobs` lists the jobs that always skip (forced-off flags and unproven jobs).
+// `forcedOffFlags` lists the Change flags that the Classifier forces off.
+// `testRunner` is the repo's test runner (`vitest` or `jest`); case d needs one of them.
+export function buildCase(id, { shape, layout, jobs, offJobs = [], forcedOffFlags = [], testRunner } = {}) {
+  if (OUT_OF_SLICE.includes(id)) throw new Error(`case ${id} is out of slice 1`);
+  const c = CASES[id];
+  if (!c) throw new Error(`unknown case: ${id}`);
+  if (!JOBS[shape]) throw new Error(`unsupported shape for a Canary PR: ${shape}`);
+  const layoutJobs = JOBS[shape][layout];
+  if (!layoutJobs) throw new Error(`unknown layout: ${layout}`);
+  const shapeChanges = c.shapes[shape];
+  if (!shapeChanges) throw new Error(`case ${id} (${c.name}) does not apply to shape ${shape}`);
+  const jobList = jobs && jobs.length ? layoutJobs.filter((j) => jobs.includes(j)) : layoutJobs;
+  const off = jobList.filter((j) => offJobs.includes(j) || forcedOffFlags.includes(JOB_FLAGS[j]));
+  const expect = {};
+  for (const job of jobList) {
+    const bucket = c.expect[layout][job];
+    if (!bucket) throw new Error(`case ${id} has no expectation for job ${job} (${layout})`);
+    expect[job] = off.includes(job) ? 'skipping' : bucket;
+  }
+  const notRun = notRunReason(id, { forcedOffFlags, testRunner });
+  const changes = notRun ? [] : shapeChanges.map((ch) => (
+    typeof ch.content === 'object' ? { ...ch, content: ch.content[testRunner] } : { ...ch }));
+  const expectSteps = (c.expectSteps?.[shape]?.[layout] || [])
+    .filter((s) => jobList.includes(s.job) && !off.includes(s.job));
+  return {
+    id,
+    name: c.name,
+    ownerOnly: Boolean(c.ownerOnly),
+    notRun,
+    changes,
+    expect,
+    expectSteps: expectSteps.map((s) => ({ ...s })),
+    mustRun: c.mustRun.filter((j) => jobList.includes(j) && !off.includes(j)),
+    skippable: skippableJobs(layout).filter((j) => jobList.includes(j)),
+    offJobs: off,
+    jobs: jobList,
+  };
+}
+
+// Compares the actual buckets ({job: bucket}) with a built case.
+// Returns { ok, results: [{job, expected, actual, ok, reason}] }.
+export function compareBuckets(built, actual) {
+  const results = [];
+  for (const job of built.jobs) {
+    const expected = built.expect[job];
+    const got = actual[job] ?? 'missing';
+    let ok = got === expected;
+    let reason = null;
+    if (!ok && expected === 'pass' && got === 'skipping'
+        && built.skippable.includes(job) && !built.mustRun.includes(job)) {
+      ok = true;
+      reason = 'skipped; CI-OK accepts a skip for this job';
+    }
+    if (!ok) reason = `expected ${expected}, got ${got}`;
+    results.push({ job, expected, actual: got, ok, reason });
+  }
+  return { ok: results.every((r) => r.ok), results };
+}
+
+// Compares the step conclusions of the case runs with `built.expectSteps`.
+// `jobs` is the flat list of `gh run view --json jobs` job objects of every run of the head.
+// Returns a list of problems (empty when every expected step has its conclusion).
+export function compareSteps(built, jobs) {
+  const problems = [];
+  for (const s of built.expectSteps) {
+    const job = jobs.find((j) => j.name === s.job);
+    if (!job) { problems.push(`job ${s.job} not found in the run jobs`); continue; }
+    const st = (job.steps || []).find((x) => stepMatches(x.name, s.step));
+    if (!st) { problems.push(`step "${s.step}" of job ${s.job} not found`); continue; }
+    if (st.conclusion !== s.conclusion) {
+      problems.push(`step "${st.name}" of job ${s.job}: expected ${s.conclusion}, got ${st.conclusion ?? 'none'}`);
+    }
+  }
+  return problems;
+}

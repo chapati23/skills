@@ -1,0 +1,20 @@
+{
+  "name": "skills",
+  "private": true,
+  "description": "Repository tooling for the skills repository.",
+  "license": "MIT",
+  "repository": "github:chapati23/skills",
+  "scripts": {
+    "check:shell": "node scripts/check-shell-size.mjs",
+    "leak-check": "bash scripts/leak-check.sh",
+    "test:scripts": "node --test scripts/tests/check-shell-size/*.test.mjs scripts/tests/validate-skills/*.test.mjs scripts/tests/test-skills/*.test.mjs scripts/tests/leak-check/*.test.mjs",
+    "test:skills": "bash scripts/test-skills.sh",
+    "validate:skills": "node scripts/validate-skills.mjs"
+  },
+  "devDependencies": {
+    "mvdan-sh": "0.10.1"
+  },
+  "engines": {
+    "node": "^22.12.0 || >=24.0.0"
+  }
+}
