@@ -99,9 +99,9 @@ When simulation was used, add `simulation_used: true` and
 `simulation.impersonated_accounts`, and label every simulated number
 "counterfactual".
 
-Broad and formal reports also restate the ratings in a second fenced block
-that the validator compares with the manifest, one line per surface with
-the rating and its five qualifiers separated by `|`:
+Broad and formal reports also restate the ratings in exactly one second
+fenced block that the validator compares with the manifest, one line per
+surface with the rating and its five qualifiers separated by `|`:
 
 ````markdown
 ```ratings

@@ -826,8 +826,11 @@ def check_report_content(m: dict, res: Result, text: str) -> None:
     """Broad/formal reports must restate the manifest's ratings, verdict and cited findings."""
     ratings = m.get("ratings") if isinstance(m.get("ratings"), dict) else {}
     match = RATINGS_BLOCK_RE.search(text)
+    ratings_blocks = len(RATINGS_BLOCK_RE.findall(text))
     if not match:
         res.error("REPORT", "broad/formal report lacks a ```ratings fenced block restating every surface rating")
+    elif ratings_blocks > 1:
+        res.error("REPORT", f"report has {ratings_blocks} ratings blocks; exactly one is allowed")
     else:
         stated: dict[str, list[str]] = {}
         for line in match.group(1).splitlines():

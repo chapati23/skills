@@ -720,6 +720,14 @@ class MutationTests(unittest.TestCase):
         res = run_validator(self.m, report)
         self.assertIn("2 target-integrity blocks", messages(res))
 
+    def test_second_ratings_block_rejected(self):
+        fence = valid_report().split("```ratings")[1].split("```")[0]
+        changed = fence.replace("token_controls: low", "token_controls: critical", 1)
+        self.assertNotEqual(changed, fence)
+        report = valid_report() + "\n```ratings" + changed + "```\n"
+        res = run_validator(self.m, report)
+        self.assertIn("2 ratings blocks", messages(res))
+
     def test_malformed_ledger_rows_rejected(self):
         report = valid_report() + "| F-X | fabricated | 1 | x | 1 | a | b | runtime | proven | c | d | e |\n"
         res = run_validator(self.m, report)
