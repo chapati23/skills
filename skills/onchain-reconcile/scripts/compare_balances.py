@@ -33,20 +33,26 @@ def norm_header(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", ascii_value).strip()
 
 
+# Unit text holds no digit, separator, sign, parenthesis or whitespace; words of it may be spaced.
+UNIT_TEXT = r"[^\d\s.,+\-()]+(?:\s+[^\d\s.,+\-()]+)*"
 NUMBER_PATTERN = re.compile(
-    r"(?P<prefix>[^\d.,+\-]*)(?P<mantissa>[+-]?[\d.,]+)(?P<exponent>[eE][+-]?\d+)?(?P<suffix>[^\d.,+\-]*)"
+    rf"(?:{UNIT_TEXT}\s*)?"
+    # A space or a no-break space may only separate a digit from a group of exactly three digits.
+    r"(?P<mantissa>[+-]?[\d.,]+(?:(?<=\d)[ \u00a0]\d{3}(?!\d)[\d.,]*)*)"
+    r"(?P<exponent>[eE][+-]?\d+)?"
+    rf"(?:\s*{UNIT_TEXT})?"
 )
 
 
 def parse_decimal(value: str) -> Decimal:
     """Parse an amount: separators in either locale, optional scientific notation, optional unit text."""
-    text = re.sub(r"\s+", "", str(value).replace("\u00a0", " "))
+    text = str(value).strip()
     if not text:
         return Decimal(0)
     match = NUMBER_PATTERN.fullmatch(text)
     if not match:
         raise ValueError(f"unsupported amount format {value!r}")
-    raw = match.group("mantissa")
+    raw = re.sub(r"[ \u00a0]", "", match.group("mantissa"))
     exponent = match.group("exponent") or ""
     if "," in raw and "." in raw:
         if raw.rfind(",") > raw.rfind("."):

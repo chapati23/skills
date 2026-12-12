@@ -26,6 +26,19 @@ class ParseDecimalTest(unittest.TestCase):
         self.assertEqual(cb.parse_decimal("-0.25"), Decimal("-0.25"))
         self.assertEqual(cb.parse_decimal(""), Decimal(0))
 
+    def test_space_is_only_a_thousands_separator(self):
+        self.assertEqual(cb.parse_decimal("1 234,56"), Decimal("1234.56"))
+        self.assertEqual(cb.parse_decimal("12 345.6"), Decimal("12345.6"))
+        self.assertEqual(cb.parse_decimal("1\u00a0234\u00a0567"), Decimal(1234567))
+        self.assertEqual(cb.parse_decimal("  1.5  ETH "), Decimal("1.5"))
+        self.assertEqual(cb.parse_decimal("ETH 1 234.5"), Decimal("1234.5"))
+        self.assertEqual(cb.parse_decimal("1 234E+3 ETH"), Decimal(1234000))
+
+    def test_spaced_digits_and_parentheses_are_rejected(self):
+        for value in ("ETH2 5", "1 2", "1 2345", "1 23", "1. 234", "(1.5)", "(1.5) ETH", "- 1"):
+            with self.assertRaises(ValueError, msg=value):
+                cb.parse_decimal(value)
+
     def test_unsupported_formats_are_rejected(self):
         for value in ("12abc3", "1-2", "1E+8E+2"):
             with self.assertRaises(ValueError, msg=value):

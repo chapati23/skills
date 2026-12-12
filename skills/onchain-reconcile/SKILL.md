@@ -43,7 +43,7 @@ If a live RPC or API result conflicts with CoinTracking, do not assume either si
 python3 "<skill-root>/scripts/evm_balance_at.py" --wallet <0xwallet> --token <native-or-token> --at "2026-01-01 10:00:00" --timezone Europe/Berlin --markdown /tmp/balance.md --json /tmp/balance.json
 ```
 
-   The script passes the endpoint to `cast` through `ETH_RPC_URL`, never as an argument, and records only the scheme, host and port. With `--at` it selects the last block at or before that time: `cast find-block` returns the closest block, which can be after the cutoff. The output records the block time (`timestamp`, `timestamp_utc`) apart from the requested time (`requested_timestamp`, `requested_timestamp_utc`). It rejects `cast` output that is not one integer, apart from a display annotation such as `1000000000000000000 [1e18]`.
+   The script passes the endpoint to `cast` through `ETH_RPC_URL`, never as an argument, and records only the scheme, host and port. With `--at` it selects the last block at or before that time: `cast find-block` returns the closest block, which can be after the cutoff. The script steps back from that block, or steps forward until the next block is after the cutoff or the block is the latest block (`cast block-number`). Each direction takes at most 256 steps. A failed block read, such as a rate limit or a timeout, stops the script with an error; it never ends the walk early. The output records the block time (`timestamp`, `timestamp_utc`) apart from the requested time (`requested_timestamp`, `requested_timestamp_utc`). It rejects `cast` output that is not one integer, apart from a display annotation such as `1000000000000000000 [1e18]`.
 
 5. Compare a CoinTracking export row or sum to the on-chain snapshot:
 
@@ -51,7 +51,7 @@ python3 "<skill-root>/scripts/evm_balance_at.py" --wallet <0xwallet> --token <na
 python3 "<skill-root>/scripts/compare_balances.py" --cointracking-csv balance.csv --onchain-json /tmp/balance.json --account "ETH Ledger" --coin ETH --balance-column "Calculated Balance"
 ```
 
-   Amounts may use either decimal separator, scientific notation (`1E+8`) and unit text (`1.5 ETH`); any other format is an error. When no export row matches the filters, the script prints `"status": "no_match"` with no export balance and exits 1, since the export established no balance.
+   Amounts may use either decimal separator, scientific notation (`1E+8`) and unit text before or after the number (`1.5 ETH`). A space or a no-break space inside the number is allowed only as a thousands separator before a group of exactly three digits (`1 234,56`). Any other format is an error, including other spaced digits (`1 2`) and an accounting negative in parentheses (`(1.5)`). When no export row matches the filters, the script prints `"status": "no_match"` with no export balance and exits 1, since the export established no balance.
 
 6. For unresolved differences, inspect transfer windows, tx receipts, and importer coverage. Load `references/evm-cast.md`, `references/onchain-data-routing.md`, or `references/solana-hyperliquid.md` as needed.
 7. In the final report, include a full explorer link for every on-chain transaction and state whether the result is exact state, indexed reconstruction, or current-state only.

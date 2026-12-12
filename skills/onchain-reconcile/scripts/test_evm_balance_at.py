@@ -55,20 +55,49 @@ class ResolveBlockAtTest(unittest.TestCase):
             raise RuntimeError("block not found")
         return 1000 + 12 * number
 
+    LATEST = 50
+
     def test_closest_block_after_the_cutoff_steps_back(self):
         # find-block for 1245 returns block 21 (1252), the closest block, after the cutoff.
-        self.assertEqual(eba.resolve_block_at(1245, 21, self.chain), (20, 1240))
+        self.assertEqual(eba.resolve_block_at(1245, 21, self.chain, self.LATEST), (20, 1240))
 
     def test_earlier_candidate_moves_forward_to_the_last_block_before_the_cutoff(self):
-        self.assertEqual(eba.resolve_block_at(1245, 19, self.chain), (20, 1240))
+        self.assertEqual(eba.resolve_block_at(1245, 19, self.chain, self.LATEST), (20, 1240))
 
     def test_exact_match_and_chain_head(self):
-        self.assertEqual(eba.resolve_block_at(1240, 20, self.chain), (20, 1240))
-        self.assertEqual(eba.resolve_block_at(9999, 50, self.chain), (50, 1600))
+        self.assertEqual(eba.resolve_block_at(1240, 20, self.chain, self.LATEST), (20, 1240))
+        self.assertEqual(eba.resolve_block_at(9999, 50, self.chain, self.LATEST), (50, 1600))
+
+    def test_forward_walk_stops_at_the_latest_block_without_reading_past_it(self):
+        reads = []
+
+        def chain(number):
+            reads.append(number)
+            return self.chain(number)
+
+        self.assertEqual(eba.resolve_block_at(9999, 48, chain, self.LATEST), (50, 1600))
+        self.assertNotIn(51, reads)
+
+    def test_block_read_error_in_the_forward_walk_propagates(self):
+        # A rate limit on block 21 must not end the walk at block 20; the right block is 25.
+        def chain(number):
+            if number == 21:
+                raise RuntimeError("429 Too Many Requests")
+            return self.chain(number)
+
+        with self.assertRaisesRegex(RuntimeError, "429"):
+            eba.resolve_block_at(1300, 20, chain, self.LATEST)
+
+    def test_each_direction_has_its_own_step_budget(self):
+        # The backward walk uses all 3 steps (23 to 20); the forward check must still run.
+        self.assertEqual(eba.resolve_block_at(1245, 23, self.chain, self.LATEST, max_steps=3), (20, 1240))
+        self.assertEqual(eba.resolve_block_at(1245, 17, self.chain, self.LATEST, max_steps=3), (20, 1240))
+        with self.assertRaisesRegex(RuntimeError, "could not settle"):
+            eba.resolve_block_at(1245, 16, self.chain, self.LATEST, max_steps=3)
 
     def test_cutoff_before_genesis_fails(self):
         with self.assertRaises(RuntimeError):
-            eba.resolve_block_at(10, 0, self.chain)
+            eba.resolve_block_at(10, 0, self.chain, self.LATEST)
 
 
 if __name__ == "__main__":

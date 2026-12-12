@@ -134,10 +134,14 @@ def redact_rpc(url: str) -> str:
     return f"{split.scheme}://{split.hostname}{port}"
 
 
-def resolve_block_at(cutoff: int, candidate: int, block_timestamp, max_steps: int = 256) -> tuple[int, int]:
+def resolve_block_at(
+    cutoff: int, candidate: int, block_timestamp, latest_block: int, max_steps: int = 256
+) -> tuple[int, int]:
     """Return the last block at or before cutoff, and its timestamp.
 
     cast find-block returns the block closest to the cutoff, which can be after it.
+    The forward walk stops at latest_block; an error from a block read propagates.
+    Each direction may take max_steps steps.
     """
     timestamp = block_timestamp(candidate)
     steps = 0
@@ -147,18 +151,16 @@ def resolve_block_at(cutoff: int, candidate: int, block_timestamp, max_steps: in
         candidate -= 1
         timestamp = block_timestamp(candidate)
         steps += 1
-    while steps < max_steps:
-        try:
-            next_timestamp = block_timestamp(candidate + 1)
-        except Exception:
-            break
+    steps = 0
+    while candidate < latest_block:
+        next_timestamp = block_timestamp(candidate + 1)
         if next_timestamp > cutoff:
             break
+        if steps >= max_steps:
+            raise RuntimeError(f"could not settle the last block at or before {cutoff} near block {candidate}")
         candidate += 1
         timestamp = next_timestamp
         steps += 1
-    else:
-        raise RuntimeError(f"could not settle the last block at or before {cutoff} near block {candidate}")
     return candidate, timestamp
 
 
@@ -231,7 +233,9 @@ def main() -> int:
     if args.block is None:
         block = parse_int(cast(["find-block", str(requested)]))
         if not args.dry_run:
-            block, timestamp = resolve_block_at(requested, block, block_timestamp)
+            # Read after find-block, so the latest block is at or after the candidate.
+            latest = parse_int(cast(["block-number"], False))
+            block, timestamp = resolve_block_at(requested, block, block_timestamp, latest)
     else:
         block = args.block
         if not args.dry_run:
