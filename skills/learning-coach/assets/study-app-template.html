@@ -285,6 +285,9 @@ function interleave(cards){
    ============================================================ */
 const app=document.getElementById("app");
 let session=null, pos=0, reviewedThisSession=0;
+// Set while a click saves and moves on. A second click before the save ends
+// would otherwise grade the same card twice or add the same card twice.
+let busy=false;
 
 function counts(){
   return {
@@ -424,23 +427,28 @@ function revealRecall(card){
 }
 
 async function commitGrade(id, g){
-  const s=grade(id,g);
-  stats.reviews++;
-  reviewedThisSession++;
-  bumpStreak();
-  await save(K_SCHED, sched);
-  await save(K_STATS, stats);
-  // "again" → requeue later in this session
-  if(g==="again"){
-    const card=session[pos];
-    session.splice(pos,1);
-    const insertAt=Math.min(session.length, pos+3);
-    session.splice(insertAt,0,card);
-    renderCard(); // pos now points at the next card
-  } else {
-    pos++;
-    renderCard();
-  }
+  if(busy) return;
+  busy=true;
+  try{
+    document.querySelectorAll(".grade, #cont").forEach(b=>{ b.disabled=true; });
+    grade(id,g);
+    stats.reviews++;
+    reviewedThisSession++;
+    bumpStreak();
+    await save(K_SCHED, sched);
+    await save(K_STATS, stats);
+    // "again" → requeue later in this session
+    if(g==="again"){
+      const card=session[pos];
+      session.splice(pos,1);
+      const insertAt=Math.min(session.length, pos+3);
+      session.splice(insertAt,0,card);
+      renderCard(); // pos now points at the next card
+    } else {
+      pos++;
+      renderCard();
+    }
+  }finally{ busy=false; }
 }
 
 function renderDone(){
@@ -473,10 +481,11 @@ function renderAdd(){
   document.getElementById("savecard").onclick=async ()=>{
     const q=document.getElementById("q").value.trim();
     const a=document.getElementById("a").value.trim();
-    if(!q||!a){ return; }
+    if(!q||!a||busy){ return; }
+    busy=true;
     const card={id:"u-"+Date.now(),ch:5,topic:"custom",type:"recall",q:q,answer:a,points:[]};
     userCards.push(card); rebuildCards();
-    await save(K_USER, userCards);
+    try{ await save(K_USER, userCards); }finally{ busy=false; }
     const note=document.getElementById("saved"); note.classList.add("show");
     document.getElementById("q").value=""; document.getElementById("a").value="";
     setTimeout(()=>note.classList.remove("show"),1400);

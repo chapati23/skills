@@ -86,6 +86,11 @@ actual render surface. For a standalone browser app, use supported persistent
 storage if progress must survive reloads, and verify that behavior. An in-memory
 fallback does not satisfy a persistence requirement.
 
+The grade buttons, Continue and Save card ignore further clicks while a save is
+in flight, so a slow storage API cannot grade one card twice or skip the next
+card. Keep that `busy` guard if you edit `commitGrade` or the Save card handler;
+`tests/study-app-template.test.mjs` checks it.
+
 ## Writing good cards
 
 This is the craft that determines whether the deck actually teaches. Principles, with the
