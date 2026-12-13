@@ -7,11 +7,18 @@ query. A query against the wrong chain produces a confident wrong answer.
 
 ## 1. Verify the chain before any other query
 
-Do this first, on every chain, in every session. The raw JSON-RPC alternative
-posts `eth_chainId` with curl.
+Do this first, on every chain, in every session. The JSON-RPC method is
+`eth_chainId`; `cast rpc eth_chainId` sends it as a raw request.
+
+Confirm first that `ETH_RPC_URL` is exported and not empty. When it is unset,
+or set but not exported, `cast` does not report the missing variable: it reads
+`http://localhost:8545`, which can be a local fork. When it is empty, `cast`
+fails with `the RPC URL is empty`. In the test below, `printenv` takes the
+name of the variable as its argument, not the value.
 
 ```bash
-cast chain-id --rpc-url "$RPC_URL"
+[ -n "$(printenv ETH_RPC_URL)" ] || echo 'ETH_RPC_URL is not exported or is empty: stop'
+cast chain-id
 ```
 
 1. Compare the returned chain ID to the requested chain ID.
@@ -21,26 +28,34 @@ cast chain-id --rpc-url "$RPC_URL"
 ## 2. Record the RPC host and the client
 
 ```bash
-curl -s -X POST "$RPC_URL" -H 'content-type: application/json' \
-  --data '{"jsonrpc":"2.0","id":1,"method":"web3_clientVersion","params":[]}'
+cast rpc web3_clientVersion
 ```
 
 1. Record the RPC hostname. Redact API keys, tokens, and credential path
    segments.
 2. Record the client version. It tells you which trace methods and precompiles
    to expect.
-3. Never write a credentialed URL into the packet, the ledger, or the report. Use
-   `$RPC_URL` in every published command.
+3. Never write a credentialed URL into the packet, the ledger, or the report.
+   Published commands hold no endpoint, because `cast` reads it from
+   `ETH_RPC_URL`.
+4. `cast` can print the endpoint's scheme, host and port in a transport error.
+   Redact command output before you record it.
+5. Stop when the client version names anvil. The command read a local fork,
+   not the live chain.
 
 ## 3. Pin each chain separately
 
 A pin is a block number, a block hash, and a UTC timestamp from a real header.
-Read one with `cast block latest --rpc-url "$RPC_URL" --json`.
+Read one with `cast block latest --json`.
 
 1. Take the pin from a real header. Never compute a pin from a timestamp guess.
 2. Give each chain its own pin. Do not reuse a block number across chains.
 3. Use the pin block on every read for that chain.
 4. On an L2, the pin uses the RPC block number, which is the L2 block number.
+5. For another chain, set that chain's endpoint for one command only:
+   `ETH_RPC_URL="$DEST_ETH_RPC_URL" cast block latest --json`. The assignment
+   sets the environment of that command. It is not a process argument. The
+   same form works for `scripts/target_packet.py`.
 
 ## 4. Confirm archive capability before historical reads
 
@@ -48,7 +63,7 @@ Historical reads fail differently on pruned nodes than on archive nodes.
 
 ```bash
 cast balance 0x0000000000000000000000000000000000000000 \
-  --block 1 --rpc-url "$RPC_URL"
+  --block 1
 ```
 
 1. A successful read at an old block indicates archive state for that range.
@@ -68,7 +83,7 @@ cast balance 0x0000000000000000000000000000000000000000 \
 
 ```bash
 cast logs --from-block "$FROM" --to-block "$TO" \
-  --address "$TARGET" "Transfer(address,address,uint256)" --rpc-url "$RPC_URL"
+  --address "$TARGET" "Transfer(address,address,uint256)"
 ```
 
 ## 6. Resolve wrapped native and quote assets
@@ -109,7 +124,7 @@ Explorer APIs are not interchangeable. Record which family you used.
 
 ```bash
 cast call 0x0000000000000000000000000000000000000064 \
-  "arbBlockNumber()(uint256)" --rpc-url "$RPC_URL"
+  "arbBlockNumber()(uint256)"
 ```
 
 3. Pins always use RPC L2 block numbers. Do not pin on an L1 block number.
@@ -158,21 +173,20 @@ Treat every item as a starting point. Confirm each from RPC and runtime reads.
 1. Chain ID from RPC equals 4663 for mainnet.
 
 ```bash
-cast chain-id --rpc-url "$RPC_URL"
+cast chain-id
 ```
 
 2. The client version reports a Nitro client.
 
 ```bash
-curl -s -X POST "$RPC_URL" -H 'content-type: application/json' \
-  --data '{"jsonrpc":"2.0","id":1,"method":"web3_clientVersion","params":[]}'
+cast rpc web3_clientVersion
 ```
 
 3. The ArbSys precompile responds.
 
 ```bash
 cast call 0x0000000000000000000000000000000000000064 \
-  "arbBlockNumber()(uint256)" --rpc-url "$RPC_URL"
+  "arbBlockNumber()(uint256)"
 ```
 
 4. The Blockscout API answers. When it does not, record a coverage limitation and
@@ -182,7 +196,7 @@ cast call 0x0000000000000000000000000000000000000064 \
    each by runtime hash at the pin. Never invent or copy these addresses.
 
 ```bash
-cast code "$POOL_MANAGER" --rpc-url "$RPC_URL" --block "$PIN_BLOCK" | cast keccak
+cast code "$POOL_MANAGER" --block "$PIN_BLOCK" | cast keccak
 ```
 
 6. Resolve the WETH address the same way, from the official deployment list, and

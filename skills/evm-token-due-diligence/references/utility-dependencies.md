@@ -25,8 +25,8 @@ exact target address.
 4. Confirm the contract exists at the pin and holds runtime code.
 
 ```bash
-cast code "$UTILITY" --rpc-url "$RPC_URL" --block "$PIN_BLOCK" | head -c 32
-cast codesize "$UTILITY" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast code "$UTILITY" --block "$PIN_BLOCK" | head -c 32
+cast codesize "$UTILITY" --block "$PIN_BLOCK"
 ```
 
 An empty result at the pin means the contract is not deployed at the pin. Record
@@ -40,20 +40,20 @@ The consuming contract must reference the target address, not a similar token.
    byte for byte, lowercased. All 20 bytes must match.
 
 ```bash
-cast call "$UTILITY" "stakingToken()(address)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$UTILITY" "rewardToken()(address)"  --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$UTILITY" "stakingToken()(address)" --block "$PIN_BLOCK"
+cast call "$UTILITY" "rewardToken()(address)"  --block "$PIN_BLOCK"
 ```
 
 2. If no getter exists, read the slot the verified source assigns to the token.
 
 ```bash
-cast storage "$UTILITY" 3 --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast storage "$UTILITY" 3 --block "$PIN_BLOCK"
 ```
 
 3. If the variable is `immutable`, search the runtime for the address literal.
 
 ```bash
-cast code "$UTILITY" --rpc-url "$RPC_URL" --block "$PIN_BLOCK" \
+cast code "$UTILITY" --block "$PIN_BLOCK" \
   | grep -io "${TARGET#0x}" | head -1
 ```
 
@@ -74,10 +74,10 @@ A live linkage that a single key can repoint is not enforceable.
 4. Check whether the consumer is a proxy. A proxy admin replaces the linkage.
 
 ```bash
-cast call "$UTILITY" "owner()(address)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$UTILITY" "owner()(address)" --block "$PIN_BLOCK"
 cast storage "$UTILITY" \
   0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc \
-  --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  --block "$PIN_BLOCK"
 ```
 
 Record the change latency: instant, timelocked with a delay value read from the
@@ -102,8 +102,8 @@ integrations and say that you skipped them.
 
 ```bash
 cast call "$FEED" "latestRoundData()(uint80,int256,uint256,uint256,uint80)" \
-  --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$FEED" "aggregator()(address)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  --block "$PIN_BLOCK"
+cast call "$FEED" "aggregator()(address)" --block "$PIN_BLOCK"
 ```
 
 ### 4.2 Bridges

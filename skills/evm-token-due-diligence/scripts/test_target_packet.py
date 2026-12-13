@@ -3,13 +3,17 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 import sys
 import tempfile
 import threading
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -23,6 +27,7 @@ IMPL = "0x2000000000000000000000000000000000000002"
 ADMIN = "0x3000000000000000000000000000000000000003"
 OWNER = "0x4000000000000000000000000000000000000004"
 CODE = "0x6080604052" + "00" * 20 + "f4" + "00" * 5  # contains a 0xf4 byte
+MARKER = "S3CRET-MARKER-9f2c"  # stands for an API key in the endpoint URL; no output may contain it
 HEADER = {"number": "0x12d687", "hash": "0x" + "7f3a" * 16, "parentHash": "0x" + "6e2b" * 16,
           "timestamp": hex(1788912000), "stateRoot": "0x" + "11" * 32}
 
@@ -39,9 +44,11 @@ def word(value: int) -> str:
 class FakeRpc:
     """Canned JSON-RPC responses. `responses` maps method -> callable(params) -> result or RpcErrorDict."""
 
-    def __init__(self, responses: dict) -> None:
+    def __init__(self, responses: dict, status: int = 200) -> None:
         self.responses = responses
+        self.status = status
         self.calls: list[tuple[str, list]] = []
+        self.headers: list[dict[str, str]] = []  # lower-cased request headers, one dict per request
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -51,6 +58,7 @@ class FakeRpc:
             def do_POST(self):
                 length = int(self.headers.get("content-length", "0"))
                 req = json.loads(self.rfile.read(length))
+                outer.headers.append({k.lower(): v for k, v in self.headers.items()})
                 outer.calls.append((req["method"], req["params"]))
                 fn = outer.responses.get(req["method"])
                 if fn is None:
@@ -62,7 +70,7 @@ class FakeRpc:
                     else:
                         body = {"jsonrpc": "2.0", "id": req["id"], "result": out}
                 data = json.dumps(body).encode()
-                self.send_response(200)
+                self.send_response(outer.status)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(data)))
                 self.end_headers()
@@ -82,6 +90,42 @@ class FakeRpc:
     @property
     def url(self) -> str:
         return f"http://127.0.0.1:{self.server.server_address[1]}/v2/SECRET-KEY?apikey=ALSO-SECRET"
+
+    def url_for(self, path: str) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}{path}"
+
+    def url_with_userinfo(self, userinfo: str, path: str = "/v2/x") -> str:
+        return f"http://{userinfo}@127.0.0.1:{self.server.server_address[1]}{path}"
+
+    @property
+    def marker_url(self) -> str:
+        return f"http://127.0.0.1:{self.server.server_address[1]}/v2/{MARKER}?apikey={MARKER}"
+
+
+def run_cli(argv: list[str], rpc_url: str | None, extra_env: dict | None = None) -> tuple[int, str, str]:
+    """Run main() with ETH_RPC_URL set to rpc_url (unset when None); return (exit code, stdout, stderr)."""
+    env = {k: v for k, v in os.environ.items() if k != "ETH_RPC_URL"}
+    if rpc_url is not None:
+        env["ETH_RPC_URL"] = rpc_url
+    env.update(extra_env or {})
+    out, err = io.StringIO(), io.StringIO()
+    with mock.patch.dict(os.environ, env, clear=True), redirect_stdout(out), redirect_stderr(err):
+        try:
+            rc = tp.main(argv)
+        except SystemExit as exc:  # argparse exits on a usage error; its message is in err
+            rc = exc.code
+    return rc, out.getvalue(), err.getvalue()
+
+
+def file_outputs(directory: str) -> dict[str, str]:
+    """Return {path: text} for every file below directory."""
+    texts = {}
+    for root, _dirs, names in os.walk(directory):
+        for name in names:
+            path = os.path.join(root, name)
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                texts[path] = fh.read()
+    return texts
 
 
 def standard_responses(chain_id: int = 31337, symbol_raw: str | None = None, proxy: bool = False,
@@ -233,8 +277,8 @@ class TargetPacketTests(unittest.TestCase):
         with FakeRpc(standard_responses()) as fake:
             with tempfile.TemporaryDirectory() as tmp:
                 art = os.path.join(tmp, "artifacts")
-                rc = tp.main(["--rpc-url", fake.url, "--chain-id", "31337", "--address", TOKEN,
-                              "--out", os.path.join(tmp, "p.json"), "--artifacts-dir", art])
+                rc, _out, _err = run_cli(["--chain-id", "31337", "--address", TOKEN,
+                                          "--out", os.path.join(tmp, "p.json"), "--artifacts-dir", art], fake.url)
                 self.assertEqual(rc, 0)
                 files = sorted(os.listdir(art))
                 self.assertTrue(files and files[0].endswith("eth_chainId.json"))
@@ -303,17 +347,224 @@ class TargetPacketTests(unittest.TestCase):
         self.assertEqual(packet["coverage_limitations"][0]["kind"], "api_unavailable")
 
     def test_transport_failure_exit_code(self):
-        rc = tp.main(["--rpc-url", "http://127.0.0.1:9/", "--chain-id", "1", "--address", TOKEN, "--timeout", "1"])
+        rc, _out, _err = run_cli(["--chain-id", "1", "--address", TOKEN, "--timeout", "1"], "http://127.0.0.1:9/")
         self.assertEqual(rc, 4)
 
     def test_cli_chain_mismatch_exit_code(self):
         with FakeRpc(standard_responses(chain_id=1)) as fake:
             with tempfile.TemporaryDirectory() as tmp:
                 out = os.path.join(tmp, "packet.json")
-                rc = tp.main(["--rpc-url", fake.url, "--chain-id", "8453", "--address", TOKEN, "--out", out])
+                rc, _out, _err = run_cli(["--chain-id", "8453", "--address", TOKEN, "--out", out], fake.url)
                 self.assertEqual(rc, 3)
                 with open(out) as fh:
                     self.assertIn("chain mismatch", json.load(fh)["error"])
+
+
+
+class RpcUrlSecrecyTests(unittest.TestCase):
+    """The endpoint comes only from ETH_RPC_URL, and no output holds any part of it except host and port."""
+
+    def assert_no_marker(self, out: str, err: str, directory: str) -> None:
+        # Case-insensitive: urllib lowercases the text it reads as a scheme before it quotes it.
+        self.assertNotIn(MARKER.lower(), out.lower())
+        self.assertNotIn(MARKER.lower(), err.lower())
+        for path, text in file_outputs(directory).items():
+            self.assertNotIn(MARKER.lower(), text.lower(), path)
+
+    def test_endpoint_is_read_from_eth_rpc_url(self):
+        with FakeRpc(standard_responses()) as fake:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = os.path.join(tmp, "p.json")
+                rc, _stdout, _stderr = run_cli(["--chain-id", "31337", "--address", TOKEN, "--out", out], fake.url)
+                self.assertEqual(rc, 0)
+                with open(out) as fh:
+                    packet = json.load(fh)
+            self.assertIn("eth_chainId", [m for m, _ in fake.calls])
+        self.assertEqual(packet["observed"]["rpc_host"], f"127.0.0.1:{fake.server.server_address[1]}")
+
+    def test_missing_or_empty_eth_rpc_url_exits_2(self):
+        with FakeRpc(standard_responses()) as fake:
+            for value in (None, ""):
+                with self.subTest(value=value):
+                    # The old variable name must not be read as a fallback.
+                    rc, out, err = run_cli(["--chain-id", "31337", "--address", TOKEN], value, {"RPC_URL": fake.url})
+                    self.assertEqual(rc, 2)
+                    self.assertIn("ETH_RPC_URL", err)
+                    self.assertEqual(out, "")
+            self.assertEqual(fake.calls, [])
+
+    def test_rpc_url_option_is_refused_without_echoing_the_value(self):
+        with FakeRpc(standard_responses()) as fake:
+            for flag in (["--rpc-url", fake.marker_url], [f"--rpc-url={fake.marker_url}"]):
+                with self.subTest(flag=flag[0][:10]):
+                    rc, out, err = run_cli([*flag, "--chain-id", "31337", "--address", TOKEN], fake.url)
+                    self.assertEqual(rc, 2)
+                    self.assertIn("ETH_RPC_URL", err)
+                    self.assertNotIn(MARKER, out + err)
+            self.assertEqual(fake.calls, [])
+
+    def test_success_path_writes_no_part_of_the_url(self):
+        with FakeRpc(standard_responses()) as fake:
+            with tempfile.TemporaryDirectory() as tmp:
+                argv = ["--chain-id", "31337", "--address", TOKEN, "--out", os.path.join(tmp, "p.json"),
+                        "--manifest-out", os.path.join(tmp, "m.json"), "--artifacts-dir", os.path.join(tmp, "art")]
+                rc, out, err = run_cli(argv, fake.marker_url)
+                self.assertEqual(rc, 0)
+                self.assertEqual(len(file_outputs(tmp)), 2 + len(os.listdir(os.path.join(tmp, "art"))))
+                self.assert_no_marker(out, err, tmp)
+                rc, out, err = run_cli(["--chain-id", "31337", "--address", TOKEN], fake.marker_url)  # packet on stdout
+                self.assertEqual(rc, 0)
+                self.assertIn('"rpc_host"', out)
+                self.assert_no_marker(out, err, tmp)
+
+    def test_failure_paths_write_no_part_of_the_url(self):
+        secret = f"/v2/{MARKER}?apikey={MARKER}"
+        failing = {
+            "unknown scheme": (f"ftp2://user:{MARKER}@127.0.0.1:9{secret}", None, 2),
+            "no scheme": (f"{MARKER}.example{secret}", None, 2),
+            "missing scheme with userinfo": (f"{MARKER}@127.0.0.1:8545/v2/x", None, 2),
+            "missing scheme with user and password": (f"rpcuser:{MARKER}@127.0.0.1:9/x", None, 2),
+            "missing scheme with a lowercase user": (f"{MARKER.lower()}:pw@127.0.0.1:9/x", None, 2),
+            "non-numeric port": (f"http://127.0.0.1:{MARKER}{secret}", None, 4),
+            "control character": (f"http://127.0.0.1:9/v2/{MARKER}\n?apikey={MARKER}", None, 4),
+            "unreachable host": (f"http://user:{MARKER}@127.0.0.1:9{secret}", None, 4),
+            "HTTP error status": (None, FakeRpc(standard_responses(), status=401), 4),
+            "JSON-RPC error that quotes the key": (None, FakeRpc({"eth_chainId": lambda _p: {"__error__": f"bad key {MARKER}"}}), 4),
+            "chain mismatch": (None, FakeRpc(standard_responses(chain_id=1)), 3),
+        }
+        for name, (url, fake, expected_rc) in failing.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                argv = ["--chain-id", "31337", "--address", TOKEN, "--timeout", "2", "--out", os.path.join(tmp, "p.json"),
+                        "--manifest-out", os.path.join(tmp, "m.json"), "--artifacts-dir", os.path.join(tmp, "art")]
+                if fake is None:
+                    rc, out, err = run_cli(argv, url)
+                else:
+                    with fake:
+                        rc, out, err = run_cli(argv, fake.marker_url)
+                self.assertEqual(rc, expected_rc, out + err)
+                if expected_rc == 2:
+                    self.assertIn("ETH_RPC_URL", err)
+                self.assert_no_marker(out, err, tmp)
+
+    def test_rpc_used_as_a_library_withholds_a_quoted_scheme(self):
+        # main() refuses such a URL; Rpc must still not quote it when a caller builds one directly.
+        rpc = tp.Rpc(f"{MARKER}@127.0.0.1:9/v2/x", timeout=1)
+        with self.assertRaises(tp.RpcError) as ctx:
+            rpc.call("eth_chainId", [])
+        self.assertNotIn(MARKER.lower(), str(ctx.exception).lower())
+        self.assertNotIn(MARKER.lower(), json.dumps(rpc.log).lower())
+
+    def test_each_secret_part_is_redacted_when_the_server_echoes_it(self):
+        # Each case puts a distinct secret in one part of the URL, and the server echoes only that secret.
+        # A scrubber that stops splitting the path, the query or the userinfo, or stops decoding
+        # percent-encoding, fails at least one case.
+        served = {
+            "path segment": ("/v2/PATHKEY-5c1d/x", ["PATHKEY-5c1d"]),
+            "query value": ("/v2/x?apikey=QUERYKEY-7a2e", ["QUERYKEY-7a2e"]),
+            "percent-encoded path segment": ("/v2/PCTKEY%7E3b9f", ["PCTKEY~3b9f", "PCTKEY%7E3b9f"]),
+        }
+        for name, (path, secrets) in served.items():
+            with self.subTest(name):
+                with FakeRpc({"eth_chainId": lambda _p, s=secrets[0]: {"__error__": f"invalid api key {s}"}}) as fake:
+                    rc, out, err = run_cli(["--chain-id", "31337", "--address", TOKEN], fake.url_for(path))
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn("<redacted>", out)  # the echo reached the output path
+                for secret in secrets:
+                    self.assertNotIn(secret, out + err)
+        # The server echoes the user information it received: the password, the user name, and the header value.
+        echoed_userinfo = {
+            "userinfo password": ("rpcuser", "USERPASS-4d8a"),
+            "userinfo user name": ("USERNAME-2e6c", ""),
+        }
+        for name, (user, password) in echoed_userinfo.items():
+            with self.subTest(name):
+                holder: dict = {}
+
+                def echo(_p, user=user, password=password):
+                    received = holder["fake"].headers[-1].get("authorization")
+                    return {"__error__": f"invalid credentials {user}:{password} ({received})"}
+
+                with FakeRpc({"eth_chainId": echo}) as fake:
+                    holder["fake"] = fake
+                    userinfo = f"{user}:{password}" if password else user
+                    rc, out, err = run_cli(["--chain-id", "31337", "--address", TOKEN], fake.url_with_userinfo(userinfo))
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn("<redacted>", out)
+                header = fake.headers[0].get("authorization")
+                self.assertIsNotNone(header, "no Authorization header reached the server")
+                for secret in [password or user, header, header.split(" ", 1)[1]]:
+                    self.assertNotIn(secret, out + err)
+
+    def test_userinfo_is_sent_as_basic_authorization_and_never_written(self):
+        # cast sends user information as an HTTP Basic header and keeps it out of the host name. urllib alone
+        # would put "user:password@host" into the name it resolves, so no request would reach the server.
+        cases = {
+            "user and password, percent-encoded": ("USER%40NAME-2e6c:PASS%3AWORD-4d8a",
+                                                   "USER@NAME-2e6c:PASS:WORD-4d8a",
+                                                   ["USER%40NAME-2e6c", "USER@NAME-2e6c", "PASS%3AWORD-4d8a", "PASS:WORD-4d8a"]),
+            "user without a password": ("USERONLY-7c3e", "USERONLY-7c3e:", ["USERONLY-7c3e"]),
+        }
+        for name, (userinfo, credentials, secrets) in cases.items():
+            with self.subTest(name), FakeRpc(standard_responses()) as fake, tempfile.TemporaryDirectory() as tmp:
+                argv = ["--chain-id", "31337", "--address", TOKEN, "--out", os.path.join(tmp, "p.json"),
+                        "--manifest-out", os.path.join(tmp, "m.json"), "--artifacts-dir", os.path.join(tmp, "art")]
+                rc, out, err = run_cli(argv, fake.url_with_userinfo(userinfo))
+                self.assertEqual(rc, 0, out + err)
+                token = base64.b64encode(credentials.encode()).decode()
+                self.assertTrue(fake.headers)
+                for headers in fake.headers:
+                    self.assertEqual(headers.get("authorization"), f"Basic {token}")
+                    self.assertEqual(headers.get("host"), f"127.0.0.1:{fake.server.server_address[1]}")
+                written = out + err + "".join(file_outputs(tmp).values())
+                self.assertIn('"rpc_host"', written)  # the packet reached an output
+                for secret in [*secrets, token]:
+                    self.assertNotIn(secret, written)
+
+    def test_misplaced_values_are_refused_without_echoing_them(self):
+        # argparse quotes unknown arguments and bad values in its errors; a misspelled flag or a
+        # positional URL would then print the key.
+        with FakeRpc(standard_responses()) as fake:
+            cases = {
+                "misspelled flag": ["--rpc_url", fake.marker_url, "--chain-id", "31337", "--address", TOKEN],
+                "misspelled flag with =": [f"--rpc_url={fake.marker_url}", "--chain-id", "31337", "--address", TOKEN],
+                "positional URL": [fake.marker_url, "--chain-id", "31337", "--address", TOKEN],
+                "URL as a choice": ["--mode", fake.marker_url, "--chain-id", "31337", "--address", TOKEN],
+                "URL as an integer": ["--chain-id", fake.marker_url, "--address", TOKEN],
+                "URL as the address": ["--chain-id", "31337", "--address", fake.marker_url],
+            }
+            for name, argv in cases.items():
+                with self.subTest(name):
+                    rc, out, err = run_cli(argv, fake.url)
+                    self.assertEqual(rc, 2)
+                    self.assertNotIn(MARKER.lower(), (out + err).lower())
+            self.assertEqual(fake.calls, [])
+        _rc, _out, err = run_cli(["--rpc_url", "x", "--chain-id", "1", "--address", TOKEN], None)
+        self.assertIn("--rpc_url", err)  # option names stay visible
+
+    def test_secret_in_a_json_rpc_error_key_is_redacted(self):
+        url = "http://127.0.0.1:9/v2/KEYINKEY-81f3"
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "denied",
+                                                                "data": {"KEYINKEY-81f3": "unknown key"}}}).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch("urllib.request.urlopen", lambda *_a, **_k: io.BytesIO(body)):
+                rc, out, err = run_cli(["--chain-id", "31337", "--address", TOKEN,
+                                        "--artifacts-dir", os.path.join(tmp, "art")], url)
+            self.assertEqual(rc, 4, out + err)
+            self.assertIn("unknown key", out)  # the payload reached the output
+            self.assertNotIn("KEYINKEY-81f3", out + err)
+            self.assertNotIn("KEYINKEY-81f3", "".join(file_outputs(tmp).values()))
+
+    def test_all_digit_secret_parts_are_redacted_but_the_port_stays(self):
+        url = "http://4096:31415926@127.0.0.1:8545/v2/27182818?key=16180339"
+        secrets = ["4096", "31415926", "27182818", "16180339"]
+        message = "rejected " + " ".join(secrets) + " at 127.0.0.1:8545 for v2"
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": message}}).encode()
+        with mock.patch("urllib.request.urlopen", lambda *_a, **_k: io.BytesIO(body)):
+            rc, out, err = run_cli(["--chain-id", "31337", "--address", TOKEN], url)
+        self.assertEqual(rc, 4, out + err)
+        for secret in secrets:
+            self.assertNotIn(secret, out + err)
+        self.assertIn("127.0.0.1:8545 for v2", out)  # the port and short tokens are not secrets
 
 
 if __name__ == "__main__":

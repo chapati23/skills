@@ -22,23 +22,34 @@ report. Build it first. Never analyze before it exists.
 
 ## Build it
 
+Set the endpoint in the environment as `ETH_RPC_URL`. The helper and `cast`
+read it from there. Never put the endpoint on a command line: many providers
+put the API key in the URL, and other users of the machine can read process
+arguments. The helper refuses `--rpc-url`.
+Set the variable without a command-line argument: source a file that only you
+can read (mode 600) and that holds `export ETH_RPC_URL=...`, or use the shell
+builtin `export`. An agent runtime can start each command in a new shell. Then
+source the file in each command that needs the endpoint.
+
 ```bash
-python3 "<skill-root>/scripts/target_packet.py" --rpc-url "$RPC_URL" \
+python3 "<skill-root>/scripts/target_packet.py" \
   --chain-id 4663 --address 0x<token> --symbol-hint ABC \
   --out packet.json --manifest-out manifest.json
 ```
 
-Exit codes: 0 built; 2 usage; 3 identity failure (chain mismatch or no code);
+Exit codes: 0 built; 2 usage, including a missing `ETH_RPC_URL`, one that is
+not an http(s) URL with a host, or a `--rpc-url` argument; 3 identity failure (chain mismatch or no code);
 4 transport failure (record as a coverage limitation and retry or switch RPC).
 
 Manual equivalent with Foundry:
 
 ```bash
-cast chain-id --rpc-url "$RPC_URL"
-cast block latest --json --rpc-url "$RPC_URL"          # number, hash, parentHash, timestamp
-cast code 0x<token> --block <n> --rpc-url "$RPC_URL" | cast keccak
-cast storage 0x<token> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc --block <n> --rpc-url "$RPC_URL"
-cast call 0x<token> "symbol()(string)" --block <n> --rpc-url "$RPC_URL"
+[ -n "$(printenv ETH_RPC_URL)" ] || echo 'ETH_RPC_URL is not exported or is empty: stop'
+cast chain-id
+cast block latest --json          # number, hash, parentHash, timestamp
+cast code 0x<token> --block <n> | cast keccak
+cast storage 0x<token> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc --block <n>
+cast call 0x<token> "symbol()(string)" --block <n>
 ```
 
 If `symbol()(string)` fails to decode, try `symbol()(bytes32)` and record the
@@ -80,7 +91,8 @@ Store beside the packet:
 - Raw artifacts: header JSON, runtime hex, storage words, call return data.
 - The post-read header re-check: the helper re-fetches the pinned block after
   the state reads and fails the packet if the hash changed (reorg).
-- The exact command lines with `$RPC_URL` left as a variable.
+- The exact command lines. They hold no endpoint, because `cast` reads it
+  from `ETH_RPC_URL`.
 
 Every finding cites an artifact path or a query from this record.
 

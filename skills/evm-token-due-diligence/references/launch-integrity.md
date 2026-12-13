@@ -22,10 +22,10 @@ Produce these evidence rows before you rate Surface E. Label each historical row
 Start from the target packet's deployment transaction. Confirm it, do not assume it.
 
 ```bash
-cast code "$TOKEN" --rpc-url "$RPC_URL" --block "$LAUNCH_BLOCK" | head -c 20
-cast tx "$DEPLOY_TX" --rpc-url "$RPC_URL"
-cast receipt "$DEPLOY_TX" --rpc-url "$RPC_URL"
-cast receipt "$DEPLOY_TX" --rpc-url "$RPC_URL" --json | jq '.logs[] | {address, topics, data}'
+cast code "$TOKEN" --block "$LAUNCH_BLOCK" | head -c 20
+cast tx "$DEPLOY_TX"
+cast receipt "$DEPLOY_TX"
+cast receipt "$DEPLOY_TX" --json | jq '.logs[] | {address, topics, data}'
 ```
 
 Read every log in the deployment receipt. A launchpad emits the token creation, the first mint, the curve creation, and often the first buy in one transaction. Decode each log with a computed topic, then map the token flows.
@@ -37,8 +37,8 @@ Order the sequence by log index. Record it as: deploy, mint, allocation transfer
 An address is not proof of behavior. A runtime hash is.
 
 ```bash
-cast keccak "$(cast code "$FACTORY" --rpc-url "$RPC_URL" --block "$LAUNCH_BLOCK")"
-cast keccak "$(cast code "$CURVE"   --rpc-url "$RPC_URL" --block "$LAUNCH_BLOCK")"
+cast keccak "$(cast code "$FACTORY" --block "$LAUNCH_BLOCK")"
+cast keccak "$(cast code "$CURVE"   --block "$LAUNCH_BLOCK")"
 ```
 
 Verify: `cast codehash <address>` may exist in your Foundry version and returns `EXTCODEHASH` directly. Confirm the subcommand before you rely on it. The `cast code` plus `cast keccak` pair above works on every version.
@@ -74,7 +74,7 @@ A matching CREATE2 address proves the deployer, the salt, and the init code. It 
 Decode the launch calldata against the factory ABI. Record each parameter with its raw value and its human value.
 
 ```bash
-cast 4byte-decode "$(cast tx "$LAUNCH_TX" --rpc-url "$RPC_URL" input)"
+cast 4byte-decode "$(cast tx "$LAUNCH_TX" input)"
 cast decode-calldata "launch(address,uint256,uint256,uint24)" "$CALLDATA"
 ```
 
@@ -92,9 +92,9 @@ A manually supplied exception is a finding. Automatic behavior is context.
 Enumerate the exemption set at launch and at the pin.
 
 ```bash
-cast call "$TOKEN" "isExcludedFromFee(address)(bool)" "$ADDR" --rpc-url "$RPC_URL" --block "$LAUNCH_BLOCK"
+cast call "$TOKEN" "isExcludedFromFee(address)(bool)" "$ADDR" --block "$LAUNCH_BLOCK"
 cast logs "ExclusionSet(address indexed account, bool excluded)" --address "$TOKEN" \
-  --from-block "$LAUNCH_BLOCK" --to-block "$PIN_BLOCK" --rpc-url "$RPC_URL"
+  --from-block "$LAUNCH_BLOCK" --to-block "$PIN_BLOCK"
 ```
 
 Verify: exemption getter and event names differ per implementation. Read the runtime and the verified source of the target token to get the exact names. Do not assume `isExcludedFromFee`.
@@ -157,7 +157,7 @@ A sale needs execution evidence and pool or curve mechanics. Apply all four test
 4. The token leg matches the wallet's outflow in the same transaction.
 
 ```bash
-cast receipt "$TX" --rpc-url "$RPC_URL" --json | jq '.status, (.logs | length)'
+cast receipt "$TX" --json | jq '.status, (.logs | length)'
 cast sig-event "Swap(address,address,int256,int256,uint160,uint128,int24)"
 ```
 
@@ -194,8 +194,8 @@ Confirmation steps, required before use.
 ```bash
 cast sig-event "CurveBuy(address,address,uint256,uint256,uint256,uint256)"
 cast sig-event "TokenLaunched(address,address,address,address,uint256,uint256)"
-cast keccak "$(cast code 0x7ed598bcef8bd9edd8c97a195c6d13f40801ec7e --rpc-url "$RPC_URL" --block "$LAUNCH_BLOCK")"
-cast keccak "$(cast code "$CURVE" --rpc-url "$RPC_URL" --block "$LAUNCH_BLOCK")"
+cast keccak "$(cast code 0x7ed598bcef8bd9edd8c97a195c6d13f40801ec7e --block "$LAUNCH_BLOCK")"
+cast keccak "$(cast code "$CURVE" --block "$LAUNCH_BLOCK")"
 ```
 
 1. Compute every topic0 with `cast sig-event`. A listed hash is never authority.

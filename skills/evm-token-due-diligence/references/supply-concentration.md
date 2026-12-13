@@ -20,18 +20,18 @@ Produce these evidence rows before you rate Surface D. Bind every current-state 
 Read the runtime and the verified source before you count anything. The model decides which identity you can use.
 
 ```bash
-cast code "$TOKEN" --rpc-url "$RPC_URL" --block "$PIN_BLOCK" > "$OUT/runtime.hex"
+cast code "$TOKEN" --block "$PIN_BLOCK" > "$OUT/runtime.hex"
 cast keccak "$(cat "$OUT/runtime.hex")"
-cast call "$TOKEN" "totalSupply()(uint256)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$TOKEN" "decimals()(uint8)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$TOKEN" "totalSupply()(uint256)" --block "$PIN_BLOCK"
+cast call "$TOKEN" "decimals()(uint8)" --block "$PIN_BLOCK"
 ```
 
 Probe for the marker functions of each model. A revert does not prove that the selector is absent: an implemented function can revert on its arguments, on current state, on access control, or through a proxy. Treat a revert as unresolved. Confirm absence from the runtime selector scan (`token-controls.md` section 3) or from verified source before you classify the model.
 
 ```bash
-cast call "$TOKEN" "sharesOf(address)(uint256)" "$HOLDER" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$TOKEN" "getTotalShares()(uint256)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$TOKEN" "getPooledEthByShares(uint256)(uint256)" 1000000000000000000 --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$TOKEN" "sharesOf(address)(uint256)" "$HOLDER" --block "$PIN_BLOCK"
+cast call "$TOKEN" "getTotalShares()(uint256)" --block "$PIN_BLOCK"
+cast call "$TOKEN" "getPooledEthByShares(uint256)(uint256)" 1000000000000000000 --block "$PIN_BLOCK"
 ```
 
 Verify: `sharesOf`, `getTotalShares`, and `getPooledEthByShares` are the Lido-style names. Other rebasing tokens use `sharesOf` with a different pair, or `rebase`/`_gonsPerFragment`. Confirm the exact names against the runtime of the target token.
@@ -79,7 +79,7 @@ Read reflection or share state from storage when the getters are absent.
 
 ```bash
 cast index address "$HOLDER" 0                       # mapping slot for mapping at storage index 0
-cast storage "$TOKEN" "$(cast index address "$HOLDER" 0)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast storage "$TOKEN" "$(cast index address "$HOLDER" 0)" --block "$PIN_BLOCK"
 ```
 
 Verify: the storage index of `_rOwned`, `_tOwned`, or `shares` is contract specific. Confirm it from verified source or from a compiler storage layout. Do not guess the index.
@@ -102,7 +102,7 @@ while [ "$FROM" -le "$PIN_BLOCK" ]; do
   [ "$TO" -gt "$PIN_BLOCK" ] && TO=$PIN_BLOCK
   cast logs "Transfer(address indexed from, address indexed to, uint256 value)" \
     --address "$TOKEN" --from-block "$FROM" --to-block "$TO" \
-    --rpc-url "$RPC_URL" --json >> "$OUT/transfers.ndjson" || echo "GAP $FROM $TO" >> "$OUT/gaps.txt"
+    --json >> "$OUT/transfers.ndjson" || echo "GAP $FROM $TO" >> "$OUT/gaps.txt"
   FROM=$(( TO + 1 ))
 done
 ```
@@ -118,7 +118,7 @@ Rules for the replay.
 7. Compare replayed balances to `balanceOf` for at least the top 20 holders, every pool, every treasury, and every burn sink.
 
 ```bash
-cast call "$TOKEN" "balanceOf(address)(uint256)" "$ADDR" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$TOKEN" "balanceOf(address)(uint256)" "$ADDR" --block "$PIN_BLOCK"
 ```
 
 State the residual as an equation with a number:

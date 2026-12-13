@@ -26,10 +26,16 @@ workflow. Do not predict price. Do not emit a scanner-style score.
 ## Dependencies
 
 - Python 3.10+ (scripts are stdlib only).
-- An RPC endpoint for the requested chain, passed as `$RPC_URL`. Archive
+- An RPC endpoint for the requested chain, set in the environment as
+  `ETH_RPC_URL`. `cast` and `scripts/target_packet.py` read it from there.
+  Never put the endpoint on a command line. Many providers put the API key in
+  the URL, and other users of the machine can read process arguments. When
+  the variable is unset, `cast` does not report it and reads
+  `http://localhost:8545` instead. Check that it is exported and not empty first
+  (`references/chains.md` section 1). Archive
   capability is required for historical reads; probe it before relying on it.
 - `cast` and `anvil` (Foundry) are the documented CLI. Raw JSON-RPC works
-  without them; `references/*.md` give both forms.
+  without them; `references/*.md` name the JSON-RPC method behind key reads.
 - Optional: explorer or indexer APIs for discovery only.
 
 Never request or use real private keys or seed phrases. Never sign or
@@ -82,7 +88,7 @@ come from LP fees?" is focused: reconcile fee origin
 Build one frozen packet before any analysis (`references/target-packet.md`):
 
 ```bash
-python3 "<skill-root>/scripts/target_packet.py" --rpc-url "$RPC_URL" \
+python3 "<skill-root>/scripts/target_packet.py" \
   --chain-id <requested-chain-id> --address <requested-address> \
   [--symbol-hint <symbol>] --out packet.json --manifest-out manifest.json
 ```

@@ -71,10 +71,10 @@ Resolve the StateView address from the target packet, or from the chain's offici
 
 ```bash
 cast call "$STATE_VIEW" "getSlot0(bytes32)(uint160,int24,uint24,uint24)" "$POOL_ID" \
-  --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  --block "$PIN_BLOCK"
 
 cast call "$STATE_VIEW" "getLiquidity(bytes32)(uint128)" "$POOL_ID" \
-  --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  --block "$PIN_BLOCK"
 ```
 
 `getSlot0` returns sqrtPriceX96, tick, protocolFee, lpFee. A `sqrtPriceX96` of zero means the pool is not initialized at the pin. Treat that as a finding, not as an error.
@@ -91,7 +91,7 @@ The per-pool state root slot is `keccak256(abi.encode(poolId, POOLS_SLOT))`.
 ```bash
 STATE_SLOT=$(cast keccak "$(cast abi-encode 'f(bytes32,uint256)' "$POOL_ID" 6)")
 cast call "$POOL_MANAGER" "extsload(bytes32)(bytes32)" "$STATE_SLOT" \
-  --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  --block "$PIN_BLOCK"
 ```
 
 Verify: `POOLS_SLOT` is 6 in the reference `StateLibrary`. Confirm the value against the deployed PoolManager runtime before you rely on a raw read. If the derived slot0 disagrees with StateView, the slot constant is wrong.
@@ -186,7 +186,7 @@ Resolve the v4 Quoter from the target packet or the chain's official deployment 
 cast call "$V4_QUOTER" \
   "quoteExactInputSingle(((address,address,uint24,int24,address),bool,uint128,bytes))(uint256,uint256)" \
   "(($CURRENCY0,$CURRENCY1,$FEE,$TICK_SPACING,$HOOKS),$ZERO_FOR_ONE,$EXACT_AMOUNT,0x)" \
-  --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  --block "$PIN_BLOCK"
 ```
 
 Notes:

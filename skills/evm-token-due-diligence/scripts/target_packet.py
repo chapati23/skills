@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Build the frozen target packet for one token from raw JSON-RPC (stdlib only).
 
-  python3 target_packet.py --rpc-url "$RPC_URL" --chain-id 4663 --address 0x... \
+  python3 target_packet.py --chain-id 4663 --address 0x... \
       [--block 123456] [--symbol-hint ABC] [--out packet.json] [--manifest-out manifest.json]
+
+The endpoint comes from the environment variable ETH_RPC_URL, which cast also reads.
+Many providers put the API key in the URL, and other users of the machine can read
+process arguments. The script therefore refuses --rpc-url and exits 2.
+A usage error names options but never echoes an argument value.
 
 What it does, in order:
   1. eth_chainId and compares it with --chain-id (mismatch => exit 3, packet still written).
@@ -13,7 +18,11 @@ What it does, in order:
   5. Re-fetches the pinned header and fails the packet if its hash changed during the reads.
   6. Writes the packet (with every raw RPC result under "queries"), optionally a manifest
      skeleton for validate_manifest.py, and optionally one artifact file per query.
-Credentials in the RPC URL are redacted to the host before anything is written.
+ETH_RPC_URL must start with http:// or https:// and name a host; otherwise the script exits 2.
+User information in the URL (user:password@) is sent as an HTTP Basic Authorization header,
+as cast sends it, and is removed from the URL that urllib receives.
+The RPC URL is redacted to its host and port in every output: stdout, stderr, the packet,
+the manifest and the artifact files. Error text that can quote the URL is withheld or redacted.
 No transaction is signed or broadcast. Failures of individual reads are recorded
 as coverage limitations, never as findings.
 """
@@ -21,9 +30,12 @@ as coverage limitations, never as findings.
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as dt
+import http.client
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -53,6 +65,7 @@ class RpcError(Exception):
 class Rpc:
     def __init__(self, url: str, timeout: float = 30.0) -> None:
         self.url = url
+        self._request_url, self._authorization = split_userinfo(url)
         self.timeout = timeout
         self.log: list[dict] = []
         self._id = 0
@@ -60,16 +73,22 @@ class Rpc:
     def call(self, method: str, params: list) -> object:
         self._id += 1
         body = json.dumps({"jsonrpc": "2.0", "id": self._id, "method": method, "params": params}).encode()
-        req = urllib.request.Request(self.url, data=body, headers={"content-type": "application/json"})
         try:
+            headers = {"content-type": "application/json"}
+            if self._authorization:
+                headers["authorization"] = self._authorization
+            req = urllib.request.Request(self._request_url, data=body, headers=headers)
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 payload = json.loads(resp.read().decode())
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            self.log.append({"method": method, "params": params, "error": f"transport: {exc}"})
-            raise RpcError(f"{method}: transport failure: {exc}") from exc
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError, http.client.HTTPException) as exc:
+            reason = describe_transport_error(exc, self.url)
+            self.log.append({"method": method, "params": params, "error": f"transport: {reason}"})
+            # from None: a chained traceback would print the original exception, which can quote the URL.
+            raise RpcError(f"{method}: transport failure: {reason}") from None
         if "error" in payload and payload["error"]:
-            self.log.append({"method": method, "params": params, "error": payload["error"]})
-            raise RpcError(f"{method}: {payload['error']}")
+            error = scrub_rpc_url(payload["error"], self.url)
+            self.log.append({"method": method, "params": params, "error": error})
+            raise RpcError(f"{method}: {error}")
         result = payload.get("result")
         digest = keccak256_hex(json.dumps(result, sort_keys=True).encode())
         self.log.append({"method": method, "params": params, "result": result, "result_keccak": digest})
@@ -88,12 +107,95 @@ class Rpc:
         return paths
 
 
+def split_userinfo(url: str) -> tuple[str, str | None]:
+    """Return url without its user information, and the Basic Authorization header value for it (None without it).
+
+    cast sends user information this way. urllib would keep it in the host name: the name would go to the
+    resolver, and through an https proxy into the CONNECT line. User and password are percent-decoded first.
+    """
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return url, None
+    userinfo, at, hostport = parts.netloc.rpartition("@")
+    if not at:
+        return url, None
+    stripped = urllib.parse.urlunsplit(parts._replace(netloc=hostport))
+    if not userinfo:
+        return stripped, None
+    user, _, password = userinfo.partition(":")
+    credentials = f"{urllib.parse.unquote(user)}:{urllib.parse.unquote(password)}"
+    return stripped, "Basic " + base64.b64encode(credentials.encode()).decode()
+
+
 def redact_rpc_url(url: str) -> str:
-    parsed = urllib.parse.urlparse(url)
-    host = parsed.hostname or "unknown-host"
+    try:
+        parsed = urllib.parse.urlparse(url)
+        host = parsed.hostname or "unknown-host"
+    except ValueError:  # malformed netloc: keep none of it
+        return "unknown-host"
+    try:
+        port = parsed.port
+    except ValueError:  # a non-numeric port can hold part of a secret
+        port = None
     if ":" in host:  # IPv6 literal: urlparse strips the brackets, the manifest format requires them
         host = f"[{host}]"
-    return f"{host}:{parsed.port}" if parsed.port else host
+    return f"{host}:{port}" if port else host
+
+
+def _secret_parts(url: str) -> list[str]:
+    """Return the parts of url that can hold a secret, longest first. Scheme, host and a numeric port are left out."""
+    parts = {url}
+    port = ""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = parsed.hostname or ""
+    except ValueError:
+        parsed, host = None, ""
+    if parsed is not None:
+        userinfo, _, hostport = parsed.netloc.rpartition("@")
+        authorization = split_userinfo(url)[1]
+        if authorization:  # the header value a server can echo back
+            parts.update([authorization, authorization.split(" ", 1)[1]])
+        parts.update([userinfo, *userinfo.split(":"), parsed.path, *parsed.path.split("/"),
+                      parsed.query, *parsed.query.replace("=", "&").split("&"), parsed.fragment])
+        if not hostport.endswith("]") and ":" in hostport:
+            parts.add(hostport.rpartition(":")[2])
+            port = hostport.rpartition(":")[2]
+    parts |= {urllib.parse.unquote(p) for p in parts}
+    # An all-digit part can be a numeric key or password; only the numeric port is not a secret.
+    keep = {p for p in parts if len(p) >= 4 and p != host and not (p == port and p.isdigit())}
+    return sorted(keep, key=len, reverse=True)
+
+
+def scrub_rpc_url(value: object, url: str) -> object:
+    """Replace every secret-bearing part of url in value; strings in dicts and lists, and dict keys, are scrubbed too."""
+    if isinstance(value, dict):
+        return {scrub_rpc_url(k, url): scrub_rpc_url(v, url) for k, v in value.items()}
+    if isinstance(value, list):
+        return [scrub_rpc_url(v, url) for v in value]
+    if not isinstance(value, str):
+        return value
+    for part in _secret_parts(url):
+        value = value.replace(part, "<redacted>")
+    return value
+
+
+def describe_transport_error(exc: BaseException, url: str) -> str:
+    """Describe a transport failure without the endpoint URL. Only the redacted host may appear."""
+    if isinstance(exc, urllib.error.HTTPError):
+        text = f"HTTP status {exc.code}"
+    elif isinstance(exc, urllib.error.URLError):
+        reason = exc.reason
+        if isinstance(reason, BaseException):
+            text = f"{type(reason).__name__}: {reason}"
+        else:  # a string reason such as "unknown url type: ..." quotes the URL, lowercased past the scrubber
+            text = f"URLError for the endpoint at {redact_rpc_url(url)} (message withheld: it can quote the URL)"
+    elif isinstance(exc, (OSError, json.JSONDecodeError, UnicodeDecodeError)):
+        text = f"{type(exc).__name__}: {exc}"
+    else:  # ValueError, http.client.InvalidURL and similar quote the URL or parts of it
+        text = f"{type(exc).__name__} for the endpoint at {redact_rpc_url(url)} (message withheld: it can quote the URL)"
+    return str(scrub_rpc_url(text, url))
 
 
 def _hex_to_int(value: object) -> int:
@@ -321,9 +423,29 @@ def manifest_skeleton(packet: dict, mode: str) -> dict:
     }
 
 
+class _ValueFreeParser(argparse.ArgumentParser):
+    """An argument parser whose errors never echo an argument value: a misplaced value can be the endpoint URL."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        withheld = "values are not shown because one can hold the endpoint URL; see --help"
+        if message.startswith("the following arguments are required:"):  # option names only
+            pass
+        elif message.startswith("unrecognized arguments:"):
+            names = [m.group(0) for token in message.split()[2:]
+                     if (m := re.match(r"-{1,2}[A-Za-z][A-Za-z0-9_-]*", token))]
+            message = f"unrecognized arguments{' (options: ' + ', '.join(names) + ')' if names else ''}; {withheld}"
+        elif message.startswith("argument ") and ": " in message:  # "argument --mode: invalid choice: 'x' ..."
+            message = f"{message.split(': ', 1)[0]}: invalid or missing value; {withheld}"
+        else:
+            message = f"the arguments could not be parsed; {withheld}"
+        self.exit(2, f"{self.prog}: error: {message}\n")
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--rpc-url", default=os.environ.get("RPC_URL"), help="JSON-RPC endpoint (or env RPC_URL)")
+    parser = _ValueFreeParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    # Defined only to refuse it, and hidden from the usage text: an unknown option would make argparse echo
+    # the URL in its error message.
+    parser.add_argument("--rpc-url", help=argparse.SUPPRESS)
     parser.add_argument("--chain-id", type=int, required=True, help="the chain the user requested")
     parser.add_argument("--address", required=True, help="the exact token contract address the user requested")
     parser.add_argument("--block", type=int, help="pin to this block instead of latest")
@@ -334,17 +456,30 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", default="broad", choices=["focused", "broad", "formal"])
     parser.add_argument("--timeout", type=float, default=30.0)
     args = parser.parse_args(argv)
-    if not args.rpc_url:
-        print("error: --rpc-url or RPC_URL is required", file=sys.stderr)
+    if args.rpc_url is not None:
+        print("error: --rpc-url is refused because other users can read process arguments; "
+              "set the endpoint in the environment variable ETH_RPC_URL", file=sys.stderr)
+        return 2
+    rpc_url = os.environ.get("ETH_RPC_URL", "")
+    if not rpc_url:
+        print("error: set the JSON-RPC endpoint in the environment variable ETH_RPC_URL", file=sys.stderr)
+        return 2
+    try:
+        parsed = urllib.parse.urlsplit(rpc_url)
+        usable = parsed.scheme in ("http", "https") and bool(parsed.netloc)
+    except ValueError:
+        usable = False
+    if not usable:  # urllib would quote the start of the value in its error, userinfo included
+        print("error: ETH_RPC_URL must be an http:// or https:// URL with a host; its value is not shown", file=sys.stderr)
         return 2
     if not is_hex_address(args.address):
-        print(f"error: --address must be a 0x-prefixed 40-hex address, got {args.address!r}", file=sys.stderr)
+        print("error: --address must be a 0x-prefixed 40-hex address; the value is not shown", file=sys.stderr)
         return 2
-    rpc = Rpc(args.rpc_url, args.timeout)
+    rpc = Rpc(rpc_url, args.timeout)
     try:
         packet = build_packet(rpc, args.chain_id, args.address.lower(), args.block, args.symbol_hint)
     except RpcError as exc:
-        print(json.dumps({"error": str(exc), "rpc_host": redact_rpc_url(args.rpc_url), "kind": "coverage_limitation"}, indent=2))
+        print(json.dumps({"error": str(exc), "rpc_host": redact_rpc_url(rpc_url), "kind": "coverage_limitation"}, indent=2))
         return 4
     if args.artifacts_dir:
         packet["artifacts"] = rpc.write_artifacts(args.artifacts_dir)

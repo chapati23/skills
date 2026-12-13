@@ -45,7 +45,7 @@ Target packet (frozen, do not modify): <packet.json contents>
 Scope list: <manifest.scope>
 Your lane: <surface> using <skill-root>/references/<file>.md
 Write artifacts only under: <artifacts/lane-N/>
-RPC: $RPC_URL (do not print the URL; record the host only)
+RPC: read from ETH_RPC_URL in the environment (never pass or print the URL; record the host only)
 Return, as JSON: findings[] (ledger fields), checks[] (id, surface,
 description, status, evidence, reason), proposed_scope[] (address, chain_id,
 role, provenance, runtime_status, code_hash), limitations[] (kind,
