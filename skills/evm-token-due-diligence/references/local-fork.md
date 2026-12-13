@@ -38,14 +38,15 @@ cat > "$FORK_DIR/foundry.toml" <<'EOF'
 [rpc_endpoints]
 live = "${ETH_RPC_URL}"
 EOF
-cd "$FORK_DIR"
-anvil --fork-url live --fork-block-number "$PIN_BLOCK" --port 18545
+(cd "$FORK_DIR" && anvil --fork-url live --fork-block-number "$PIN_BLOCK" --port 18545)
 ```
 
 The quoted `'EOF'` stops the shell from expanding the variable. anvil expands
 it when it reads the file. anvil 1.9.0 reads `foundry.toml` only from the
 directory where it starts. It does not search parent directories, even inside a
-git repository. Delete `$FORK_DIR` when you discard the fork.
+git repository. The subshell starts anvil in `$FORK_DIR` and leaves your
+working directory unchanged, so later relative paths stay where they were.
+Delete `$FORK_DIR` when you discard the fork.
 
 An anvil that does not resolve the alias fails at start. anvil 1.9.0 started
 from another directory reports `failed to fetch network chain ID` and reads
@@ -57,9 +58,11 @@ holds no key or the machine has no other users.
 
 Set `FORK_RPC=http://127.0.0.1:18545` for every later command.
 
-Do not run the fork on port 8545. When `ETH_RPC_URL` is unset, `cast` does not
-report the missing variable: it reads `http://localhost:8545`. A live-chain
-command in a shell without the variable would then read the fork.
+Do not run the fork on port 8545. When `ETH_RPC_URL` is unset, `cast` reports
+nothing. It reads `eth_rpc_url` from a `foundry.toml` in the working directory
+or a parent directory, and otherwise `http://localhost:8545` (`chains.md`,
+section 1). A live-chain command in a shell without the variable could then
+read the fork.
 
 Two forks cannot share a port. Start a second fork at the same time on another
 free port, such as 18546, with `ETH_RPC_URL` set to that chain's endpoint. Set

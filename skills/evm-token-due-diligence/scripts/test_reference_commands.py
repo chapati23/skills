@@ -18,7 +18,7 @@ import unittest
 
 SKILL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FORK_PATH = "references/local-fork.md"
-ANVIL_LINE = 'anvil --fork-url live --fork-block-number "$PIN_BLOCK" --port 18545'
+ANVIL_LINE = '(cd "$FORK_DIR" && anvil --fork-url live --fork-block-number "$PIN_BLOCK" --port 18545)'
 TOML_LINE = 'live = "${ETH_RPC_URL}"'  # anvil expands it when it reads foundry.toml; the shell never does
 FORK_VALUE = '"$FORK_RPC"'
 
@@ -62,10 +62,10 @@ def line_violations(path: str, line: str) -> list[str]:
     found = []
     for value in RPC_URL_FLAG.findall(line):
         if value != FORK_VALUE:
-            found.append(f"--rpc-url with {value}: cast reads the live endpoint from ETH_RPC_URL")
+            found.append(f"--rpc-url with a value other than {FORK_VALUE}: cast reads the live endpoint from ETH_RPC_URL")
     for value in (v for cast in segments(line, "cast") for v in CAST_SHORT_FLAG.findall(cast)):
         if value != FORK_VALUE:
-            found.append(f"cast -r with {value}: cast reads the live endpoint from ETH_RPC_URL")
+            found.append(f"cast -r with a value other than {FORK_VALUE}: cast reads the live endpoint from ETH_RPC_URL")
     if BARE_RPC_URL.search(line):
         found.append("RPC_URL: the variable is ETH_RPC_URL")
     if ETH_RPC_URL_EXPANSION.search(line) and not (path == FORK_PATH and line.strip() == TOML_LINE):
@@ -157,6 +157,8 @@ class ReferenceCommandTests(unittest.TestCase):
                 self.assertTrue(violations("references/example.md", text))
         self.assertTrue(line_violations("references/example.md", ANVIL_LINE))  # pinned only in local-fork.md
         self.assertTrue(line_violations("references/example.md", TOML_LINE))
+        # The bare form would move the caller's working directory into the fork directory.
+        self.assertTrue(line_violations(FORK_PATH, 'anvil --fork-url live --fork-block-number "$PIN_BLOCK" --port 18545'))
         good = [
             'cast call "$TOKEN" "owner()(address)" --block "$PIN_BLOCK"',
             'cast rpc anvil_nodeInfo --rpc-url "$FORK_RPC"',
@@ -167,7 +169,8 @@ class ReferenceCommandTests(unittest.TestCase):
             "cast rpc web3_clientVersion",
             "SNAP=$(cast rpc evm_snapshot --rpc-url \"$FORK_RPC\")",
             'ETH_RPC_URL="$DEST_ETH_RPC_URL" cast block latest --json',
-            "[ -n \"$(printenv ETH_RPC_URL)\" ] || echo 'ETH_RPC_URL is not exported or is empty: stop'",
+            'if [ -n "$(printenv ETH_RPC_URL)" ]; then',
+            "  echo 'ETH_RPC_URL is not exported or is empty: stop'",
             "Do not use `curl` for RPC calls.",
             'rm -f "$FORK_DIR/foundry.toml"',
         ]
@@ -176,6 +179,20 @@ class ReferenceCommandTests(unittest.TestCase):
                 self.assertEqual(violations("references/example.md", text), [])
         self.assertEqual(line_violations(FORK_PATH, ANVIL_LINE), [])
         self.assertEqual(line_violations(FORK_PATH, TOML_LINE), [])
+
+    def test_messages_name_the_flag_but_not_its_value(self):
+        # A rejected value can be a credentialed URL; CI logs must not show it.
+        secret = "https://user:PW-5e1a@rpc.example/v2/KEY-5e1a?apikey=Q-5e1a"
+        for line in (f"cast chain-id --rpc-url {secret}", f'cast chain-id --rpc-url="{secret}"',
+                     f"cast chain-id -r {secret}", f"cast chain-id -r{secret}",
+                     f"anvil --fork-url {secret}", f"anvil -f {secret}"):
+            with self.subTest(line=line.split(" ", 2)[-1][:12]):
+                found = violations("references/example.md", line)
+                self.assertTrue(found)
+                for message in found:
+                    self.assertTrue(message.startswith("references/example.md:1: "), message)
+                    for part in ("PW-5e1a", "KEY-5e1a", "Q-5e1a", "rpc.example"):
+                        self.assertNotIn(part, message)
 
 
 if __name__ == "__main__":

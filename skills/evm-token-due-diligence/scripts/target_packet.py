@@ -21,8 +21,11 @@ What it does, in order:
 ETH_RPC_URL must start with http:// or https:// and name a host; otherwise the script exits 2.
 User information in the URL (user:password@) is sent as an HTTP Basic Authorization header,
 as cast sends it, and is removed from the URL that urllib receives.
-The RPC URL is redacted to its host and port in every output: stdout, stderr, the packet,
-the manifest and the artifact files. Error text that can quote the URL is withheld or redacted.
+What the script itself writes about the endpoint holds only its host and port: stdout, stderr,
+the packet, the manifest and the artifact files. Error text that can quote the URL is withheld
+or redacted. Raw RPC results are evidence with a digest; they are stored as the endpoint
+returned them, not redacted.
+Redirects are refused (exit 4): urllib would send the Authorization header to the new location.
 No transaction is signed or broadcast. Failures of individual reads are recorded
 as coverage limitations, never as findings.
 """
@@ -62,6 +65,19 @@ class RpcError(Exception):
     pass
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse every redirect: urllib would copy the Authorization header to the new location, also on another host.
+
+    The refused response then surfaces as an HTTPError with its 3xx status.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 class Rpc:
     def __init__(self, url: str, timeout: float = 30.0) -> None:
         self.url = url
@@ -78,7 +94,7 @@ class Rpc:
             if self._authorization:
                 headers["authorization"] = self._authorization
             req = urllib.request.Request(self._request_url, data=body, headers=headers)
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with _OPENER.open(req, timeout=self.timeout) as resp:
                 payload = json.loads(resp.read().decode())
         except (urllib.error.URLError, TimeoutError, OSError, ValueError, http.client.HTTPException) as exc:
             reason = describe_transport_error(exc, self.url)
@@ -144,7 +160,11 @@ def redact_rpc_url(url: str) -> str:
 
 
 def _secret_parts(url: str) -> list[str]:
-    """Return the parts of url that can hold a secret, longest first. Scheme, host and a numeric port are left out."""
+    """Return the parts of url that can hold a secret, longest first. Scheme, host and a numeric port are left out.
+
+    Each part is also returned percent-decoded, and with "+" decoded as a space, as a server can echo it.
+    A part shorter than four characters is not returned: replacing it would garble the text around it.
+    """
     parts = {url}
     port = ""
     try:
@@ -162,7 +182,7 @@ def _secret_parts(url: str) -> list[str]:
         if not hostport.endswith("]") and ":" in hostport:
             parts.add(hostport.rpartition(":")[2])
             port = hostport.rpartition(":")[2]
-    parts |= {urllib.parse.unquote(p) for p in parts}
+    parts |= {urllib.parse.unquote(p) for p in parts} | {urllib.parse.unquote_plus(p) for p in parts}
     # An all-digit part can be a numeric key or password; only the numeric port is not a secret.
     keep = {p for p in parts if len(p) >= 4 and p != host and not (p == port and p.isdigit())}
     return sorted(keep, key=len, reverse=True)
@@ -185,6 +205,8 @@ def describe_transport_error(exc: BaseException, url: str) -> str:
     """Describe a transport failure without the endpoint URL. Only the redacted host may appear."""
     if isinstance(exc, urllib.error.HTTPError):
         text = f"HTTP status {exc.code}"
+        if 300 <= exc.code < 400:  # the Location value can hold a secret; it is never shown
+            text += "; redirects are not followed"
     elif isinstance(exc, urllib.error.URLError):
         reason = exc.reason
         if isinstance(reason, BaseException):
@@ -466,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         parsed = urllib.parse.urlsplit(rpc_url)
-        usable = parsed.scheme in ("http", "https") and bool(parsed.netloc)
+        usable = parsed.scheme in ("http", "https") and bool(parsed.hostname)
     except ValueError:
         usable = False
     if not usable:  # urllib would quote the start of the value in its error, userinfo included

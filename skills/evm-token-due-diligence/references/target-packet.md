@@ -26,10 +26,10 @@ Set the endpoint in the environment as `ETH_RPC_URL`. The helper and `cast`
 read it from there. Never put the endpoint on a command line: many providers
 put the API key in the URL, and other users of the machine can read process
 arguments. The helper refuses `--rpc-url`.
-Set the variable without a command-line argument: source a file that only you
-can read (mode 600) and that holds `export ETH_RPC_URL=...`, or use the shell
-builtin `export`. An agent runtime can start each command in a new shell. Then
-source the file in each command that needs the endpoint.
+The user puts `export ETH_RPC_URL=...` into a file that only the user can read
+(mode 600). Or the user exports the variable in their own terminal before the
+session. An agent never types or prints the value. An agent sources the file
+where a command needs the endpoint (`references/chains.md`, section 1).
 
 ```bash
 python3 "<skill-root>/scripts/target_packet.py" \
@@ -44,12 +44,15 @@ not an http(s) URL with a host, or a `--rpc-url` argument; 3 identity failure (c
 Manual equivalent with Foundry:
 
 ```bash
-[ -n "$(printenv ETH_RPC_URL)" ] || echo 'ETH_RPC_URL is not exported or is empty: stop'
-cast chain-id
-cast block latest --json          # number, hash, parentHash, timestamp
-cast code 0x<token> --block <n> | cast keccak
-cast storage 0x<token> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc --block <n>
-cast call 0x<token> "symbol()(string)" --block <n>
+if [ -n "$(printenv ETH_RPC_URL)" ]; then
+  cast chain-id
+  cast block latest --json          # number, hash, parentHash, timestamp
+  cast code 0x<token> --block <n> | cast keccak
+  cast storage 0x<token> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc --block <n>
+  cast call 0x<token> "symbol()(string)" --block <n>
+else
+  echo 'ETH_RPC_URL is not exported or is empty: stop'
+fi
 ```
 
 If `symbol()(string)` fails to decode, try `symbol()(bytes32)` and record the

@@ -102,6 +102,47 @@ class FakeRpc:
         return f"http://127.0.0.1:{self.server.server_address[1]}/v2/{MARKER}?apikey={MARKER}"
 
 
+class RecordingServer:
+    """Answers every request with one status, extra headers and a JSON-RPC body; records each request."""
+
+    def __init__(self, status: int, headers: dict | None = None) -> None:
+        self.requests: list[tuple[str, str, dict[str, str]]] = []  # (method, path, lower-cased headers)
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def answer(self):
+                length = int(self.headers.get("content-length", "0"))
+                self.rfile.read(length)
+                outer.requests.append((self.command, self.path, {k.lower(): v for k, v in self.headers.items()}))
+                data = json.dumps({"jsonrpc": "2.0", "id": 1, "result": hex(31337)}).encode()
+                self.send_response(status)
+                for key, value in (headers or {}).items():
+                    self.send_header(key, value)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do_HEAD = answer
+
+        self.server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def url_for(self, path: str, userinfo: str = "") -> str:
+        return f"http://{userinfo + '@' if userinfo else ''}127.0.0.1:{self.server.server_address[1]}{path}"
+
+
 def run_cli(argv: list[str], rpc_url: str | None, extra_env: dict | None = None) -> tuple[int, str, str]:
     """Run main() with ETH_RPC_URL set to rpc_url (unset when None); return (exit code, stdout, stderr)."""
     env = {k: v for k, v in os.environ.items() if k != "ETH_RPC_URL"}
@@ -446,6 +487,36 @@ class RpcUrlSecrecyTests(unittest.TestCase):
                     self.assertIn("ETH_RPC_URL", err)
                 self.assert_no_marker(out, err, tmp)
 
+    def test_url_without_a_host_name_exits_2(self):
+        for url in ("http://:8545", f"http://user:{MARKER}@:8545/v2/{MARKER}"):
+            with self.subTest(url=url.replace(MARKER, "MARKER")), tempfile.TemporaryDirectory() as tmp:
+                rc, out, err = run_cli(["--chain-id", "31337", "--address", TOKEN,
+                                        "--out", os.path.join(tmp, "p.json")], url)
+                self.assertEqual(rc, 2, out + err)
+                self.assertIn("ETH_RPC_URL must be an http:// or https:// URL with a host", err)
+                self.assert_no_marker(out, err, tmp)
+
+    def test_redirects_are_refused_and_never_followed(self):
+        # urllib follows 301/302/303 by default and copies the Authorization header to the new location.
+        location_marker = "LOCATION-MARKER-61d0"
+        for status in (301, 302, 303, 307, 308):
+            with self.subTest(status=status), RecordingServer(200) as target, tempfile.TemporaryDirectory() as tmp:
+                location = target.url_for(f"/v2/{location_marker}?apikey={location_marker}")
+                with RecordingServer(status, {"location": location}) as first:
+                    argv = ["--chain-id", "31337", "--address", TOKEN, "--timeout", "2",
+                            "--out", os.path.join(tmp, "p.json"), "--artifacts-dir", os.path.join(tmp, "art")]
+                    rc, out, err = run_cli(argv, first.url_for(f"/v2/{MARKER}", userinfo=f"rpcuser:{MARKER}"))
+                self.assertEqual(target.requests, [], "the redirect was followed")
+                self.assertEqual(len(first.requests), 1)
+                header = first.requests[0][2].get("authorization")
+                self.assertIsNotNone(header, "no Authorization header reached the first server")
+                self.assertEqual(rc, 4, out + err)
+                self.assertIn(f"HTTP status {status}; redirects are not followed", out)
+                written = out + err + "".join(file_outputs(tmp).values())
+                for secret in (location, location_marker, header, header.split(" ", 1)[1]):
+                    self.assertNotIn(secret, written)
+                self.assert_no_marker(out, err, tmp)
+
     def test_rpc_used_as_a_library_withholds_a_quoted_scheme(self):
         # main() refuses such a URL; Rpc must still not quote it when a caller builds one directly.
         rpc = tp.Rpc(f"{MARKER}@127.0.0.1:9/v2/x", timeout=1)
@@ -462,6 +533,8 @@ class RpcUrlSecrecyTests(unittest.TestCase):
             "path segment": ("/v2/PATHKEY-5c1d/x", ["PATHKEY-5c1d"]),
             "query value": ("/v2/x?apikey=QUERYKEY-7a2e", ["QUERYKEY-7a2e"]),
             "percent-encoded path segment": ("/v2/PCTKEY%7E3b9f", ["PCTKEY~3b9f", "PCTKEY%7E3b9f"]),
+            "query value with a + the server decoded as a space": ("/v2/x?apikey=PLUS+KEY-3c7d",
+                                                                   ["PLUS KEY-3c7d", "PLUS+KEY-3c7d"]),
         }
         for name, (path, secrets) in served.items():
             with self.subTest(name):
@@ -546,7 +619,7 @@ class RpcUrlSecrecyTests(unittest.TestCase):
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "denied",
                                                                 "data": {"KEYINKEY-81f3": "unknown key"}}}).encode()
         with tempfile.TemporaryDirectory() as tmp:
-            with mock.patch("urllib.request.urlopen", lambda *_a, **_k: io.BytesIO(body)):
+            with mock.patch.object(tp._OPENER, "open", lambda *_a, **_k: io.BytesIO(body)):
                 rc, out, err = run_cli(["--chain-id", "31337", "--address", TOKEN,
                                         "--artifacts-dir", os.path.join(tmp, "art")], url)
             self.assertEqual(rc, 4, out + err)
@@ -559,7 +632,7 @@ class RpcUrlSecrecyTests(unittest.TestCase):
         secrets = ["4096", "31415926", "27182818", "16180339"]
         message = "rejected " + " ".join(secrets) + " at 127.0.0.1:8545 for v2"
         body = json.dumps({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": message}}).encode()
-        with mock.patch("urllib.request.urlopen", lambda *_a, **_k: io.BytesIO(body)):
+        with mock.patch.object(tp._OPENER, "open", lambda *_a, **_k: io.BytesIO(body)):
             rc, out, err = run_cli(["--chain-id", "31337", "--address", TOKEN], url)
         self.assertEqual(rc, 4, out + err)
         for secret in secrets:

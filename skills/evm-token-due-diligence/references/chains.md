@@ -11,15 +11,25 @@ Do this first, on every chain, in every session. The JSON-RPC method is
 `eth_chainId`; `cast rpc eth_chainId` sends it as a raw request.
 
 Confirm first that `ETH_RPC_URL` is exported and not empty. When it is unset,
-or set but not exported, `cast` does not report the missing variable: it reads
-`http://localhost:8545`, which can be a local fork. When it is empty, `cast`
-fails with `the RPC URL is empty`. In the test below, `printenv` takes the
-name of the variable as its argument, not the value.
+or set but not exported, `cast` reads another endpoint and reports nothing.
+`cast` 1.9.0 then reads `eth_rpc_url` from a `foundry.toml` in the working
+directory or a parent directory. Without such a file it reads
+`http://localhost:8545`, which can be a local fork. When the variable is empty,
+`cast` fails with `the RPC URL is empty`. In the test below, `printenv` takes
+the name of the variable as its argument, not the value. `cast` runs only
+when the test passes.
 
 ```bash
-[ -n "$(printenv ETH_RPC_URL)" ] || echo 'ETH_RPC_URL is not exported or is empty: stop'
-cast chain-id
+if [ -n "$(printenv ETH_RPC_URL)" ]; then
+  cast chain-id
+else
+  echo 'ETH_RPC_URL is not exported or is empty: stop'
+fi
 ```
+
+A runtime can start each command in a new shell. Then source the endpoint file
+at the start of every command that reads the live chain. A command without the
+variable reads another endpoint without an error.
 
 1. Compare the returned chain ID to the requested chain ID.
 2. Stop when they differ. Do not proceed with any read. Report the mismatch.

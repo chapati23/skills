@@ -30,9 +30,9 @@ workflow. Do not predict price. Do not emit a scanner-style score.
   `ETH_RPC_URL`. `cast` and `scripts/target_packet.py` read it from there.
   Never put the endpoint on a command line. Many providers put the API key in
   the URL, and other users of the machine can read process arguments. When
-  the variable is unset, `cast` does not report it and reads
-  `http://localhost:8545` instead. Check that it is exported and not empty first
-  (`references/chains.md` section 1). Archive
+  the variable is unset, `cast` reads another endpoint and reports nothing.
+  Check that it is exported and not empty first (`references/chains.md`
+  section 1). Archive
   capability is required for historical reads; probe it before relying on it.
 - `cast` and `anvil` (Foundry) are the documented CLI. Raw JSON-RPC works
   without them; `references/*.md` name the JSON-RPC method behind key reads.
