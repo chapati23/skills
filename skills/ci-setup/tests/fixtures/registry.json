@@ -61,8 +61,8 @@
     {"version": "1.57.1", "published": "2026-09-25T00:00:00Z"}
   ],
   "npm:markdownlint-cli2": [
-    {"version": "0.20.1", "published": "2026-10-10T00:00:00Z", "deprecated": true},
-    {"version": "0.20.0", "published": "2026-09-28T00:00:00Z"}
+    {"version": "0.24.2", "published": "2026-10-10T00:00:00Z", "deprecated": true},
+    {"version": "0.24.1", "published": "2026-09-28T00:00:00Z"}
   ],
   "npm:pnpm": [
     {"version": "10.24.0", "published": "2026-10-27T00:00:00Z"},

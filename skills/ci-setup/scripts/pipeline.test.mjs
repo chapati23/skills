@@ -104,6 +104,42 @@ function markdownlintBin() {
 }
 const MARKDOWNLINT = markdownlintBin();
 
+// The tool's version as [major, minor], or null. The `overrides` option needs 0.23.0.
+function markdownlintVersion() {
+  if (!MARKDOWNLINT) return null;
+  const r = spawnSync(MARKDOWNLINT, ['--help'], { encoding: 'utf8', env: MD_ENV, timeout: 30_000, killSignal: 'SIGKILL' });
+  const m = /^markdownlint-cli2 v(\d+)\.(\d+)/m.exec(r.stdout ?? '');
+  return m ? [Number(m[1]), Number(m[2])] : null;
+}
+const MD_VERSION = markdownlintVersion();
+const MD_NO_OVERRIDES = !MD_VERSION ? 'markdownlint-cli2 not on PATH'
+  : MD_VERSION[0] === 0 && MD_VERSION[1] < 23 ? 'markdownlint-cli2 older than 0.23.0 has no overrides' : false;
+
+// The rendered lint-docs task, run in a git copy of the fixture repo (links kept) with the rendered
+// config. `extra` files are added first; `unlink` turns that link into a real directory. The task is
+// run as mise runs it: `sh -c -e`.
+function lintDocsTask(c, p, label, extra = {}, { unlink = null } = {}) {
+  const dir = join(WORK, c.id, `lint-${label}`);
+  cpSync(fixtureRepo(c.fixture), dir, { recursive: true, verbatimSymlinks: true });
+  if (unlink) {
+    rmSync(join(dir, unlink));
+    cpSync(join(dir, '.agents', 'skills', 'demo'), join(dir, unlink), { recursive: true });
+  }
+  for (const [path, text] of Object.entries(extra)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  writeFileSync(join(dir, '.markdownlint-cli2.yaml'), p.files.get('.markdownlint-cli2.yaml'));
+  const env = { ...MD_ENV, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  spawnSync('git', ['init', '-q'], { cwd: dir, env });
+  spawnSync('git', ['add', '-A'], { cwd: dir, env });
+  const task = /\[tasks\.lint-docs\][^[]*?\nrun = '''([\s\S]*?)'''/.exec(p.files.get('mise.toml'))?.[1];
+  assert.ok(task, 'the rendered mise.toml has a lint-docs task');
+  const r = spawnSync('sh', ['-c', '-e', task], { cwd: dir, encoding: 'utf8', env, timeout: 120_000, killSignal: 'SIGKILL' });
+  return { status: r.status, text: `${r.stdout}${r.stderr}` };
+}
+const findings = (text, rule) => text.split('\n').filter((l) => l.includes(` ${rule}/`)).map((l) => l.split(':')[0]).sort();
+
 // Rewrites the ref of every uses: line, as a Dependabot bump of each action would.
 function bumpUsesRefs(text) {
   return text.replace(/^(\s*(?:-\s+)?uses:\s*)(\S+?)@\S+(\s*#.*)?$/gm,
@@ -157,6 +193,8 @@ const SUPPORTED = [
   { id: 'docs-private', fixture: 'docs-repo', facts: 'private-free', stack: 'docs-repo', layout: 'private-compact', src: 'scripts/ci-setup-probe.sh' },
   // Code with no supported manifest (TypeScript without package.json): --declared docs builds docs-repo.
   { id: 'docs-declared-code', fixture: 'code-no-manifest', facts: 'public-free', declared: 'docs', stack: 'docs-repo', layout: 'public-parallel', src: 'scripts/ci-setup-probe.sh' },
+  // A symlinked skill directory and a prompt file: the seeded Markdown lint reads each link target once.
+  { id: 'docs-links', fixture: 'docs-repo-links', facts: 'public-free', stack: 'docs-repo', layout: 'public-parallel', src: 'scripts/ci-setup-probe.sh', links: true },
   // One write collaborator besides the owner: discovery names it as the Agent account.
   { id: 'ts-pnpm-agent', fixture: 'ts-pnpm-app', facts: 'with-agent', stack: 'typescript', layout: 'public-parallel', src: 'src/ci-setup-probe.ts' },
 ].map((c) => ({ pinning: 'lockfile', ...c }));
@@ -363,6 +401,31 @@ for (const c of SUPPORTED) {
         { cwd: p.outDir, encoding: 'utf8', env: MD_ENV, timeout: 120_000, killSignal: 'SIGKILL' });
       assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
     });
+
+    if (c.links) {
+      const BAD = { '.agents/skills/demo/bad.md': '#Bad heading\n' };
+      test('the rendered lint-docs task passes the repo with a linked skill directory and prompt files', { skip: MD_NO_OVERRIDES }, () => {
+        const clean = lintDocsTask(c, p, 'clean');
+        assert.equal(clean.status, 0, clean.text);
+      });
+
+      test('a finding in the linked skill directory is reported once; a real directory in its place reports both', { skip: MD_NO_OVERRIDES }, () => {
+        const linked = lintDocsTask(c, p, 'linked', BAD);
+        assert.notEqual(linked.status, 0, linked.text);
+        assert.deepEqual(findings(linked.text, 'MD018'), ['.agents/skills/demo/bad.md']);
+        const real = lintDocsTask(c, p, 'real', { ...BAD, '.claude/skills/demo/bad.md': BAD['.agents/skills/demo/bad.md'] }, { unlink: '.claude/skills/demo' });
+        assert.notEqual(real.status, 0, real.text);
+        assert.deepEqual(findings(real.text, 'MD018'), ['.agents/skills/demo/bad.md', '.claude/skills/demo/bad.md']);
+      });
+
+      test('prompt files lose MD033 and MD040 only', { skip: MD_NO_OVERRIDES }, () => {
+        const bad = lintDocsTask(c, p, 'prompt', { 'prompts/loose.md': '# Loose\n\n#Bad heading\n\n<b>tag</b>\n' });
+        assert.notEqual(bad.status, 0, bad.text);
+        assert.deepEqual(findings(bad.text, 'MD018'), ['prompts/loose.md']);
+        assert.deepEqual(findings(bad.text, 'MD033'), []);
+        assert.deepEqual(findings(bad.text, 'MD040'), []);
+      });
+    }
 
     test('discover finds no edited owned file after every uses: ref changes', () => {
       const bumped = {};
