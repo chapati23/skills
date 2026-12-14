@@ -5,6 +5,8 @@
 # sidecars under .mise/locks/ with mise.toml: `mise install --locked` in CI needs all three.
 # uv installs Python and the project dependencies from uv.lock. The Python tools (ruff, the type
 # checker, pytest, pip-audit) are in a dependency group of pyproject.toml, so uv.lock pins them too.
+# Each task runs a tool with uv run and the same extras, groups and workspace members as install,
+# so the task works from a clean checkout, also before install and whichever group holds the tool.
 # Exception: the pyright package is a wrapper that downloads the checker from npm when it runs.
 min_version = "__MISE_VERSION__"
 
@@ -40,7 +42,7 @@ run = 'if [ -n "${SCAN_BASE:-}" ]; then git log -n 0 --remerge-diff "${SCAN_BASE
 
 [tasks.lint]
 description = "ruff: format check, then lint"
-run = ["uv run --locked ruff format --check", "uv run --locked ruff check"]
+run = ["__UV_RUN__ ruff format --check", "__UV_RUN__ ruff check"]
 
 [tasks.lint-docs]
 description = "Markdown lint (.markdownlint-cli2.yaml skips the paths that .gitignore ignores)"
@@ -54,11 +56,11 @@ run = "__TYPECHECK__"
 # Both test tasks accept that exit code; test-baseline catches deleted tests once it is seeded.
 [tasks.test]
 description = "Unit tests: every test without the integration marker"
-run = 'uv run --locked pytest -m "not integration" --junitxml=reports/junit-unit.xml || [ $? -eq 5 ]'
+run = '__UV_RUN__ pytest -m "not integration" --junitxml=reports/junit-unit.xml || [ $? -eq 5 ]'
 
 [tasks.test-integration]
 description = "Integration tests: the tests with the integration marker"
-run = 'uv run --locked pytest -m integration --junitxml=reports/junit-integration.xml || [ $? -eq 5 ]'
+run = '__UV_RUN__ pytest -m integration --junitxml=reports/junit-integration.xml || [ $? -eq 5 ]'
 
 [tasks.test-baseline]
 description = "Compare the JUnit reports with .github/ci/test-baseline.json"
@@ -76,7 +78,7 @@ description = "Dependency audit: pip-audit over the locked runtime dependencies 
 # pip-audit has no severity threshold: any advisory fails the task. To accept one advisory, add
 # --ignore-vuln <ID> to the pip-audit command below. mktemp gets a template, because macOS mktemp
 # without one ignores TMPDIR.
-run = '''f="$(mktemp "${TMPDIR:-/tmp}/ci-setup-audit.XXXXXX")"; trap 'rm -f "$f" "$f.all"' EXIT; uv export --frozen --format requirements.txt --no-default-groups --all-extras__AUDIT_ALL_PACKAGES__ --no-emit-workspace --no-emit-local --quiet --output-file "$f.all" && awk '{ sub(/\r$/, "") } /\\$/ { sub(/\\$/, ""); req = req $0; next } { req = req $0; sub(/^[ \t]+/, "", req); if (req != "" && req !~ /^#/) { if (req ~ /^[^ ;@=<>!~]+==[^ ;]/ && req ~ / --hash=/) print req; else { n = req; sub(/[ ;@=<>!~].*/, "", n); sub(/\[.*/, "", n); print "::warning title=audit::not audited: " n " has no hash or no == pin (a git or direct-URL source)" | "cat 1>&2" } } req = "" }' "$f.all" > "$f" && uv run --locked pip-audit --requirement "$f" --require-hashes --disable-pip --progress-spinner off'''
+run = '''f="$(mktemp "${TMPDIR:-/tmp}/ci-setup-audit.XXXXXX")"; trap 'rm -f "$f" "$f.all"' EXIT; uv export --frozen --format requirements.txt --no-default-groups --all-extras__AUDIT_ALL_PACKAGES__ --no-emit-workspace --no-emit-local --quiet --output-file "$f.all" && awk '{ sub(/\r$/, "") } /\\$/ { sub(/\\$/, ""); req = req $0; next } { req = req $0; sub(/^[ \t]+/, "", req); if (req != "" && req !~ /^#/) { if (req ~ /^[^ ;@=<>!~]+==[^ ;]/ && req ~ / --hash=/) print req; else { n = req; sub(/[ ;@=<>!~].*/, "", n); sub(/\[.*/, "", n); print "::warning title=audit::not audited: " n " has no hash or no == pin (a git or direct-URL source)" | "cat 1>&2" } } req = "" }' "$f.all" > "$f" && __UV_RUN__ pip-audit --requirement "$f" --require-hashes --disable-pip --progress-spinner off'''
 
 [tasks.lint-workflows]
 description = "Workflow lint: actionlint and zizmor__LOCK_VERIFY_DESCRIPTION__"

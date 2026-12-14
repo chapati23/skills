@@ -12,7 +12,8 @@
 //   default      Read changed paths and print Change flags. Paths come from stdin, or from
 //                `git diff --name-only -z --no-renames BASE...HEAD` when --base and --head
 //                are given. A rename counts as a delete plus an add. With --stdin, --base SHA
-//                names the base of the diff on stdin; `requires` then reads its files too.
+//                names the base of the diff on stdin; `requires` then reads the files of the
+//                merge base of that SHA and HEAD too.
 //   --all        Print every flag true (push, schedule, workflow_dispatch).
 //   --local      Diff merge-base(REF, HEAD) against the working tree, plus untracked files.
 //                REF defaults to origin/HEAD, then origin/main. A missing REF acts like --all.
@@ -32,8 +33,10 @@
 // every flag true. `requires` applies last, also after a fail-open result, whenever the tracked
 // file list is known: a flag is forced false when no tracked file matches its patterns. For a
 // flag that `requires_base` lists (the flags that guard the stack, such as code and deps), only
-// when the stack is dormant on the base too. When a file of the base (the --base commit, or the
-// merge-base in --local mode) matches the patterns, the change removed the stack's required
+// when the stack is dormant on the base too. The base is the commit that the three-dot diff
+// starts from: the merge base of --base and the head (--head, or HEAD with --stdin), or the
+// merge-base in --local mode. When git cannot compute the merge base, the --base commit counts.
+// When a file of the base matches the patterns, the change removed the stack's required
 // files: the flag stays true, so its jobs still run (the install fails), and the Classifier
 // prints one ::warning per such flag on stderr that names the files. With no readable base
 // (--all, a fail-open result, stdin without --base), only the tracked files count.
@@ -307,6 +310,13 @@ export function trackedFiles(root) {
   } catch { return null; }
 }
 
+// The merge base of a base commit and a head (a SHA or HEAD), or null when git cannot compute it.
+export function mergeBase(root, base, head) {
+  const b = validBase(base);
+  if (!b || (head !== 'HEAD' && !validBase(head))) return null;
+  try { return validBase(git(root, ['merge-base', b, head]).trim()); } catch { return null; }
+}
+
 // Every path of a base commit, or null when git cannot read it.
 export function baseFiles(root, base) {
   const b = validBase(base);
@@ -518,8 +528,19 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
     base = '';
   } else {
     // The base of the diff: its files tell a removed stack from a dormant one (`requires`).
-    const baseTracked = root && base && !o.all ? baseFiles(root, base) : null;
-    if (root && base && !o.all && !baseTracked) io.stderr.write(`classify: cannot list the files of base ${escapeData(base)}; requires reads the head only\n`);
+    // A three-dot diff starts at the merge base of the base and the head, so the files come
+    // from that commit too. --local already gives the merge-base.
+    let filesBase = base;
+    if (root && base && !o.all && !o.local) {
+      const head = o.head && !o.stdin ? o.head : 'HEAD';
+      filesBase = mergeBase(root, base, head);
+      if (!filesBase) {
+        io.stderr.write(`classify: cannot compute the merge base of ${escapeData(base)} and ${escapeData(head)}; requires reads the files of base ${escapeData(base)}\n`);
+        filesBase = base;
+      }
+    }
+    const baseTracked = root && base && !o.all ? baseFiles(root, filesBase) : null;
+    if (root && base && !o.all && !baseTracked) io.stderr.write(`classify: cannot list the files of base ${escapeData(filesBase)}; requires reads the head only\n`);
     result = classifyPaths(paths, config, tracked, { all: Boolean(o.all), baseTracked });
   }
   if (result.reason && result.reason !== 'all') io.stderr.write(`classify: fail open (${escapeData(result.reason)})\n`);

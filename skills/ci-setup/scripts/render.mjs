@@ -27,13 +27,13 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codeownersMatcher } from '../assets/ci/classify.mjs';
-import { EXIT, MANIFEST_PATH, OWNED_WORKFLOWS, stackMigrationDeletes } from './lib/constants.mjs';
+import { EXIT, MANIFEST_PATH, OWNED_WORKFLOWS } from './lib/constants.mjs';
 import { checkInvariants } from './lib/invariants.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import {
   buildManifest, CODEOWNERS_END, CODEOWNERS_LOCATIONS, CODEOWNERS_START, findTokens, isCopiedAsset,
   mergeAgentsMd, mergeClaudeMd, mergeCodeowners, renderRepoFiles, requiredKeys as fileKeys,
-  resolveStack, STACK_SEEDED_FILES, stackTasks, stripCodeownersBlock, unavailableFeatures,
+  resolveStack, stackTasks, stripCodeownersBlock, unavailableFeatures,
 } from './lib/render-files.mjs';
 import { renderWorkflows, requiredKeys as workflowKeys } from './lib/render-workflows.mjs';
 
@@ -375,15 +375,6 @@ export async function runRender(args, deps, io) {
   if (plan.skipped.includes('mise.toml')) {
     const missing = missingMiseTasks(readFileSync(join(repoDir, 'mise.toml'), 'utf8'), stackTasks(rf.stack));
     decisions.push({ key: 'mise.toml', value: missing.length ? `kept the existing mise.toml; it lacks the tasks ${missing.join(', ')}` : 'kept the existing mise.toml; it defines every task', source: 'detected', needs_review: missing.length > 0 });
-  }
-  // An earlier run recorded another stack. Render keeps every seeded file that exists, so the
-  // files of the old stack would stay next to the new workflows.
-  const recorded = discovery.recorded_stack ?? null;
-  if (recorded && recorded !== rf.stack) {
-    const stale = STACK_SEEDED_FILES.filter((p) => plan.skipped.includes(p));
-    decisions.push(stale.length
-      ? { key: 'stack_migration', value: `.github/ci-setup.json records the stack ${recorded}, and this run builds ${rf.stack}; render kept ${stale.join(', ')} of the ${recorded} setup, which do not fit the ${rf.stack} workflows. Delete ${stackMigrationDeletes(recorded, stale).join(', ')} on the setup branch, then render again`, source: 'detected', needs_review: true }
-      : { key: 'stack_migration', value: `the stack changes from ${recorded} to ${rf.stack}; no seeded file of the ${recorded} setup is left`, source: 'detected' });
   }
   const gitignore = readIfExists(join(repoDir, '.gitignore'));
   const ignoreMissing = gitignore == null ? [] : missingGitignoreEntries(gitignore, gitignoreEntries(rf.stack));

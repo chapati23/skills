@@ -121,14 +121,14 @@ test('python: the uv cache prune follows the cache-save rules', () => {
   assert.deepEqual(rulesAfter(moved, opts), ['cache']);
 });
 
-test('python: every Python tool in mise.toml runs through uv run --locked, and uv sync passes --locked', () => {
+test('python: every Python tool in mise.toml runs through uv run --locked with the install selection, and uv sync passes --locked', () => {
   const d = { ...discovery('python'), facts: {} };
   const errorsFor = (mise) => checkInvariants({ files: new Map([['mise.toml', mise]]), discovery: d }).errors
     .filter((e) => e.rule === 'uv-locked').map((e) => e.message);
   const good = [
-    'run = "uv sync --locked --all-extras"',
-    'run = ["uv run --locked ruff format --check", "uv run --locked ruff check"]',
-    'run = \'uv run --locked pytest -m "not integration" || [ $? -eq 5 ]\'',
+    'run = "uv sync --locked --all-extras --all-groups"',
+    'run = ["uv run --locked --all-extras --all-groups ruff format --check", "uv run --locked --all-groups --all-extras ruff check"]',
+    'run = \'uv run --locked --all-extras --all-groups pytest -m "not integration" || [ $? -eq 5 ]\'',
     'description = "pytest and mypy are named here, outside a run line"',
   ].join('\n');
   assert.deepEqual(errorsFor(good), []);
@@ -137,6 +137,12 @@ test('python: every Python tool in mise.toml runs through uv run --locked, and u
   assert.equal(errorsFor('run = ["uv run --locked ruff format --check", "uv run --frozen ruff check"]').length, 1);
   assert.equal(errorsFor('run = "uv sync --all-extras"').length, 1);
   assert.equal(errorsFor('run = "uv sync --locked && pytest"').length, 1);
+  // uv run alone syncs only the default groups: a tool in another group or a workspace member is
+  // missing until install runs. Each uv run passes the flags of the install task's uv sync.
+  const install = 'run = "uv sync --locked --all-extras --all-groups --all-packages"';
+  assert.equal(errorsFor(`${install}\nrun = "uv run --locked pytest"`).length, 1);
+  assert.equal(errorsFor(`${install}\nrun = "uv run --locked --all-extras --all-groups mypy ."`).length, 1);
+  assert.deepEqual(errorsFor(`${install}\nrun = "uv run --locked --all-packages --all-extras --all-groups mypy ."`), []);
   // uvx and uv tool run fetch a tool at run time, outside uv.lock.
   assert.equal(errorsFor('run = \'f=x; uvx pip-audit@2.10.1 --requirement "$f"\'').length, 1);
   assert.equal(errorsFor('run = "uvx ruff@0.17.5 check"').length, 1);

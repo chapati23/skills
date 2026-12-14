@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CI_OK_JOB, GATE_MAP, GITHUB_ACTIONS_APP_ID, JOBS, LAYOUTS, LOCK_EXTENSION, LOCK_PATH,
-  MANIFEST_SCHEMA, OWNED_WORKFLOWS, PROTECTED_PATHS, STACK_SEEDED_FILES, TIMEOUTS, stackMigrationDeletes,
+  MANIFEST_SCHEMA, OWNED_WORKFLOWS, PROTECTED_PATHS, TIMEOUTS,
 } from './constants.mjs';
 // One exec prefix per package manager for mise.toml, the workflows and the invariants.
 import { PM_EXEC } from './render-workflows.mjs';
@@ -18,9 +18,6 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 export const SKILL_ROOT = join(HERE, '..', '..');
 export const TEMPLATES_DIR = join(SKILL_ROOT, 'assets', 'templates', 'files');
 export const CI_ASSETS_DIR = join(SKILL_ROOT, 'assets', 'ci');
-
-// Seeded files whose content depends on the stack (constants.mjs).
-export { STACK_SEEDED_FILES };
 
 // Constants local to this module (not in constants.mjs).
 export const AGENTS_START = '<!-- ci-setup:start -->';
@@ -117,20 +114,29 @@ const PY_DEV_TOOLS = {
 // configures (discover sets facts.typecheck). The basedpyright and ty commands are the ones that
 // their documentation gives.
 const PY_TYPECHECK = {
-  mypy: { run: 'uv run --locked mypy .', description: 'Type check (mypy)' },
-  pyright: { run: 'uv run --locked pyright', description: 'Type check (pyright)' },
-  basedpyright: { run: 'uv run --locked basedpyright', description: 'Type check (basedpyright)' },
-  pyrefly: { run: 'uv run --locked pyrefly check', description: 'Type check (pyrefly)' },
-  ty: { run: 'uv run --locked ty check', description: 'Type check (ty)' },
+  mypy: { cmd: 'mypy .', description: 'Type check (mypy)' },
+  pyright: { cmd: 'pyright', description: 'Type check (pyright)' },
+  basedpyright: { cmd: 'basedpyright', description: 'Type check (basedpyright)' },
+  pyrefly: { cmd: 'pyrefly check', description: 'Type check (pyrefly)' },
+  ty: { cmd: 'ty check', description: 'Type check (ty)' },
 };
+
+// The extras, dependency groups and workspace members that the install task syncs. Every
+// `uv run` in mise.toml passes the same flags: `uv run` alone syncs only the default groups, so
+// a task that runs before `install` (the phase 6 test tasks, the nightly audit) would miss
+// a tool that a non-default group or a workspace member holds. devDependencies counts such a
+// tool as present, because uv.lock lists it.
+function uvSelection(facts) {
+  return `--all-extras --all-groups${facts.workspace ? ' --all-packages' : ''}`;
+}
 
 // PEP 503 name normalization: lower case, every run of "-", "_" and "." becomes "-".
 const normalizePyName = (name) => String(name).toLowerCase().replace(/[-_.]+/g, '-');
 
 // The package names of a uv.lock text. The tool reads uv.lock, not pyproject.toml: uv writes
 // uv.lock (one [[package]] entry with a name line each), while a regex over pyproject.toml also
-// matches a description, a comment or a [tool.*] table. A package in uv.lock is installed by the
-// install task, which syncs every extra and group.
+// matches a description, a comment or a [tool.*] table. A package in uv.lock is installed by
+// each task that runs a Python tool: each one syncs every extra and group (uvSelection).
 export function uvLockPackages(text) {
   const names = new Set();
   for (const m of String(text ?? '').matchAll(/^\[\[package\]\]\r?\nname = "([^"]+)"/gm)) names.add(normalizePyName(m[1]));
@@ -303,7 +309,7 @@ function context({ discovery, versions, options = {} }) {
   const migration = discovery.stack_migration;
   if (stack === 'docs-repo' && migration?.detected) {
     const to = migration.detected;
-    decisions.push({ key: 'stack_migration', value: `kept the recorded stack docs-repo; the repo now holds ${to} code that this version can check, and no job checks it yet. To build ${to} CI: on the setup branch delete ${stackMigrationDeletes('docs-repo').join(', ')}, run discover again with --declared ${to}, then render; render keeps a seeded file that exists, so without the deletions the ${to} workflows would call tasks that the docs-repo mise.toml does not define`, source: 'detected', needs_review: true });
+    decisions.push({ key: 'stack_migration', value: `.github/ci-setup.json records the stack docs-repo, and the repo now holds ${to} code; no job checks that code, and this version does not switch an existing setup to another stack (issue 14 in chapati23/skills)`, source: 'detected', needs_review: true });
   }
   let pmName = 'pnpm';
   let lint = null;
@@ -573,13 +579,15 @@ function renderMise(ctx) {
 
 function renderPythonMise(ctx, common) {
   const check = PY_TYPECHECK[ctx.typecheck];
+  const select = uvSelection(ctx.facts);
+  const uvRun = `uv run --locked ${select}`;
   ctx.decisions.push({ key: 'tests_empty', value: 'both test tasks pass when pytest collects no test (exit code 5): a repo with no tests yet passes the Gate; once seeded, test-baseline min_tests fails when tests are deleted', source: 'judgment' });
   ctx.decisions.push({ key: 'integration_marker', value: 'test-integration runs the tests marked integration (pytest -m integration) and test runs the rest; register the marker in the pytest config (markers = ["integration: ..."]) so that a strict-markers run accepts it', source: 'settled' });
   if (!ctx.existing.has('.python-version')) {
     ctx.decisions.push({ key: 'python_version', value: 'the repo has no .python-version: uv picks the newest managed Python that requires-python allows, so the Gate and CI can run different versions; commit one with uv python pin <version>', source: 'detected', needs_review: true });
   }
   if (ctx.facts.workspace) {
-    ctx.decisions.push({ key: 'uv_workspace', value: 'pyproject.toml declares a uv workspace: the install task syncs every member (--all-packages)', source: 'detected' });
+    ctx.decisions.push({ key: 'uv_workspace', value: 'pyproject.toml declares a uv workspace: the install task and each uv run in the tasks sync every member (--all-packages)', source: 'detected' });
   }
   return fill(readTemplate('mise.python.toml'), {
     ...common,
@@ -589,8 +597,9 @@ function renderPythonMise(ctx, common) {
     AUDIT_ALL_PACKAGES: ctx.facts.workspace ? ' --all-packages' : '',
     // --all-groups: devDependencies counts a tool that any dependency group names, so install
     // must sync every group, not only the default dev group.
-    INSTALL: `uv sync --locked --all-extras --all-groups${ctx.facts.workspace ? ' --all-packages' : ''}`,
-    TYPECHECK: check.run,
+    INSTALL: `uv sync --locked ${select}`,
+    UV_RUN: uvRun,
+    TYPECHECK: `${uvRun} ${check.cmd}`,
     TYPECHECK_DESCRIPTION: check.description,
   }, 'mise.toml');
 }

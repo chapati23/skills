@@ -412,11 +412,11 @@ describe('render: python', async () => {
     assert.match(mise, /^uv = "0\.13\.9"$/m);
     assert.match(mise, /run = "uv sync --locked --all-extras --all-groups"/);
     assert.match(mise, /^\[env\]\n(#.*\n)*UV_PYTHON_PREFERENCE = "only-managed"$/m);
-    assert.match(mise, /"uv run --locked ruff format --check", "uv run --locked ruff check"/);
-    assert.match(mise, /run = "uv run --locked mypy \."/);
-    assert.match(mise, /uv run --locked pytest -m "not integration" --junitxml=reports\/junit-unit\.xml \|\| \[ \$\? -eq 5 \]/);
-    assert.match(mise, /uv run --locked pytest -m integration --junitxml=reports\/junit-integration\.xml \|\| \[ \$\? -eq 5 \]/);
-    assert.match(mise, /uv run --locked pip-audit --requirement "\$f" --require-hashes --disable-pip --progress-spinner off'''/);
+    assert.match(mise, /"uv run --locked --all-extras --all-groups ruff format --check", "uv run --locked --all-extras --all-groups ruff check"/);
+    assert.match(mise, /run = "uv run --locked --all-extras --all-groups mypy \."/);
+    assert.match(mise, /uv run --locked --all-extras --all-groups pytest -m "not integration" --junitxml=reports\/junit-unit\.xml \|\| \[ \$\? -eq 5 \]/);
+    assert.match(mise, /uv run --locked --all-extras --all-groups pytest -m integration --junitxml=reports\/junit-integration\.xml \|\| \[ \$\? -eq 5 \]/);
+    assert.match(mise, /uv run --locked --all-extras --all-groups pip-audit --requirement "\$f" --require-hashes --disable-pip --progress-spinner off'''/);
     assert.match(mise, /uv export --frozen --format requirements\.txt --no-default-groups --all-extras --no-emit-workspace --no-emit-local/);
     assert.doesNotMatch(mise, /^run = .*(uvx|--strict|--no-dev)/m);
     assert.doesNotMatch(mise, /pnpm|npm exec|biome|vitest/);
@@ -440,14 +440,23 @@ describe('render: python', async () => {
     assert.equal(r.read('biome.json'), null);
     assert.equal(r.read('vitest.config.ts'), null);
   });
-  test('a dev tool in a dependency group other than dev is not listed, and install syncs every group', async () => {
-    // A tool that devDependencies skips is installed only when the install task syncs its group.
+  test('a dev tool in a dependency group other than dev is not listed, and every task syncs every group', async () => {
+    // A tool that devDependencies skips is installed only when the task syncs its group. Phase 6
+    // runs the test tasks before install, and the nightly audit never runs install, so each
+    // uv run passes the same selection as the install task's uv sync (workspace: every member).
     const grouped = '[project]\nname = "demo"\nversion = "0.1.0"\nrequires-python = ">=3.12"\n\n[dependency-groups]\ndev = ["ruff"]\ntest = ["pytest>=9"]\ntypes = ["mypy"]\naudit = ["pip-audit"]\n';
-    const p = await run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': grouped, 'uv.lock': uvLock('demo', 'ruff', 'pytest', 'mypy', 'pip-audit') } });
-    assert.equal(p.code, 0, p.stderr);
-    assert.deepEqual(p.report.dev_dependencies, []);
-    const install = /\[tasks\.install\][^[]*run = "([^"]*)"/.exec(p.read('mise.toml'))[1];
-    assert.ok(install.split(' ').includes('--all-groups'), install);
+    for (const workspace of [false, true]) {
+      const p = await run(discovery({ shape: 'python', facts: { workspace } }), [], { repoFiles: { 'pyproject.toml': grouped, 'uv.lock': uvLock('demo', 'ruff', 'pytest', 'mypy', 'pip-audit') } });
+      assert.equal(p.code, 0, p.stderr);
+      assert.deepEqual(p.report.dev_dependencies, []);
+      const mise = p.read('mise.toml');
+      const install = /^uv sync --locked (.*)$/.exec(miseTaskRun(mise, 'install')[0])?.[1];
+      assert.equal(install, `--all-extras --all-groups${workspace ? ' --all-packages' : ''}`);
+      const runs = ['lint', 'typecheck', 'test', 'test-integration', 'audit'].flatMap((t) => miseTaskRun(mise, t))
+        .flatMap((line) => [...line.matchAll(/uv run --locked ((?:--[a-z-]+ )*)(\S+)/g)]);
+      assert.deepEqual(runs.map((m) => m[2]), ['ruff', 'ruff', 'mypy', 'pytest', 'pytest', 'pip-audit']);
+      for (const m of runs) assert.equal(m[1].trim(), install, `${m[2]} (workspace ${workspace})`);
+    }
   });
   test('no .python-version is a needs_review decision; a committed one is not', async () => {
     assert.ok(r.report.decisions.some((x) => x.key === 'python_version' && x.needs_review && /uv python pin/.test(x.value)));
@@ -471,7 +480,7 @@ describe('render: python', async () => {
     const p = await run(discovery({ shape: 'python', facts: { typecheck: 'pyright', workspace: true, llm: true } }), [], { repoFiles: { 'pyproject.toml': pyproject } });
     assert.equal(p.code, 0, p.stderr);
     const mise = p.read('mise.toml');
-    assert.match(mise, /run = "uv run --locked pyright"/);
+    assert.match(mise, /run = "uv run --locked --all-extras --all-groups --all-packages pyright"/);
     assert.doesNotMatch(mise, /mypy/);
     assert.match(mise, /run = "uv sync --locked --all-extras --all-groups --all-packages"/);
     // The audit exports every member's dependencies, as install syncs every member.
@@ -491,7 +500,7 @@ describe('render: python', async () => {
     assert.match(d.value, /check_untyped_defs/);
   });
   test('basedpyright and ty are kept with their documented commands; mypy is not added', async () => {
-    for (const [tool, cmd] of [['basedpyright', 'uv run --locked basedpyright'], ['ty', 'uv run --locked ty check']]) {
+    for (const [tool, cmd] of [['basedpyright', 'uv run --locked --all-extras --all-groups basedpyright'], ['ty', 'uv run --locked --all-extras --all-groups ty check']]) {
       const p = await run(discovery({ shape: 'python', facts: { typecheck: tool } }), [], { repoFiles: { 'pyproject.toml': pyproject, 'uv.lock': uvLock('demo', 'pytest') } });
       assert.equal(p.code, 0, p.stderr);
       const mise = p.read('mise.toml');
@@ -1133,34 +1142,19 @@ describe('render: an existing .gitignore that lacks the test-output entries (F43
 
 describe('render: a re-run on a repo whose recorded stack differs (stack_migration)', async () => {
   const pyFiles = { 'pyproject.toml': '[project]\nname = "demo"\nrequires-python = ">=3.12"\n', 'uv.lock': uvLock('demo') };
-  test('discover kept docs-repo for python code: the decision says how to migrate', async () => {
+  test('discover kept docs-repo for python code: the decision says that no job checks it and that nothing switches', async () => {
     const disc = { ...discovery({ shape: 'docs-repo', declared: ['docs'], facts: { weak_languages: ['python'] } }), detected_shape: 'python',
       recorded_stack: 'docs-repo', stack_migration: { recorded: 'docs-repo', detected: 'python' } };
     const p = await run(disc, [], { repoFiles: pyFiles });
     assert.equal(p.code, 0, p.stderr);
     assert.equal(p.manifest.stack, 'docs-repo');
+    assert.doesNotMatch(p.read('.github/workflows/ci.yml'), /\n {2}test:/);
+    assert.ok(p.report.decisions.some((x) => x.key === 'unchecked_code' && x.needs_review && /python/.test(x.value)));
     const d = p.report.decisions.find((x) => x.key === 'stack_migration');
     assert.ok(d?.needs_review);
-    assert.match(d.value, /delete mise\.toml, \.github\/ci\/classify\.json, \.github\/ci\/classify\.fixtures\.json, \.github\/dependabot\.yml, mise\.lock, \.github\/ci\/lint-skills\.mjs, run discover/);
-    assert.match(d.value, /--declared python/);
-  });
-  test('a declared python stack over the docs-repo files names each seeded file that render kept', async () => {
-    const disc = { ...discovery({ shape: 'python' }), recorded_stack: 'docs-repo' };
-    const docsMise = '[tasks.lint-shell]\nrun = "true"\n';
-    const p = await run(disc, [], { repoFiles: { ...pyFiles, 'mise.toml': docsMise, '.github/ci/classify.json': '{}\n' } });
-    assert.equal(p.code, 0, p.stderr);
-    const d = p.report.decisions.find((x) => x.key === 'stack_migration');
-    assert.ok(d?.needs_review);
-    assert.match(d.value, /records the stack docs-repo, and this run builds python; render kept mise\.toml, \.github\/ci\/classify\.json of the docs-repo setup/);
-    // The same deletion list as the decision of a kept docs-repo stack.
-    assert.match(d.value, /Delete mise\.toml, \.github\/ci\/classify\.json, mise\.lock, \.github\/ci\/lint-skills\.mjs on the setup branch/);
-    // After the deletions, the decision only records the change.
-    const clean = await run(disc, [], { repoFiles: pyFiles });
-    const c = clean.report.decisions.find((x) => x.key === 'stack_migration');
-    assert.equal(c?.needs_review, undefined);
-    // The same stack as recorded: no decision.
-    const same = await run({ ...discovery({ shape: 'python' }), recorded_stack: 'python' }, [], { repoFiles: pyFiles });
-    assert.ok(!same.report.decisions.some((x) => x.key === 'stack_migration'));
+    assert.match(d.value, /records the stack docs-repo, and the repo now holds python code; no job checks that code/);
+    assert.match(d.value, /does not switch an existing setup to another stack \(issue 14/);
+    assert.doesNotMatch(d.value, /delete|--declared/i);
   });
 });
 
@@ -1405,7 +1399,7 @@ describe('render: the Python audit task leaves out requirements that pip-audit c
       assert.match(r.output, new RegExp(`^::warning title=audit::not audited: ${name} has no hash or no == pin`, 'm'), name);
     }
     const args = r.output.split('\n').find((l) => l.startsWith('ARGS: '));
-    assert.match(args, /^ARGS: run --locked pip-audit --requirement \S+ --require-hashes --disable-pip --progress-spinner off$/);
+    assert.match(args, /^ARGS: run --locked --all-extras --all-groups pip-audit --requirement \S+ --require-hashes --disable-pip --progress-spinner off$/);
     // A vulnerability still fails the task.
     assert.equal(runTask(miseTaskRun(p.read('mise.toml'), 'audit'), dir, { ...env, PIP_AUDIT_EXIT: '1' }).status, 1);
   });

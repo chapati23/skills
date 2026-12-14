@@ -564,14 +564,15 @@ test('declared docs: the manifest of an earlier run keeps the docs-repo stack', 
   assert.deepEqual(kept.declared_stack, ['docs']);
   assert.deepEqual(kept.stack_migration, { recorded: 'docs-repo', detected: 'typescript' });
   assert.equal(kept.recorded_stack, 'docs-repo');
-  // Declaring the detected stack switches to it.
-  const ts = discover({ repoDir: withPkg, facts: facts('public-free'), declared: 'typescript', now: NOW });
-  assert.equal(ts.shape, 'typescript');
-  assert.equal(ts.supported, true);
-  assert.deepEqual(ts.declared_stack, []);
-  assert.equal(ts.stack_migration, null);
-  assert.ok(ts.warnings.some((w) => /Declared stack typescript replaces the stack docs-repo/.test(w)));
-  assert.ok(!ts.warnings.some((w) => /--declared is ignored/.test(w)));
+  assert.ok(kept.warnings.some((w) => /does not switch an existing setup to another stack \(issue 14/.test(w)));
+  // Declaring the detected stack does not switch: --declared is ignored, as on every repo that is not empty.
+  for (const declared of ['typescript', 'docs']) {
+    const ts = discover({ repoDir: withPkg, facts: facts('public-free'), declared, now: NOW });
+    assert.equal(ts.shape, 'docs-repo', declared);
+    assert.equal(ts.stop, null, declared);
+    assert.deepEqual(ts.stack_migration, { recorded: 'docs-repo', detected: 'typescript' }, declared);
+    assert.ok(ts.warnings.some((w) => /^--declared is ignored: the repo is not empty \(shape typescript\)/.test(w)), declared);
+  }
 });
 
 test('declared docs: a python repo set up earlier as docs-repo keeps that stack on a re-run', (t) => {
@@ -583,7 +584,7 @@ test('declared docs: a python repo set up earlier as docs-repo keeps that stack 
     assert.equal(d.detected_shape, 'python', shape);
     assert.deepEqual(d.stack_migration, { recorded: 'docs-repo', detected: 'python' }, shape);
     assert.deepEqual(d.facts.weak_languages, ['python'], shape);
-    assert.equal(discover({ repoDir: dir, facts: facts('public-free'), declared: 'python', now: NOW }).shape, 'python', shape);
+    assert.equal(discover({ repoDir: dir, facts: facts('public-free'), declared: 'python', now: NOW }).shape, 'docs-repo', shape);
   }
 });
 
@@ -607,10 +608,10 @@ test('re-run: a repo built as docs-repo by detection keeps that stack when it ga
   assert.equal(d.detected_shape, 'python');
   assert.deepEqual(d.stack_migration, { recorded: 'docs-repo', detected: 'python' });
   assert.ok(d.warnings.some((w) => /built as docs-repo, because \.github\/ci-setup\.json records that stack/.test(w)));
-  assert.equal(discover({ repoDir: dir, facts: facts('public-free'), declared: 'python', now: NOW }).shape, 'python');
+  assert.equal(discover({ repoDir: dir, facts: facts('public-free'), declared: 'python', now: NOW }).shape, 'docs-repo');
 });
 
-test('re-run: a recorded typescript or python stack whose code is gone stops with the steps to switch', (t) => {
+test('re-run: a recorded typescript or python stack whose code is gone stops, and --declared does not switch it', (t) => {
   const py = { 'pyproject.toml': '[project]\nname = "x"\n', 'uv.lock': 'version = 1\n', 'src/x/__init__.py': '' };
   const cases = [
     ['typescript', py, 'python', 'python'],
@@ -625,13 +626,13 @@ test('re-run: a recorded typescript or python stack whose code is gone stops wit
     assert.equal(d.stop?.code, 'unsupported', recorded);
     assert.equal(d.docs_fallback, false, recorded);
     assert.match(d.unsupported_reason, new RegExp(`records the stack ${recorded}`), recorded);
-    assert.match(d.unsupported_reason, /delete mise\.toml, \.github\/ci\/classify\.json, \.github\/ci\/classify\.fixtures\.json, \.github\/dependabot\.yml, mise\.lock,/, recorded);
-    assert.match(d.unsupported_reason, new RegExp(`--declared ${declared}\\.$`), recorded);
-    // Declaring the detected stack switches to it.
+    assert.match(d.unsupported_reason, /does not switch an existing setup to another stack \(issue 14/, recorded);
+    assert.doesNotMatch(d.unsupported_reason, /delete|--declared/, recorded);
+    // Declaring the detected stack does not switch: the stop stands.
     const sw = discover({ repoDir: dir, facts: facts('public-free'), declared, now: NOW });
     assert.equal(sw.shape, detected, recorded);
-    assert.equal(sw.stop, null, recorded);
-    assert.ok(sw.warnings.some((w) => new RegExp(`Declared stack ${declared} replaces the stack ${recorded}`).test(w)), recorded);
+    assert.equal(sw.stop?.code, 'unsupported', recorded);
+    assert.ok(sw.warnings.some((w) => /^--declared is ignored: the repo is not empty/.test(w)), recorded);
   }
 });
 

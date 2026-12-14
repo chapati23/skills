@@ -281,16 +281,30 @@ function checkMiseToml(text, err, packageManager) {
   });
 }
 
-// Each Python tool in a run line must follow "uv run --locked", and uv sync must pass --locked.
+// The flags of the first `uv sync` in a run line other than --locked: the extras, groups and
+// workspace members that the install task syncs. null when no run line calls uv sync; then the
+// rule does not compare the flags.
+function syncSelection(text) {
+  const m = text.split('\n').filter((l) => /^\s*run\s*=/.test(l)).join('\n').match(/\buv sync\b([^"';&|\n]*)/);
+  return m ? m[1].trim().split(/\s+/).filter((f) => f && f !== '--locked').sort().join(' ') : null;
+}
+
+// Each Python tool in a run line must follow "uv run --locked" with the same selection flags as
+// the install task's uv sync: uv run alone syncs only the default groups, so a task that runs
+// before install would miss a tool in another group. uv sync must pass --locked.
 function checkPythonMise(text, err) {
   const file = 'mise.toml';
+  const selection = syncSelection(text);
   text.split('\n').forEach((line, n) => {
     if (!/^\s*run\s*=/.test(line)) return;
     for (const tool of PYTHON_TOOLS) {
       const re = new RegExp(`(^|[\\s"'\\[,;&|])${tool}(\\s|$|["'])`, 'g');
       for (const m of line.matchAll(re)) {
-        if (!/uv run --locked\s+$/.test(line.slice(0, m.index + m[1].length))) {
+        const run = /uv run --locked((?:\s+--[a-z][a-z-]*)*)\s+$/.exec(line.slice(0, m.index + m[1].length));
+        if (!run) {
           err('uv-locked', file, `${file}:${n + 1}: Python tool "${tool}" must run through uv run --locked`);
+        } else if (selection !== null && run[1].trim().split(/\s+/).filter(Boolean).sort().join(' ') !== selection) {
+          err('uv-locked', file, `${file}:${n + 1}: uv run of "${tool}" must pass the same flags as the install task's uv sync (${selection || 'none'})`);
         }
       }
     }

@@ -13,18 +13,6 @@ export const MANAGED_HEADER = '# Managed by ci-setup; see .github/ci-setup.json'
 // Only these files are hash-owned. Every other generated file is seeded once and then
 // belongs to the repo: humans and agents edit mise.toml, biome.json, AGENTS.md and the
 // baselines on purpose, so a hash mismatch there must never block a re-run.
-// Seeded files whose content depends on the stack. render keeps each one that exists, so a
-// change of stack needs them deleted first (decision stack_migration, discover stop).
-export const STACK_SEEDED_FILES = ['mise.toml', '.github/ci/classify.json', '.github/ci/classify.fixtures.json',
-  '.github/dependabot.yml'];
-
-// The files to delete on the setup branch before a change of stack away from `recorded`: the
-// seeded files (`seeded`, by default all of them), mise.lock, and the skill lint script that
-// only the docs-repo stack uses.
-export function stackMigrationDeletes(recorded, seeded = STACK_SEEDED_FILES) {
-  return [...seeded, 'mise.lock', ...(recorded === 'docs-repo' ? ['.github/ci/lint-skills.mjs'] : [])];
-}
-
 export const OWNED_WORKFLOWS = ['.github/workflows/ci.yml', '.github/workflows/nightly.yml'];
 
 export const SETUP_BRANCH = 'ci-setup/setup';

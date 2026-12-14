@@ -22,18 +22,19 @@
 // run wrote: shape docs-repo with declared_stack ["docs"]) then builds it as docs-repo.
 // detected_shape keeps the shape of the code, and that code's languages move to
 // facts.weak_languages, because no job checks them. A repo whose manifest records another
-// stack from an earlier run gets neither the offer nor the build. A repo whose manifest
-// records the docs-repo stack keeps it on a re-run, also when its code is now of a stack that
-// this version builds (stack_migration names both), until the user declares that stack. A
-// repo whose manifest records typescript or python and whose code is now of another supported
-// stack stops as unsupported with the steps to switch, until the user declares that stack.
+// stack from an earlier run gets neither the offer nor the build. A re-run keeps the stack that
+// the manifest records and never switches it; --declared does not change that. A repo whose
+// manifest records the docs-repo stack keeps it, also when its code is now of a stack that this
+// version builds (stack_migration names both). A repo whose manifest records typescript or
+// python and whose code is now of another supported stack stops as unsupported. This version
+// does not switch an existing setup to another stack (issue 14 in chapati23/skills).
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  EXIT, LAYOUTS, MANAGED_HEADER, MANIFEST_PATH, OWNED_WORKFLOWS, SUPPORTED_SHAPES, stackMigrationDeletes,
+  EXIT, LAYOUTS, MANAGED_HEADER, MANIFEST_PATH, OWNED_WORKFLOWS, SUPPORTED_SHAPES,
 } from './lib/constants.mjs';
 import { makeGh } from './lib/gh.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
@@ -747,27 +748,22 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
   const builtAsDocs = Boolean(manifest) && manifest.shape === 'docs-repo' && isDocsOnly(fromManifest);
   const docsDeclared = isDocsOnly(declaredList) || (declaredList.length === 0 && builtAsDocs);
   // An earlier run recorded a stack, and the repo now holds code of another stack that this
-  // version builds. A re-run keeps the recorded stack: render keeps every seeded file that
-  // exists (mise.toml, the Classifier config), so building the new stack over them mixes the two.
-  // The user switches by declaring the detected stack (--declared python; docs for docs-repo);
-  // render then names the seeded files to delete (decision stack_migration).
-  const declaredName = (s) => (s === 'docs-repo' ? 'docs' : s);
+  // version builds. A re-run keeps the recorded stack and never switches: render keeps every
+  // seeded file that exists (mise.toml, the Classifier config), so building the new stack over
+  // them would mix the two. --declared does not switch either.
   const stackDiffers = !tree.truncated && detectedShape !== 'empty' && supported && earlierStack !== null
     && earlierStack !== detectedShape;
-  const declaresDetected = declaredList.length === 1 && declaredList[0] === declaredName(detectedShape);
   // A recorded docs-repo stack can still be built: keep it.
-  const keepDocs = stackDiffers && earlierStack === 'docs-repo' && !declaresDetected;
-  // A recorded typescript or python stack cannot be built once its code is gone: stop, and say
-  // how to switch.
-  const keepStops = stackDiffers && earlierStack !== 'docs-repo' && !declaresDetected;
-  const switchesStack = stackDiffers && declaresDetected;
+  const keepDocs = stackDiffers && earlierStack === 'docs-repo';
+  // A recorded typescript or python stack cannot be built once its code is gone: stop.
+  const keepStops = stackDiffers && earlierStack !== 'docs-repo';
   let stackMigration = null;
   if (keepDocs) {
     stackMigration = { recorded: 'docs-repo', detected: detectedShape };
-    if (declaredList.length > 0 && !isDocsOnly(declaredList)) {
-      warnings.push(`--declared is ignored: only --declared docs or --declared ${detectedShape} applies to this repo`);
+    if (declaredList.length > 0) {
+      warnings.push(`--declared is ignored: the repo is not empty (shape ${detectedShape}), and the re-run keeps the stack docs-repo that ${MANIFEST_PATH} records`);
     }
-    warnings.push(`${MANIFEST_PATH} records the stack docs-repo, and the repo now holds ${detectedShape} code that this version can check. The re-run keeps docs-repo. To build ${detectedShape} CI, follow the needs_review decision stack_migration of render.`);
+    warnings.push(`${MANIFEST_PATH} records the stack docs-repo, and the repo now holds ${detectedShape} code. The re-run keeps docs-repo, and no job checks the ${detectedShape} code. This version does not switch an existing setup to another stack (issue 14 in chapati23/skills).`);
   }
   if ((docsFallback && docsDeclared) || keepDocs) {
     // The owner declared docs: build the docs-repo stack. The code stays in the repo with no
@@ -784,9 +780,7 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
     ({ supported, reason } = supportFor(shape, declaredStack, detected, { files: tree.files, packageManager: null }));
   } else {
     warnings.push(...foundWarnings);
-    if (switchesStack) {
-      warnings.push(`Declared stack ${declaredList[0]} replaces the stack ${earlierStack} that ${MANIFEST_PATH} records`);
-    } else if (detectedShape !== 'empty' && declaredList.length > 0) {
+    if (detectedShape !== 'empty' && declaredList.length > 0) {
       warnings.push(docsFallback
         ? `--declared is ignored: only --declared docs applies to a repo that is not empty (shape ${shape})`
         : `--declared is ignored: the repo is not empty (shape ${shape})`);
@@ -794,7 +788,7 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
   }
   if (keepStops) {
     supported = false;
-    reason = `${MANIFEST_PATH} records the stack ${earlierStack}, and the repo now holds ${detectedShape} code and no ${earlierStack} code. A re-run does not switch stacks on its own: render keeps every seeded file that exists, so ${detectedShape} workflows over the ${earlierStack} files would call tasks that do not exist. To build ${detectedShape} CI: on the setup branch delete ${stackMigrationDeletes(earlierStack).join(', ')}, then run discover again with --declared ${declaredName(detectedShape)}.`;
+    reason = `${MANIFEST_PATH} records the stack ${earlierStack}, and the repo now has the shape ${detectedShape} and no ${earlierStack} code. A re-run keeps the recorded stack and cannot build it. This version does not switch an existing setup to another stack (issue 14 in chapati23/skills).`;
   }
   // The stop names the docs option only while the repo is not built from it. An earlier stop
   // rule (archived, existing-ci, edited-owned-file) hides it: --declared docs does not clear those.
@@ -847,8 +841,8 @@ Reads the repo tree and the GitHub API facts and writes discovery.json.
 --declared LIST   Declared stack for an empty repo: typescript, docs, python, rust (rust stops).
                   For a repo with code that this version cannot build CI for, only
                   "docs": it builds the docs-repo stack, and no job checks the code.
-                  A re-run keeps the stack that the manifest records until --declared
-                  names the detected stack (for example python; docs for docs-repo).
+                  A re-run keeps the stack that the manifest records; --declared
+                  does not switch it.
 Exit: 0 ok, 1 failed, 2 bad usage, 3 a stop rule matched.`;
 
 function parseArgs(argv) {

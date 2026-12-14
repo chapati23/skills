@@ -395,6 +395,55 @@ test('CLI CI mode (--stdin --base): a stack that is dormant on the base too stay
   assert.doesNotMatch(r.stderr, /::warning/);
 });
 
+test('CLI diff modes: requires reads the files of the merge base, not of the base tip', (t) => {
+  // The branch splits before main adopts the Python stack. Its change of a source file is
+  // classified against the merge base, where the stack is dormant: no flag stays on.
+  const root = initRepo(t, ['README.md', 'src/demo/__init__.py']);
+  git(root, 'checkout', '-q', '-b', 'work');
+  write(root, 'src/demo/__init__.py', 'X = 1\n');
+  git(root, 'commit', '-q', '-am', 'change a source file');
+  const head = git(root, 'rev-parse', 'HEAD');
+  git(root, 'checkout', '-q', 'main');
+  write(root, 'pyproject.toml', '[project]\nname = "demo"\n');
+  write(root, 'uv.lock', 'version = 1\n');
+  git(root, 'add', '-A');
+  git(root, 'commit', '-q', '-m', 'adopt the stack');
+  const tip = git(root, 'rev-parse', 'HEAD');
+  git(root, 'checkout', '-q', 'work');
+  const off = { code: false, e2e: false, docs: false, workflows: false, deps: false };
+  const diff = runClassify(['--config', cfgPath('python'), '--base', tip, '--head', head], { cwd: root });
+  assert.equal(diff.status, 0, diff.stderr);
+  assert.deepEqual(JSON.parse(diff.stdout), off);
+  assert.equal(diff.stderr, '');
+  const stdin = runClassify(['--config', cfgPath('python'), '--stdin', '--base', tip], { cwd: root, input: 'src/demo/__init__.py\n' });
+  assert.deepEqual(JSON.parse(stdin.stdout), off);
+  assert.equal(stdin.stderr, '');
+  // A branch that splits after the adoption and removes pyproject.toml keeps the flag.
+  git(root, 'checkout', '-q', '-b', 'drop', tip);
+  git(root, 'rm', '-q', 'pyproject.toml');
+  git(root, 'commit', '-q', '-m', 'drop the manifest');
+  const dropped = runClassify(['--config', cfgPath('python'), '--base', tip, '--head', git(root, 'rev-parse', 'HEAD')], { cwd: root });
+  assert.equal(JSON.parse(dropped.stdout).code, true);
+  assert.match(dropped.stderr, /^::warning title=ci-setup::the code flag stays on: pyproject\.toml exists on the base/m);
+});
+
+test('CLI CI mode (--stdin --base): with no merge base, requires reads the files of the base tip and says so', (t) => {
+  // An unrelated base (a shallow clone gives the same) has no merge base with HEAD.
+  const root = initRepo(t, ['pyproject.toml', 'uv.lock', 'src/demo/__init__.py']);
+  const base = git(root, 'rev-parse', 'HEAD');
+  git(root, 'checkout', '-q', '--orphan', 'work');
+  git(root, 'rm', '-q', '--cached', 'pyproject.toml', 'uv.lock');
+  rmSync(join(root, 'pyproject.toml'));
+  rmSync(join(root, 'uv.lock'));
+  git(root, 'commit', '-q', '-m', 'unrelated history');
+  const r = runClassify(['--config', cfgPath('python'), '--stdin', '--base', base], { cwd: root, input: 'src/demo/__init__.py\n' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).code, true);
+  assert.match(r.stderr, new RegExp(`^classify: cannot compute the merge base of ${base} and HEAD; requires reads the files of base ${base}$`, 'm'));
+  assert.match(r.stderr, /^::warning title=ci-setup::the code flag stays on: pyproject\.toml exists on the base/m);
+  assert.doesNotMatch(r.stderr, /cannot list the files/);
+});
+
 test('CLI --local: removing package.json in the working tree keeps code on; stdout stays key=value', (t) => {
   const root = initRepo(t, ['package.json', 'pnpm-lock.yaml', 'README.md', 'src/a.ts']);
   git(root, 'checkout', '-q', '-b', 'work');

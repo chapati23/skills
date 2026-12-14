@@ -68,14 +68,13 @@ script takes `--help` and `--json`. Exit codes: 0 ok, 1 failed, 2 incomplete
 
 A re-run of `new` on a repo with skill-owned CI re-renders the files and opens
 a new Setup PR with the diff. The re-run keeps the stack that
-`.github/ci-setup.json` records, also when the detected stack differs, until
-the user declares the detected stack (`--declared <stack>`, `docs` for
-docs-repo). A recorded docs-repo stack is built again, with the
-`needs_review` decision `stack_migration` (see the docs-only bullets in
-"What this version supports"). A recorded `typescript` or `python` stack
-whose code is gone stops as `unsupported`; the reason names the files to
-delete on the setup branch and the `--declared` value that builds the new
-stack.
+`.github/ci-setup.json` records and never switches it, also when the
+detected stack differs. Discover ignores `--declared` on such a re-run, with a
+warning. A recorded docs-repo stack is built again, with the `needs_review`
+decision `stack_migration` (see the docs-only bullets in "What this version
+supports"). A recorded `typescript` or `python` stack whose code is gone
+stops as `unsupported`. This version does not switch an existing setup to
+another stack (issue 14 in chapati23/skills).
 
 ## What this version supports
 
@@ -114,7 +113,8 @@ stack.
   - On an empty repo, `docs` is the Declared stack, and the empty-repo
     question is not asked.
   - On a repo that is not empty and has a supported stack, discover ignores
-    `--declared docs` with a warning and the run builds the detected stack.
+    `--declared docs` with a warning and the run builds the detected stack
+    (the recorded docs-repo stack on a re-run; see the last bullet).
     Say that first in the confirmation in phase 3.
   - On a repo that an earlier run set up with another stack, discover does
     not offer or apply the docs option (`docs_fallback: false`). The stop
@@ -124,12 +124,12 @@ stack.
     `package.json`, or `pyproject.toml` with `uv.lock`), a re-run keeps
     the recorded docs-repo stack: render keeps every seeded file that exists,
     so new workflows over the docs-repo `mise.toml` and Classifier config
-    would call tasks that do not exist. Render adds the `needs_review`
-    decision `stack_migration`, which says how to migrate. Show it in the
-    confirmation. Build the new stack only when the user asks for it: delete
-    the seeded files that the decision names on the setup branch, then run
-    discover with `--declared <stack>`. When render still finds seeded files
-    of the recorded stack, `stack_migration` names them.
+    would call tasks that do not exist. No job checks the new code. As for
+    other unchecked code, its languages go to `facts.weak_languages`, and
+    render adds the `needs_review` decision `unchecked_code`. Render also
+    adds the `needs_review` decision `stack_migration`: it says that this
+    version does not switch an existing setup to another stack (issue 14 in
+    chapati23/skills). Show both decisions in the confirmation.
 
 See `references/later-stacks.md` for what is not built yet.
 
