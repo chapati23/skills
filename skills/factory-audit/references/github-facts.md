@@ -108,7 +108,14 @@ say which jobs run in that repository. Otherwise:
    `name:` value, or by its job id when the job has no `name:`. A matrix
    job adds its matrix values in parentheses, for example `build
    (ubuntu-latest)`. A job that a reusable workflow runs is named
-   `<caller job> / <called job>`.
+   `<caller job> / <called job>`. A `name:` of the form
+   `${{ <condition> && '<a>' || '<b>' }}`, with two string literals, gives
+   `<a>` when the condition is true and `<b>` otherwise. The ci-setup
+   skill writes this form for its `ci-ok` job:
+   `${{ (github.event.action == 'edited' && !github.event.changes.base) && 'no CI run (title or body edit)' || 'ci-ok' }}`.
+   The condition is true only for a title or body edit of a pull request,
+   and that run is not a CI run. So the check name of that job is
+   `ci-ok`.
 3. Compare that name with the required checks: the union of
    `rules.required_status_checks.checks` and
    `classic_protection.required_status_checks.checks`.
@@ -126,7 +133,8 @@ say which jobs run in that repository. Otherwise:
      same name from GitHub Actions does not satisfy that rule); a required
      check has `inexact: true` (the script cut or cleaned its name, so the
      name cannot support an exact match); a list of
-     required checks is unknown; the job name comes from an expression;
+     required checks is unknown; the job name comes from an expression
+     that step 2 does not resolve;
      or a required check is an aggregate job (for example "all checks
      passed") whose `needs:` you did not read. Also
      `cannot tell` when `rules.other_types` contains `workflows` or

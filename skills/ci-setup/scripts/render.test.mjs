@@ -248,6 +248,9 @@ describe('render: typescript, public layout, lockfile mode', async () => {
     assert.match(a, /Never run `gh actions-lock`/);
     assert.match(a, /`\[skip ci\]`/);
     assert.match(a, /gh run rerun <id>/);
+    // A base change keeps the head SHA, so the old ci-ok counts until the new run reports.
+    assert.match(a, /After a change of the PR's base branch, wait for the new run's `ci-ok`, or push to the PR, before you merge/);
+    assert.match(a, /`no CI run \(title or body edit\)` is not that run/);
     // --all skips a task whose flag the Classifier forces off; CODEOWNERS may live at the root
     // or in docs/ when render kept an existing file.
     assert.match(a, /`node \.github\/ci\/gate\.mjs --all`\. It skips a task whose Change flag the Classifier forces off/);

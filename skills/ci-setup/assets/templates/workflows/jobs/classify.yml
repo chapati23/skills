@@ -1,5 +1,6 @@
 classify:
   name: classify
+  if: ${{ !__PR_TEXT_EDIT__ }}
   runs-on: __RUNNER_LIGHT__
   timeout-minutes: __TIMEOUT_CLASSIFY__
   permissions:

@@ -9,12 +9,13 @@ Purpose: the rules that decide triggers, concurrency, Tiers, Change flags, CI-OK
 ```yaml
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   push:
     branches: [<default>]
   workflow_dispatch: {}
 ```
 
+- `edited` is there for a change of the base branch, for example a stacked PR that is retargeted to the default branch. GitHub sends only `edited` for it, so without the type the PR keeps the `ci-ok` result of its old base. A title or body edit also sends `edited`: see "Title and body edits" below.
 - Never put `paths`, `paths-ignore` or `branches` on `pull_request`. A skipped workflow leaves the required check Pending forever. A `branches` filter also gives no CI to the upper layers of a PR stack.
 - `push` runs only on the default branch. An unfiltered `push` runs a second time on every PR branch push.
 - Never use `pull_request_target`, `issue_comment`, `issues` or `discussion`. From 2026-12-02 GitHub blocks `pull_request_target` in all public repos.
@@ -26,14 +27,30 @@ on:
 
 ```yaml
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) }}
 ```
 
-- A new push to a PR cancels the older run of the same PR.
+- A new push to a PR, or a change of its base branch, cancels the older run of the same PR.
+- A title or body edit gets its own group (`github.run_id`) and cancels nothing.
 - Each push to the default branch gets its own group (`github.run_id`). No merge cancels another merge's run.
 - Every group name starts with `github.workflow`. Groups are shared across workflows.
 - `nightly.yml` uses `${{ github.workflow }}-${{ github.run_id }}` and `cancel-in-progress: false`.
+
+## Title and body edits
+
+`(github.event.action == 'edited' && !github.event.changes.base)` is true for an `edited` event that does not change the base branch. GitHub puts `changes.base` in the payload only when the base branch changes. On such an edit:
+
+- The run uses its own concurrency group, so it does not cancel the running run of the PR.
+- The flags job (`classify`; private layout: `check`) has `if: ${{ !(...) }}` and skips. Every other job needs it, so every other job skips too.
+- `ci-ok` runs (`if: always()`) under the name `no CI run (title or body edit)`, and its evaluate step skips. The run adds no `ci-ok` result to the head commit, so the last real result stays the required check. The trusted-author step still runs, so on a PR from an untrusted fork the renamed check fails, as `ci-ok` does.
+- `ci-ok` is renamed, not skipped: GitHub reports a skipped job as a success, and it does not evaluate the name of a skipped job.
+- The skipped jobs still add skipped check runs under their own names. None of them is required.
+- These skipped check runs replace the earlier per-job results in `gh pr checks` and in the pull request view. Take the verdict from `ci-ok` or from the run itself (`gh run view`).
+
+A change of the base branch starts a full run, like a push to the PR: every job, with the diff against the new base. It differs from a push in one way: the head SHA stays the same. The old `ci-ok` result stays on that SHA until the new run reports its `ci-ok`. That happens only after every job that `ci-ok` needs has ended (`e2e`: up to 30 minutes). If the old run passed, the ruleset can accept the old green `ci-ok` during that time. This applies also when GitHub retargets a stacked PR after its parent merges. After a base change, wait for the new run's `ci-ok`, or push to the PR, before you merge.
+
+A base change that cancels a running run on the same SHA adds a second `ci-ok` result: the cancelled run's `ci-ok` (`if: always()`) can still report a result that does not pass. So a base change is correct only if the ruleset evaluates the newest `ci-ok` on a SHA. `validation.md` lists this as unproven.
 
 ## Tiers
 
@@ -67,7 +84,7 @@ concurrency:
 
 ## CI-OK
 
-- Job id and `name:` are the literal `ci-ok`. It has `if: always()` and `needs:` lists every other job.
+- The job id is `ci-ok`. Its `name:` evaluates to `ci-ok` on every event except a title or body edit (see "Title and body edits"). It has `if: always()` and `needs:` lists every other job.
 - It passes when every needed job passed, or was skipped because its flag output is exactly `"false"` (or, for `e2e`, the PR is a draft and the `e2e` flag is `"true"`). A missing or malformed flag output fails it. `classify` and `lint` (private layout: `check`) must succeed.
 - It runs on `ubuntu-latest`, uses no checkout and no action, and needs only `jq`.
 - The ruleset requires it as `{"context": "ci-ok", "integration_id": 15368}`. The app id stops any other token from posting a fake `ci-ok` status.

@@ -62,7 +62,7 @@ On a private repo, `patterns_allowed` applies only when the repo belongs to an e
 - Fork PRs on `pull_request` get a read-only token and no secrets.
 - First-time contributors wait for approval (`first_time_contributors`). After one merged PR their runs start without approval.
 - Trusted-author rule (owner decision C1, 2026-11-25): `ci-ok` fails a PR whose head branch lives in another repository, unless `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`. The owner reads such a PR and merges it with the admin bypass. The Agent account has no bypass, so it cannot merge an outsider's PR.
-- The generator invariants guard the rule: the trusted-author step's `if:` is exactly `github.event_name == 'pull_request'`, the evaluate step has no `if:`, and neither the `ci-ok` job nor any of its steps sets `continue-on-error`.
+- The generator invariants guard the rule: the trusted-author step's `if:` is exactly `github.event_name == 'pull_request'`, the evaluate step's `if:` is exactly `${{ !(github.event.action == 'edited' && !github.event.changes.base) }}` (it skips only on a title or body edit, when `ci-ok` runs under another name), and neither the `ci-ok` job nor any of its steps sets `continue-on-error`.
 - The evaluate step accepts a skipped job only when its Change flag output is exactly `"false"`, and the draft skip only for `e2e` with `DRAFT` `"true"` and the `e2e` flag `"true"`. A missing or malformed flag output fails `ci-ok`.
 - Never generate `pull_request_target`. Pass untrusted context through `env:`, never inline in `run:`.
 - Run logs and artifacts are public on a public repo. Never upload `.env`, `~/.npmrc`, `.git`, authenticated traces, HAR files or model transcripts.
