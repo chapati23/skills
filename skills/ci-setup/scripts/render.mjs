@@ -31,6 +31,7 @@ import { checkInvariants } from './lib/invariants.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import {
   buildManifest, CODEOWNERS_END, CODEOWNERS_LOCATIONS, CODEOWNERS_START, findTokens, isCopiedAsset,
+  MARKDOWNLINT_MIN_VERSION,
   mergeAgentsMd, mergeClaudeMd, mergeCodeowners, renderRepoFiles, requiredKeys as fileKeys,
   resolveStack, stackTasks, stripCodeownersBlock, unavailableFeatures,
 } from './lib/render-files.mjs';
@@ -154,7 +155,7 @@ export const ALTERNATIVE_NAMES = {
 };
 
 const ALTERNATIVE_ADVICE = {
-  '.markdownlint-cli2.yaml': 'turn off MD013 and MD041 there, or the seeded AGENTS.md fails lint-docs',
+  '.markdownlint-cli2.yaml': 'set gitignore: true (the generated lint-docs task lists tracked files that .gitignore matches) and turn off MD013 and MD041 there, or the seeded AGENTS.md fails lint-docs',
 };
 
 // The CODEOWNERS file GitHub uses: the first of CODEOWNERS_LOCATIONS that exists. Returns null
@@ -353,6 +354,9 @@ export async function runRender(args, deps, io) {
   if (plan.skipped.includes('mise.toml')) {
     const missing = missingMiseTasks(readFileSync(join(repoDir, 'mise.toml'), 'utf8'), stackTasks(rf.stack));
     decisions.push({ key: 'mise.toml', value: missing.length ? `kept the existing mise.toml; it lacks the tasks ${missing.join(', ')}` : 'kept the existing mise.toml; it defines every task', source: 'detected', needs_review: missing.length > 0 });
+  }
+  if (plan.skipped.includes('mise.toml') && plan.write.has('.markdownlint-cli2.yaml')) {
+    decisions.push({ key: 'mise.toml lint-docs', value: `kept the existing mise.toml with the seeded .markdownlint-cli2.yaml; the repo's own markdownlint-cli2 pin and lint-docs task stay in force, so render checked neither the ${MARKDOWNLINT_MIN_VERSION} version floor nor the git-based file selection; check the pin and the task by hand: the prompt override needs markdownlint-cli2 ${MARKDOWNLINT_MIN_VERSION} or later, and only the generated task lints a symlinked directory once`, source: 'detected', needs_review: true });
   }
   const gitignore = readIfExists(join(repoDir, '.gitignore'));
   const ignoreMissing = gitignore == null ? [] : missingGitignoreEntries(gitignore);

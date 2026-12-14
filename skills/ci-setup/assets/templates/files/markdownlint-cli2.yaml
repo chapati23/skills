@@ -1,8 +1,9 @@
 # Seeded by ci-setup __SKILL_VERSION__ on __GENERATED_DATE__. This file now belongs to the repo.
 # markdownlint-cli2 reads this file for `mise run lint-docs`, locally and in CI.
 # The lint-docs task lints the files that git lists (tracked, or untracked and not ignored) and no
-# symlink, so a linked directory is read once, through its real path. gitignore: true is no longer
-# needed for that; it stays for editors and for a direct run of markdownlint-cli2.
+# symlink, so a linked directory is read once, through its real path. The list holds tracked files
+# that .gitignore matches (a force-added generated file); the task lints them. gitignore: true
+# stays for editors and for a direct run of markdownlint-cli2; add an `ignores` entry to skip such a file.
 gitignore: true
 config:
   default: true

@@ -777,6 +777,25 @@ describe('render: seeded Vitest config skips agent worktrees (F47)', async () =>
   });
 });
 
+describe('render: a kept mise.toml keeps its own markdownlint-cli2 and lint-docs task', async () => {
+  const mise = '[tools]\nnode = "24"\n';
+  const key = 'mise.toml lint-docs';
+  test('a kept mise.toml with the seeded markdownlint config gets a needs_review decision', async () => {
+    const r = await run(discovery(), [], { repoFiles: { 'mise.toml': mise } });
+    assert.equal(r.code, 0, r.stderr);
+    assert.ok(r.read('.markdownlint-cli2.yaml'));
+    const d = r.report.decisions.find((x) => x.key === key);
+    assert.ok(d?.needs_review, 'decision present and flagged');
+    assert.match(d.value, /0\.23\.0/);
+  });
+  test('no such decision without a kept mise.toml, or when the markdownlint config is not seeded', async () => {
+    const fresh = await run(discovery());
+    assert.ok(!fresh.report.decisions.some((x) => x.key === key));
+    const other = await run(discovery(), [], { repoFiles: { 'mise.toml': mise, '.markdownlint.yaml': 'default: true\n' } });
+    assert.ok(!other.report.decisions.some((x) => x.key === key));
+  });
+});
+
 describe('render: alternative config names count as existing (F50)', async () => {
   const r = await run(discovery(), [], {
     repoFiles: { 'biome.jsonc': '{}\n', CODEOWNERS: '* @octo\n', '.github/dependabot.yaml': 'version: 2\n', '.markdownlint.yaml': 'default: true\n' },
@@ -1278,7 +1297,8 @@ describe('render: lint-docs lints the Markdown files that git lists, each once',
     return m ? [Number(m[1]), Number(m[2])] : null;
   };
   const skipNoTool = tool ? false : 'markdownlint-cli2 is not on PATH';
-  const skipOld = skipNoTool || (toolVersion()[0] === 0 && toolVersion()[1] < 23 ? 'markdownlint-cli2 is older than 0.23.0' : false);
+  const version = tool ? toolVersion() : null;
+  const skipOld = skipNoTool || (!version ? 'the markdownlint-cli2 version cannot be read' : version[0] === 0 && version[1] < 23 ? 'markdownlint-cli2 is older than 0.23.0' : false);
   // The paths of one rule's findings, one entry per finding.
   const where = (text, rule) => text.split('\n').filter((l) => l.includes(` ${rule}/`)).map((l) => l.split(':')[0]).sort();
   const lintRepo = () => {
