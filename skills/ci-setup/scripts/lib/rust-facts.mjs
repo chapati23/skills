@@ -1,5 +1,6 @@
 // Rust facts and support rules for discover.mjs (references/rust.md). Both read text only and
-// call no cargo. Terms follow ci-setup/CONTEXT.md.
+// call no cargo; phase 5 checks the facts against cargo metadata (rust-cargo-check.mjs). Terms
+// follow ci-setup/CONTEXT.md.
 
 import { posix } from 'node:path';
 import { readText, runGit, GIT_TIMEOUT_MS } from './signals.mjs';
@@ -22,7 +23,7 @@ const DEP_TABLES = ['dependencies', 'dev-dependencies', 'build-dependencies'];
 // The [lib] crate types that cargo test --doc tests. A lib target with only other types (cdylib,
 // staticlib, dylib) gets "doc tests are not supported", and with no other lib in the selection
 // cargo exits 101 ("no library targets found"). Runs of cargo 1.100.1.
-const DOCTEST_CRATE_TYPES = ['lib', 'rlib', 'proc-macro'];
+export const DOCTEST_CRATE_TYPES = ['lib', 'rlib', 'proc-macro'];
 
 const isTable = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const baseName = (f) => f.slice(f.lastIndexOf('/') + 1);
@@ -76,14 +77,25 @@ function globClass(pattern, k) {
 
 // Cargo expands members with the glob crate, one path component at a time: *, ? and a [...]
 // class stay inside one component. Runs of cargo 1.100.1: crates/[ab] selects a and b,
-// crates/[!a] all but a, crates/[a-b] a and b; ^ is literal in a class. Throws on a pattern
-// that cargo rejects too.
+// crates/[!a] all but a, crates/[a-b] a and b; ^ is literal in a class. ** is a whole
+// component: crates/**/foo selects crates/foo and crates/g/foo (zero or more directories),
+// **/foo also a top-level foo, and a trailing crates/** every directory below crates, not
+// crates itself. **foo, foo** and *** stop cargo ("recursive wildcards must form a single path
+// component"). Throws on a pattern that cargo rejects too.
 function memberGlob(pattern) {
   let re = '';
   for (let k = 0; k < pattern.length; k += 1) {
     const c = pattern[k];
-    if (c === '*' && pattern[k + 1] === '*') { re += '.*'; k += 1; }
-    else if (c === '*') re += '[^/]*';
+    if (c === '*' && pattern[k + 1] === '*') {
+      const start = k === 0 || pattern[k - 1] === '/';
+      const end = k + 2 === pattern.length;
+      if (!start || !(end || pattern[k + 2] === '/')) {
+        throw new Error(`the workspace member pattern "${pattern}" has a ** that is not a whole path component`);
+      }
+      // **/ matches zero or more directories; a trailing ** one or more.
+      re += end ? '.+' : '(?:[^/]+/)*';
+      k += end ? 1 : 2;
+    } else if (c === '*') re += '[^/]*';
     else if (c === '?') re += '[^/]';
     else if (c === '[') {
       const cls = globClass(pattern, k);
@@ -212,6 +224,93 @@ function collectManifests(files, read, rootToml, ws, memberDirs) {
     }
   }
   return [...rows.values()].sort(([a], [b]) => (a === '.' ? -1 : b === '.' ? 1 : a < b ? -1 : a > b ? 1 : 0));
+}
+
+// The dependency tables of one manifest: all three kinds, also per target (all = true), or the
+// two kinds that Cargo resolves for a package outside the workspace: dependencies and
+// build-dependencies, not dev-dependencies.
+function ownDependencyTables(toml, all) {
+  const kinds = all ? DEP_TABLES : ['dependencies', 'build-dependencies'];
+  const tables = kinds.map((t) => toml[t]);
+  if (isTable(toml.target)) {
+    for (const spec of Object.values(toml.target)) if (isTable(spec)) tables.push(...kinds.map((t) => spec[t]));
+  }
+  return tables.filter(isTable);
+}
+
+// The [patch] and [replace] targets inside the repository that are neither a member nor a path
+// dependency (rows: collectManifests). Cargo never makes them members, but it reads them. Runs
+// of cargo 1.100.1 (generate-lockfile, and fetch --locked without the outside directory):
+// - a [patch] target, in the root manifest or in .cargo/config (both resolve against the repo
+//   root): Cargo parses its manifest also when the patch is unused (Cargo.lock lists it under
+//   [[patch.unused]]), so a registry name that no config defines fails, in any dependency
+//   table. registry-index does not fail there. A used patch resolves like a path dependency
+//   of a package outside the workspace: its dependencies and build-dependencies, not its
+//   dev-dependencies. A path outside the repository fails there, and a path dependency inside
+//   the repository is read the same way.
+// - a [replace] target: Cargo does not read it when the replacement is unused; a used one
+//   (Cargo.lock records replace = "<name> <version>" on the replaced package) as a used patch.
+// Returns dependencyFacts-shaped rows.
+function patchTargetFacts(files, read, rootToml, lock, rows) {
+  const known = new Set(rows.map(([dir]) => dir));
+  const unused = new Set((Array.isArray(lock?.patch?.unused) ? lock.patch.unused : []).filter(isTable).map((p) => String(p.name)));
+  const replaced = new Set((Array.isArray(lock?.package) ? lock.package : [])
+    .filter((p) => isTable(p) && typeof p.replace === 'string').map((p) => p.replace.split(' ')[0]));
+  const configFile = ['.cargo/config', '.cargo/config.toml'].find((f) => files.includes(f)) ?? null;
+  const config = configFile ? read(configFile) ?? {} : {};
+  // A target is read from disk, not looked up in files: the scan skips vendor/ (SKIP_DIRS), the
+  // usual place of a patched crate.
+  const targets = [];
+  const collect = (table, kind) => {
+    for (const [key, spec] of Object.entries(isTable(table) ? table : {})) {
+      const dir = isTable(spec) && typeof spec.path === 'string' ? repoPath('.', spec.path) : null;
+      if (dir !== null && !known.has(dir)) targets.push([dir, kind, key]);
+    }
+  };
+  for (const table of Object.values(isTable(rootToml?.patch) ? rootToml.patch : {})) collect(table, 'patch');
+  for (const table of Object.values(isTable(config.patch) ? config.patch : {})) collect(table, 'patch');
+  collect(rootToml?.replace, 'replace');
+
+  const out = [];
+  // dir -> used. A crate read first through an unused patch is read again when a used one
+  // reaches it.
+  const seen = new Map();
+  const visit = (dir, used) => {
+    const before = seen.get(dir);
+    if (before === true || (before === false && !used)) return;
+    seen.set(dir, used);
+    const toml = read(under(dir, 'Cargo.toml'));
+    if (!toml) return;
+    const manifest = under(dir, 'Cargo.toml');
+    const registries = [];
+    const outside = [];
+    for (const table of before === undefined ? ownDependencyTables(toml, true) : []) {
+      for (const [name, spec] of Object.entries(table)) {
+        if (isTable(spec) && typeof spec.registry === 'string' && spec.registry !== CRATES_IO_NAME) registries.push({ manifest, dependency: name, registry: spec.registry });
+      }
+    }
+    const next = [];
+    if (used) {
+      for (const table of ownDependencyTables(toml, false)) {
+        for (const [name, spec] of Object.entries(table)) {
+          if (!isTable(spec)) continue;
+          if (typeof spec['registry-index'] === 'string') registries.push({ manifest, dependency: name, 'registry-index': spec['registry-index'] });
+          if (typeof spec.path !== 'string') continue;
+          const target = repoPath(dir, spec.path);
+          if (target === null) outside.push({ manifest, dependency: name, path: spec.path });
+          else if (!known.has(target)) next.push(target);
+        }
+      }
+    }
+    out.push({ registries, outside });
+    for (const d of next) visit(d, true);
+  };
+  for (const [dir, kind, key] of targets) {
+    // A [replace] key is a package ID spec such as "foo:1.0.0"; an unused one is never read.
+    if (kind === 'replace' && !replaced.has(key.replace(/^.*#/, '').split(/[:@]/)[0])) continue;
+    visit(dir, kind === 'replace' || !unused.has(read(under(dir, 'Cargo.toml'))?.package?.name));
+  }
+  return out;
 }
 
 // Does the package have a lib target that cargo test --doc can test? A [lib] table (its path
@@ -443,11 +542,14 @@ export function rustFacts(root, files, warnings, { git = false, seeded = new Set
   // The root and the workspace members; the other rows are path dependencies that are not members.
   const manifests = all.filter(([, , member]) => member);
   const members = manifests.filter(([, t]) => isTable(t.package)).map(([dir, t]) => memberFacts(files, dir, t, wsPackage));
-  const deps = all.map(([dir, t]) => dependencyFacts(dir, t));
   const lock = files.includes('Cargo.lock') ? read('Cargo.lock') : null;
+  const deps = [...all.map(([dir, t]) => dependencyFacts(dir, t)), ...patchTargetFacts(files, read, rootToml, lock, all)];
   const editions = members.map((m) => m.edition).filter((e) => e in EDITION_FLOOR);
   const edition = editions.length ? String(Math.max(...editions.map(Number))) : null;
-  const rustVersion = maxVersion([...members.map((m) => m.rust_version), inherited(wsPackage?.['rust-version'], null, '')]);
+  // The floor comes from the members' resolved values only: a [workspace.package] rust-version
+  // or edition that no member inherits does not apply (cargo metadata, cargo 1.100.1, reports
+  // rust_version null and the default edition for such a member).
+  const rustVersion = maxVersion(members.map((m) => m.rust_version));
   const floor = maxVersion([rustVersion, edition ? EDITION_FLOOR[edition] : null]);
 
   return {

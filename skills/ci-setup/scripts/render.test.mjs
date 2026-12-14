@@ -723,6 +723,36 @@ describe('render: rust', async () => {
       assert.match(p.report.decisions.find((x) => x.key === 'doc_markdown').value, new RegExp(docs.join(', ').replace(/\./g, '\\.')));
     }
   });
+  test('a kept classify.json is not changed; the decision names each Markdown file that rustdoc compiles and the kept file does not flag as code', async () => {
+    const realAssets = () => ({ ...stubDeps(), assetsDir: undefined });
+    const first = await rust({ doc_markdown: ['README.md'] }, [], { deps: realAssets() });
+    assert.equal(first.code, 0, first.stderr);
+    const kept = JSON.parse(first.read('.github/ci/classify.json'));
+    // The owner added a glob of their own; the Classifier's matcher reads it, not a string compare.
+    kept.flags.code.push('docs/*.md');
+    const keptText = `${JSON.stringify(kept, null, 2)}\n`;
+    const docs = ['README.md', 'crates/core/src/notes.md', 'docs/guide.md'];
+    const again = (text) => rust({ doc_markdown: docs }, [], { deps: realAssets(), repoFiles: { ...repoFiles, '.github/ci/classify.json': text } });
+    const p = await again(keptText);
+    assert.equal(p.code, 0, p.stderr);
+    assert.ok(p.report.skipped_existing.includes('.github/ci/classify.json'));
+    assert.equal(p.read('.github/ci/classify.json'), null);
+    const d = p.report.decisions.filter((x) => x.key === 'doc_markdown');
+    assert.equal(d.length, 1);
+    assert.equal(d[0].needs_review, true);
+    assert.match(d[0].value, /does not set the code flag for crates\/core\/src\/notes\.md: .*by hand: "crates\/core\/src\/notes\.md"$/);
+    // The pattern that the decision names makes the Classifier flag the file as code.
+    kept.flags.code.push('crates/core/src/notes.md');
+    assert.equal(classifyPaths(['crates/core/src/notes.md'], kept, null).flags.code, true);
+    const fixed = await again(JSON.stringify(kept));
+    const ok = fixed.report.decisions.find((x) => x.key === 'doc_markdown');
+    assert.equal(ok.needs_review, undefined);
+    assert.match(ok.value, /kept the existing \.github\/ci\/classify\.json.*sets the code flag for each of them/);
+    // A kept file that the Classifier cannot read is named too.
+    const bad = (await again('{ "flags": ')).report.decisions.find((x) => x.key === 'doc_markdown');
+    assert.equal(bad.needs_review, true);
+    assert.match(bad.value, /cannot read it .*"README\.md", "crates\/core\/src\/notes\.md", "docs\/guide\.md"$/);
+  });
   test('a cargo-deny config of the repo is kept: no deny.toml, and the decision says what the audit skips', async () => {
     const p = await rust({ deny_configs: [{ path: '.config/deny.toml', sections: ['advisories', 'licenses'], ignore: 1 }] }, [], { repoFiles: { ...repoFiles, '.config/deny.toml': '[advisories]\n' } });
     assert.equal(p.code, 0, p.stderr);

@@ -1,0 +1,8 @@
+[package]
+name = "group-leaf"
+version = "0.1.0"
+edition = "2021"
+
+# No crate type that cargo test --doc tests.
+[lib]
+crate-type = ["cdylib"]

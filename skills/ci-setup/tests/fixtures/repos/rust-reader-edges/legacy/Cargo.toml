@@ -1,0 +1,7 @@
+# No edition: Cargo reads 2015, where one [[test]] table turns off the discovery of tests/*.rs.
+[package]
+name = "legacy"
+version = "0.1.0"
+
+[[test]]
+name = "declared"

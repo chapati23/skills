@@ -15,7 +15,7 @@ import {
 import { PM_EXEC } from './render-workflows.mjs';
 import { compareVersions } from '../versions.mjs';
 import { compareRust } from './rust-facts.mjs';
-import { compileGlobs } from '../../assets/ci/classify.mjs';
+import { classifyPaths, compileGlobs, validateConfig } from '../../assets/ci/classify.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const SKILL_ROOT = join(HERE, '..', '..');
@@ -745,7 +745,7 @@ function rustDecisions(r) {
   }
   const docMd = rust.doc_markdown ?? [];
   if (docMd.length) {
-    out.push({ key: 'doc_markdown', value: `rustdoc compiles ${listNames(docMd)} (a doc = include_str!(...) target, or Markdown under src/ of a member); their code blocks are doc tests. .github/ci/classify.json lists them as code, so a change to one of them runs the code jobs. A file that a crate includes later is docs only: run ci-setup again or add it to the code patterns of .github/ci/classify.json`, source: 'detected' });
+    out.push({ key: 'doc_markdown', value: `rustdoc compiles ${listNames(docMd)} (a doc = include_str!(...) target, or Markdown under src/ of a member); their code blocks are doc tests. .github/ci/classify.json lists them as code, so a change to one of them runs the code jobs. A file that a crate includes later is docs only until you add its path to the code patterns of .github/ci/classify.json by hand: a re-run keeps that file and only names each such path with the pattern to add`, source: 'detected' });
   }
   const sys = rust.lock_sources?.sys ?? [];
   if (sys.length) {
@@ -921,7 +921,33 @@ function copyClassifierAssets(ctx, files) {
 }
 
 // A repo path as a Classifier glob that matches it: the glob tokens * ? { } , become ?.
-const literalGlob = (path) => path.replace(/[*?{},]/g, '?');
+export const literalGlob = (path) => path.replace(/[*?{},]/g, '?');
+
+// The doc_markdown decision when render keeps an existing .github/ci/classify.json (a re-run, or
+// a repo that had one). Render never changes the owner's file, so a Markdown file that rustdoc
+// compiles and that the kept config does not flag as code gets no pattern: a pull request that
+// changes only that file runs no code job, and a broken doc test passes. The decision tests each
+// path with the Classifier's own classifyPaths and names each path without the code flag with
+// the exact pattern to add by hand.
+export function keptClassifierDocDecision(paths, configText) {
+  const intro = `rustdoc compiles ${listNames(paths)} (a doc = include_str!(...) target, or Markdown under src/ of a member); their code blocks are doc tests. Render kept the existing .github/ci/classify.json and did not change it`;
+  const patterns = (list) => list.map((p) => JSON.stringify(literalGlob(p))).join(', ');
+  let config;
+  try {
+    config = JSON.parse(configText);
+    validateConfig(config);
+  } catch (err) {
+    return { key: 'doc_markdown', value: `${intro}, and cannot read it (${err.message}). Check by hand that its code patterns match each of these files, for example with ${patterns(paths)}`, source: 'detected', needs_review: true };
+  }
+  const missing = paths.filter((p) => !classifyPaths([p], config, null).flags.code);
+  if (missing.length === 0) return { key: 'doc_markdown', value: `${intro}; it sets the code flag for each of them`, source: 'detected' };
+  return {
+    key: 'doc_markdown',
+    value: `${intro}, and it does not set the code flag for ${listNames(missing)}: a pull request that changes only such a file runs no code job, so a broken doc test passes. Add these patterns to the "code" list under "flags" in .github/ci/classify.json by hand: ${patterns(missing)}`,
+    source: 'detected',
+    needs_review: true,
+  };
+}
 
 // Adds repo paths to the code patterns of a Classifier config, such as the Markdown files that
 // rustdoc compiles (doc_markdown). The config keeps its layout. A fixture row that expects no

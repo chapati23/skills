@@ -351,13 +351,13 @@ test -f mise.lock
 mise install
 node .github/ci/classify.mjs --test
 mise run lint-workflows
+node <skill>/scripts/rust-cargo-check.mjs --discovery <state>/discovery.json
 ```
 
 A missing `mise.lock` fails validation: go back to phase 4, step 4 of references/generate.md (mise lock). Every CI
-job that sets up mise also fails without it. `lint-workflows` runs actionlint,
-`zizmor --offline` and, in lockfile mode, `gh actions-lock --verify`. A
-missing tool ends validation with exit 2 (incomplete). That stops the run;
-report the missing tool.
+job that sets up mise also fails without it. `lint-workflows` runs actionlint, `zizmor --offline` and, in lockfile mode,
+`gh actions-lock --verify`. A missing tool ends validation with exit 2 (incomplete). That stops the run; report the missing tool.
+`rust-cargo-check.mjs` checks discover's Rust facts against Cargo; references/rust.md ("Cargo check") says what each exit means.
 
 ### 6. Baseline Gate
 

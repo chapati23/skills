@@ -34,7 +34,7 @@ import { checkInvariants } from './lib/invariants.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import {
   buildManifest, CODEOWNERS_END, CODEOWNERS_LOCATIONS, CODEOWNERS_START, findTokens, isCopiedAsset,
-  MARKDOWNLINT_MIN_VERSION, PreconditionError,
+  keptClassifierDocDecision, MARKDOWNLINT_MIN_VERSION, PreconditionError,
   mergeAgentsMd, mergeClaudeMd, mergeCodeowners, renderRepoFiles, requiredKeys as fileKeys,
   resolveStack, stackTasks, stripCodeownersBlock, unavailableFeatures,
 } from './lib/render-files.mjs';
@@ -384,6 +384,14 @@ export async function runRender(args, deps, io) {
   const rf = renderRepoFiles({ discovery, versions, options });
   const plan = planRepoFiles(rf.files, rf.agents_section, repoDir);
   const decisions = [...rf.decisions, ...plan.decisions];
+  // A kept classify.json gets no doc_markdown pattern; the decision names what to add by hand.
+  const docMd = rf.stack === 'rust' ? discovery.facts?.rust?.doc_markdown ?? [] : [];
+  if (docMd.length && plan.skipped.includes('.github/ci/classify.json')) {
+    const kept = keptClassifierDocDecision(docMd, readFileSync(join(repoDir, '.github/ci/classify.json'), 'utf8'));
+    const i = decisions.findIndex((d) => d.key === 'doc_markdown');
+    if (i >= 0) decisions[i] = kept;
+    else decisions.push(kept);
+  }
   if (plan.skipped.includes('mise.toml')) {
     const missing = missingMiseTasks(readFileSync(join(repoDir, 'mise.toml'), 'utf8'), stackTasks(rf.stack));
     decisions.push({ key: 'mise.toml', value: missing.length ? `kept the existing mise.toml; it lacks the tasks ${missing.join(', ')}` : 'kept the existing mise.toml; it defines every task', source: 'detected', needs_review: missing.length > 0 });

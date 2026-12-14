@@ -32,6 +32,17 @@ stderr line to tell them apart:
   - No: the repo has only Playwright specs, or no tests yet. Run
     `node .github/ci/test-baseline.mjs reports --seed` without the flag. The
     seed then sets `min_tests` to 0. Say that in the Setup PR body.
+  - No, only doc tests (Rust repo whose `doc_tests` decision in the render
+    report names lib targets): the `test` task runs them with
+    `cargo test --doc`, and no JUnit report counts them. First confirm in
+    the output of `mise run test` that they ran and passed: the task exits 0,
+    and after each `Doc-tests <crate>` line the summary line reads
+    `test result: ok. N passed; 0 failed; ...` (a run of Rust 1.100.1
+    printed `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`),
+    with N above 0 for at least one crate. Then seed without the flag, as
+    above. Say in the Setup PR body and in the phase 10 report, as a
+    `needs_review` item, that `min_tests` is 0 because the baseline does not
+    count doc tests: a removed doc test is not noticed.
 
 Rust repo with the `needs_review` decision `platform_tests`: some tests sit
 behind a platform `cfg` (`target_os`, `target_family`, `target_arch`,
@@ -46,7 +57,8 @@ and skipped counts of a Linux run. The `test-baseline` step of the Setup PR
 prints both counts (`N executed, M skipped`). Say that in the Setup PR body. Discover finds such tests by a text search of each `*.rs` file
 (references/rust.md, "Tests"); a gate in another file is not found.
 
-Never seed a baseline of 0 for a repo that has tests. A seed with the flag
+Never seed a baseline of 0 for a repo that has unit or integration tests.
+Rust doc tests are the one exception above: no report counts them. A seed with the flag
 that fails is the signal to ask, not a reason to remove the flag. Playwright
 specs do not count as unit tests: the e2e task runs them, and the seeded
 Vitest config matches `*.test.*` only and skips `e2e/`.

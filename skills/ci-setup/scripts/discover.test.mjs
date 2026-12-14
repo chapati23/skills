@@ -596,6 +596,76 @@ test('rust: workspace member patterns: [...] classes as cargo reads them; a patt
   assert.match(d.unsupported_reason, /the workspace member pattern "crates\/\[ab" has a \[ without a closing \]/);
 });
 
+test('rust: workspace member patterns: ** is one whole path component and also matches zero directories', () => {
+  // Runs of cargo metadata (cargo 1.100.1): crates/**/foo selects crates/foo, crates/g/foo and
+  // crates/g/h/foo; **/foo also foo and x/crates/foo; crates/** every directory below crates, not
+  // crates itself. crates/g**, crates/**foo and crates/***/foo stop cargo.
+  const manifests = ['crates', 'crates/foo', 'crates/g/foo', 'crates/g/h/foo', 'crates/bar', 'foo', 'x/crates/foo', 'a/b/c', 'a/x/b/y/c']
+    .map((d) => `${d}/Cargo.toml`);
+  assert.deepEqual(expandMembers(manifests, ['crates/**/foo']), ['crates/foo', 'crates/g/foo', 'crates/g/h/foo']);
+  assert.deepEqual(expandMembers(manifests, ['**/foo']), ['crates/foo', 'crates/g/foo', 'crates/g/h/foo', 'foo', 'x/crates/foo']);
+  assert.deepEqual(expandMembers(manifests, ['crates/**']), ['crates/bar', 'crates/foo', 'crates/g/foo', 'crates/g/h/foo']);
+  assert.deepEqual(expandMembers(manifests, ['a/**/b/**/c']), ['a/b/c', 'a/x/b/y/c']);
+  for (const p of ['crates/g**', 'crates/**foo', 'crates/***/foo']) {
+    assert.throws(() => expandMembers(manifests, [p]), /has a \*\* that is not a whole path component/, p);
+  }
+});
+
+test('rust: the floor comes from the members: an unused [workspace.package] rust-version or edition does not count', (t) => {
+  // cargo metadata (cargo 1.100.1) reports rust_version null for a member that does not inherit
+  // [workspace.package].rust-version.
+  const files = {
+    'Cargo.toml': '[workspace]\nmembers = ["a", "b"]\n\n[workspace.package]\nrust-version = "1.99"\nedition = "2024"\n',
+    'Cargo.lock': 'version = 4\n',
+    'a/Cargo.toml': '[package]\nname = "a"\nversion = "0.1.0"\nedition = "2021"\nrust-version = "1.70"\n', 'a/src/lib.rs': '',
+    'b/Cargo.toml': '[package]\nname = "b"\nversion = "0.1.0"\nedition = "2021"\n', 'b/src/lib.rs': '',
+    'rust-toolchain.toml': '[toolchain]\nchannel = "1.80.0"\ncomponents = ["clippy", "rustfmt"]\n',
+  };
+  const d = discover({ repoDir: tree(t, files), facts: facts('public-free'), now: NOW });
+  assert.equal(d.stop, null, JSON.stringify(d.stop));
+  assert.equal(d.facts.rust.rust_version, '1.70');
+  assert.equal(compareRust(d.facts.rust.floor, '1.70'), 0);
+  // A member that inherits the edition raises the floor to 1.85.
+  const inherits = discover({ repoDir: tree(t, { ...files, 'b/Cargo.toml': '[package]\nname = "b"\nversion = "0.1.0"\nedition.workspace = true\n' }), facts: facts('public-free'), now: NOW });
+  assert.equal(compareRust(inherits.facts.rust.floor, '1.85.0'), 0);
+  assert.match(inherits.unsupported_reason, /pins Rust 1\.80\.0, below 1\.85\.0/);
+});
+
+test('rust: [patch] and [replace] targets inside the repo are read as far as Cargo reads them, and are no members', (t) => {
+  // Runs of cargo 1.100.1 (generate-lockfile; fetch --locked without the outside directory): a
+  // [patch] target's manifest is parsed also when the patch is unused, so an undefined registry
+  // name fails there; a used patch resolves its dependencies and build-dependencies (not its
+  // dev-dependencies), so a path outside the repo fails, also through a path dependency inside
+  // the repo. An unused [replace] target is not read.
+  const pkg = (name, deps = '') => `[package]\nname = "${name}"\nversion = "1.0.0"\nedition = "2021"\n${deps}`;
+  const lock = (extra = '') => `version = 4\n\n[[package]]\nname = "root"\nversion = "1.0.0"\n${extra}`;
+  const UNUSED = '\n[[patch.unused]]\nname = "foo"\nversion = "1.0.0"\n';
+  const outside = '\n[dependencies]\nouter = { path = "../../../outside" }\n';
+  const check = (over) => discover({
+    repoDir: tree(t, { 'Cargo.toml': pkg('root', '\n[patch.crates-io]\nfoo = { path = "vendor/foo" }\n'), 'Cargo.lock': lock(), 'src/lib.rs': '', 'vendor/foo/src/lib.rs': '', ...over }),
+    facts: facts('public-free'), now: NOW,
+  });
+  const used = check({ 'vendor/foo/Cargo.toml': pkg('foo', outside) });
+  assert.match(used.unsupported_reason, /outer in vendor\/foo\/Cargo\.toml \(path = "\.\.\/\.\.\/\.\.\/outside"\)/);
+  assert.deepEqual(used.facts.rust.members.map((m) => m.path), ['.']);
+  assert.equal(check({ 'vendor/foo/Cargo.toml': pkg('foo', outside), 'Cargo.lock': lock(UNUSED) }).unsupported_reason, null);
+  assert.equal(check({ 'vendor/foo/Cargo.toml': pkg('foo', outside.replace('[dependencies]', '[dev-dependencies]')) }).unsupported_reason, null);
+  assert.match(check({ 'vendor/foo/Cargo.toml': pkg('foo', outside.replace('[dependencies]', '[build-dependencies]')) }).unsupported_reason, /outer in vendor\/foo\/Cargo\.toml/);
+  const chained = check({ 'vendor/foo/Cargo.toml': pkg('foo', '\n[dependencies]\nmid = { path = "../mid" }\n'), 'vendor/mid/Cargo.toml': pkg('mid', outside), 'vendor/mid/src/lib.rs': '' });
+  assert.match(chained.unsupported_reason, /outer in vendor\/mid\/Cargo\.toml/);
+  const registry = pkg('foo', '\n[dev-dependencies]\nbar = { version = "1", registry = "other" }\n');
+  assert.match(check({ 'vendor/foo/Cargo.toml': registry, 'Cargo.lock': lock(UNUSED) }).unsupported_reason, /registry other than crates\.io \(the dependency bar in vendor\/foo\/Cargo\.toml\)/);
+  assert.equal(check({ 'vendor/foo/Cargo.toml': pkg('foo', '\n[dependencies]\nbar = { version = "1", registry-index = "https://example.invalid/index" }\n'), 'Cargo.lock': lock(UNUSED) }).unsupported_reason, null);
+  // The same patch in .cargo/config.toml.
+  const config = check({ 'Cargo.toml': pkg('root'), '.cargo/config.toml': '[patch.crates-io]\nfoo = { path = "vendor/foo" }\n', 'vendor/foo/Cargo.toml': pkg('foo', outside) });
+  assert.match(config.unsupported_reason, /outer in vendor\/foo\/Cargo\.toml/);
+  // [replace]: read only when Cargo.lock records the replacement.
+  const replace = { 'Cargo.toml': pkg('root', '\n[replace]\n"foo:1.0.0" = { path = "vendor/foo" }\n'), 'vendor/foo/Cargo.toml': pkg('foo', outside) };
+  assert.equal(check(replace).unsupported_reason, null);
+  const replaced = lock('\n[[package]]\nname = "foo"\nversion = "1.0.0"\nsource = "registry+https://github.com/rust-lang/crates.io-index"\nreplace = "foo 1.0.0"\n');
+  assert.match(check({ ...replace, 'Cargo.lock': replaced }).unsupported_reason, /outer in vendor\/foo\/Cargo\.toml/);
+});
+
 test('rust: source facts: tests behind a platform cfg, crate-level feature attributes, Markdown that rustdoc compiles', (t) => {
   const pkg = (name) => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n`;
   const files = {
