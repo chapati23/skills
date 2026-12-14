@@ -10,13 +10,13 @@ The safety rules in [`SKILL.md`](../SKILL.md) apply to every fix here: propose f
 
 | Pattern | Signature | Fix |
 |---|---|---|
-| **A**: bridge split by a wrapped-token mismatch | Two adjacent rows; withdrawal minus fee equals deposit; tickers differ | Align the tickers; insert a Swap (steuerfrei) for the wrap or unwrap |
+| **A**: bridge split by a wrapped-token mismatch | Two adjacent rows; withdrawal minus fee equals deposit; tickers differ | Align the tickers and the fee currency; insert a Swap (steuerfrei) for the wrap or unwrap |
 | **B**: mass distribution | One sender, hundreds of recipients, a batching contract | Airdrop (steuerfrei); check the ticker variant |
-| **C**: swap-and-bridge in one transaction | Different assets, different chains, minutes apart, both orphaned | Insert a Trade for the gross swap amount and a `Bridge` withdrawal with the bridge fee |
+| **C**: swap-and-bridge in one transaction | Different assets, different chains, minutes apart, both orphaned | Edit the withdrawal into a Trade for the gross swap amount; insert a `Bridge` withdrawal with the bridge fee one second later; keep the arrival |
 | **D**: bridge to a chain that is not imported | The explorer shows a bridge to a chain with no ledger in the book | Add CoinTracking's importer for that chain |
 | **E**: spam NFT drop | ERC-1155, dozens of identical mints, zero value | Check for a disposal; then mark as spam and delete |
-| **F**: intent swap settled in two transactions | Same wallet, different assets, minutes apart, value parity | Book one Trade |
-| **G**: relay cross-chain execution | Native-coin withdrawal on chain A; an NFT or token arrives on chain B | Book one Trade; pair failed-fill refunds |
+| **F**: intent swap settled in two transactions | Same wallet, different assets, minutes apart, value parity | Convert the two rows into one Trade |
+| **G**: relay cross-chain execution | Native-coin withdrawal on chain A; an NFT or token arrives on chain B | Convert the two rows into one Trade and check the wallets; pair failed-fill refunds as equal legs plus one fee |
 
 ## Evidence shortcut: the transaction action box
 
@@ -47,11 +47,13 @@ Do the subtraction on every pair of adjacent rows. It is the strongest signal on
 
 Check whether the *withdrawal* side carries the wrong label instead. Search the source ledger for other transactions in that ticker: an earlier ETH → WETH swap, or an LP withdrawal paid out in WETH, shows that the wallet really held WETH and that the outgoing label is correct. Without this check you can fix the mismatch in the wrong direction and corrupt a balance that was correct.
 
+**Check the fee currency.** The importer can label the bridge's deduction with the native coin's ticker (`ETH` here) although the bridge deducted the transferred token. The identity shows which asset was deducted: withdrawal minus fee equals deposit only when the fee came out of the WETH. Set the fee currency to the asset that was deducted (`WETH` here), so that the fee is not counted in two assets. CoinTracking's exact fee semantics (whether it books a fee on top of the amount or inside it) were not verified; after the fix, check the wallet's balance in both assets.
+
 ### Fix
 
 The wallet held WETH on the source chain and holds ETH on the destination chain. Two things happened: a bridge transfer and an unwrap. Book both.
 
-1. **Align the transfer legs.** Edit the deposit's currency from `ETH` to `WETH`. Both sides now read WETH and the pair matches. Inline editing makes this one cell edit.
+1. **Align the transfer legs.** Edit the deposit's currency from `ETH` to `WETH`, and set the withdrawal's fee currency to `WETH` (the fee-currency check under "Confirm" above). Both sides now read WETH and the pair matches. Inline editing makes each of these one cell edit.
 2. **Insert the unwrap as its own transaction.** Select the deposit and use **Duplizieren**, not **Neu**. The duplicate inherits the timestamp, the Börse and the trade group, so you change only what differs:
    - Typ der Transaktion: **Swap (steuerfrei)**
    - Datum: the deposit's timestamp **plus one second** (`07.06.2024 09:41:40`). The unwrap must sort after the arrival.
@@ -110,7 +112,7 @@ Where the corroboration is thin, say so. Treat a single explorer read on a row a
 
 ### Check for a ticker collision
 
-The same ledger also holds `XMPL2`: a buy of 980 XMPL2 and a later sale of 1,392.5 XMPL2. The sale is exactly 980 + 412.5. The token had migrated to a new contract, CoinTracking listed the asset under two tickers, and the importer gave this deposit the other one. A chain rebrand has the same effect across two ledgers: CoinTracking lists `EQUAL` and `EQUAL2` after the Fantom to Sonic rebrand, and lists both `MNT` and `MNT3`.
+The same ledger also holds `XMPL2`: a buy of 980 XMPL2 and a later sale of 1,392.5 XMPL2. The sale is exactly 980 + 412.5. The token had migrated to a new contract, CoinTracking listed the asset under two tickers, and the importer gave this deposit the other one. A chain rebrand or a token migration can have the same effect across two ledgers. CoinTracking appends a digit to a ticker to tell such variants apart.
 
 So the fix is two changes: set the type to **Airdrop (steuerfrei)** *and* correct the currency to `XMPL2`, so that the position lines up with the later sale. With the wrong ticker, the sale of 1,392.5 XMPL2 exceeds the 980 XMPL2 held and the balance goes negative; the cost basis of the sale is also wrong. Whenever a token exists in variants, check which variant this row is against the contract address on the explorer before you save.
 
@@ -141,7 +143,7 @@ The source-chain transaction settles it. Its **Transaction Action** box reads:
 
 The detail confirms the shape:
 
-- **From:** the wallet itself · **To:** a routing aggregator's contract (for example `LI.FI: LiFiDiamond`)
+- **From:** the wallet itself · **To:** a routing aggregator's contract (for example LI.FI, Socket or Squid)
 - **Several ERC-20 transfers** that walk QRZ through one or more DEX pools or a DEX aggregator, ending with the aggregator handing 846.512730 USDC to the bridge pool
 - An **internal transaction** if the bridge charges its fee in the chain's native coin
 
@@ -159,14 +161,15 @@ Take the amount and the timestamp from the explorer, then search CoinTracking ar
 
 If the far leg is *also* on the report, the two rows are one event. Check this explicitly: it turns two open items into one.
 
-### Fix: insert the missing middle
+### Fix: the withdrawal becomes the Trade, then insert the bridge-out
 
-No row needs a new label. Two transactions do not exist in the book and must be created. Create both with **Duplizieren** from the row each one sits next to, so that the timestamp and the Börse are inherited.
+The QRZ withdrawal records the right outflow in the wrong form: the QRZ was sold, not moved. One transaction is missing: the USDC that left the source chain.
 
-1. **The disposal**, on the source chain, **one second after** the outflow. Duplicate the QRZ withdrawal → type **Trade** → `16.09.2024 18:03:13` → Kauf `846.51273000 USDC`, Verkauf `1250.00000000 QRZ`, Börse `BASE Wallet B`. Use the **gross** amount that the swap produced, as the explorer shows it entering the bridge. Do not use the smaller amount that arrived.
-2. **The bridge-out**, on the source chain, **one second before** the arrival. Duplicate the USDC deposit → type **Auszahlung** → `16.09.2024 18:14:54` → Anzahl `846.51273000 USDC`, **Transaktions Gebühr `0.24431500 USDC`**, Börse changed to `BASE Wallet B`, Trade Gruppe `Bridge`.
+1. **Edit the original withdrawal into the Trade.** Open the QRZ withdrawal with **Editieren** → type **Trade** → Verkauf `1250.00000000 QRZ`, Kauf `846.51273000 USDC`, Börse `BASE Wallet B`. Keep its timestamp (`16.09.2024 18:03:12`) and its network fee. Use the **gross** amount that the swap produced, as the explorer shows it entering the bridge. Do not use the smaller amount that arrived.
+   Do not duplicate the withdrawal into a Trade and keep it. The kept withdrawal and the Trade would both debit 1,250 QRZ, so the wallet would lose 2,500 QRZ for a 1,250 QRZ outflow, and the kept withdrawal would stay on the report because nothing pairs with it.
+2. **Insert the bridge-out**, on the source chain, **one second after** the Trade. Select the Trade and use **Duplizieren** → type **Auszahlung** → `16.09.2024 18:03:13` → Anzahl `846.51273000 USDC`, **Transaktions Gebühr `0.24431500 USDC`** (in place of the inherited fee), Börse `BASE Wallet B`, Trade Gruppe `Bridge`.
 
-Keep both original rows. The original deposit is the real arrival; it now has a counterpart.
+Keep the original deposit unchanged. It is the real arrival; it now has a counterpart.
 
 ### Record the bridge fee
 
@@ -176,11 +179,11 @@ The correct split is `846.512730 out − 0.244315 fee = 846.268415 in`. CoinTrac
 
 The fee currency is the one the bridge actually charged. Many bridges deduct the fee from the transferred token (USDC here). Some charge the chain's native coin instead; that fee then appears under **Internal Transactions** on the explorer, not in the ERC-20 list, and you record it in that currency.
 
-The result reads in the order of events: QRZ leaves → QRZ is sold for USDC on the source chain → USDC leaves the source chain → USDC arrives on the destination chain. The real arrival has a counterpart and leaves the report.
+The result reads in the order of events: QRZ is sold for USDC on the source chain (the Trade) → USDC leaves the source chain (the bridge-out) → USDC arrives on the destination chain (the original deposit). The arrival has a counterpart and leaves the report.
 
 ### Timestamp discipline
 
-Place each inserted transaction one second from the real event it belongs to: the disposal just after the outflow, the bridge-out just before the arrival. Rows sort by timestamp. An inserted row on the wrong side of its neighbour produces a negative intermediate balance and can break the FIFO order of the cost basis. One second is enough separation and keeps the group together on screen.
+The Trade keeps the original withdrawal's timestamp. The bridge-out goes **one second after** the Trade, because it happens in the same source transaction. The invariant is: Trade, then bridge-out, then arrival. Lane 3 in [`references/bulk-workflow.md`](bulk-workflow.md) uses the same rule. Rows sort by timestamp. An inserted row on the wrong side of its neighbour produces a negative intermediate balance and can break the FIFO order of the cost basis. One second is enough separation and keeps the group together on screen.
 
 ### Watch the currency dropdown
 
@@ -192,10 +195,10 @@ Any aggregator or bridge front end (LI.FI, Socket, Squid, Across, Stargate, Jump
 
 1. Identify the middle on the explorer.
 2. Find the far leg by amount.
-3. Insert a **Trade** for the gross swap amount from explorer evidence.
-4. Insert an **Auszahlung** tagged `Bridge` that pairs with the existing **Einzahlung**, with the bridge fee on the withdrawal.
+3. Turn the original withdrawal of the sold asset into a **Trade** for the gross swap amount from explorer evidence. Edit the row; do not keep it next to a new Trade.
+4. Insert an **Auszahlung** of the bridged asset, tagged `Bridge`, one second after the Trade, with the bridge fee on it. It pairs with the existing **Einzahlung**, which stays unchanged.
 
-Convert to a Trade only when the explorer shows a swap. If the transaction only bridged (no swap), skip step 3: one inserted withdrawal is enough.
+Convert to a Trade only when the explorer shows a swap. If the transaction only bridged (no swap, the same asset at both ends), it is not this pattern: the original withdrawal is the bridge-out, so pair it with the deposit as a transfer (Pattern A covers a ticker mismatch).
 
 ---
 
@@ -292,7 +295,7 @@ CoW Swap and other intent-based routers settle a swap in two on-chain transactio
 
 ### The offline signature: value parity
 
-The two legs are the same value in different assets. Their values at the transaction date agree within about 1%; here 7,354.12 EUR against 7,351.88 EUR, a difference of 2.24 EUR (about 0.03%). A genuine transfer cannot produce that across two different assets. Same wallet, different asset, minutes apart and value parity together are near-conclusive before you open an explorer.
+The two legs are the same value in different assets. Their values at the transaction date typically agree within about 1 %; here 7,354.12 EUR against 7,351.88 EUR, a difference of 2.24 EUR (about 0.03 %). The bulk classifier's mechanical bound is 3 % ([`references/bulk-workflow.md`](bulk-workflow.md)). A genuine transfer cannot produce that across two different assets. Same wallet, different asset, minutes apart and value parity together are near-conclusive before you open an explorer.
 
 ### Confirm on the explorer
 
@@ -300,7 +303,7 @@ Open the sell leg's transaction. The token's recipient must be the settlement co
 
 ### Fix
 
-Book the pair as **one Trade**: the sell-leg amount as Verkauf, the buy-leg amount as Kauf, on the wallet's Börse, timestamped at the settlement (buy) leg. This records the disposal of the sold asset, which is the tax-relevant event. Do not insert bridge legs: nothing moved between wallets. Convert to a Trade only after the settlement-contract check; a same-wallet pair in the *same* asset is a round trip or a refund, not a swap.
+Convert the two rows into **one Trade**: select both → **In Trade umwandeln**, or delete both and add the Trade. Never add a Trade next to the two rows: the sold ETH and the bought USDC would then each count twice. The Trade has the sell-leg amount as Verkauf and the buy-leg amount as Kauf, on the wallet's Börse, timestamped at the settlement (buy) leg. Which timestamp **In Trade umwandeln** assigns was not verified; check it after the conversion. This records the disposal of the sold asset, which is the tax-relevant event. Do not insert bridge legs: nothing moved between wallets. Convert to a Trade only after the settlement-contract check; a same-wallet pair in the *same* asset is a round trip or a refund, not a swap.
 
 ### The trap for matchers
 
@@ -322,18 +325,20 @@ A small native-coin withdrawal on one chain and, as the only visible counterpart
 
 | Type | Amount | Cur. | Börse | Datum |
 |---|---|---|---|---|
-| Withdrawal | -0.00837512 | ETH | AETH Wallet B | 05.01.2025 11:32:47 |
-| Deposit | 1.00000000 | N-PL4KD | BERA Wallet B | 05.01.2025 11:32:55 |
+| Withdrawal | -0.00837512 | ETH | OP Wallet B | 05.01.2025 11:32:47 |
+| Deposit | 1.00000000 | N-PL4KD | BSC Wallet B | 05.01.2025 11:32:55 |
 
 Relay (relay.link) executes actions across chains. The wallet pays on the origin chain (the transaction goes to a contract labelled `Relay Receiver`), and a solver performs the action on the destination chain from its own liquidity: a purchase, a mint or a swap. **No funds ever land in the wallet on the destination chain**, so there is no bridge arrival to find. Searching for one wastes the whole effort.
 
 ### The cross-reference that proves it
 
-The destination-chain transaction's **Transaction Action** names the origin transaction: "Withdraw 0.00829100 ETH from Arbitrum via Relay with transaction `<origin-tx-hash>`". Look up the destination transaction first (the hash of the NFT or token transfer). If its action box cites the origin hash, the link is proven.
+The destination-chain transaction's **Transaction Action** names the origin transaction: "Withdraw 0.00829100 ETH from OP Mainnet via Relay with transaction `<origin-tx-hash>`". Look up the destination transaction first (the hash of the NFT or token transfer). If its action box cites the origin hash, the link is proven.
 
 ### Fix
 
 Convert the two rows into **one Trade**: select both → **In Trade umwandeln**, or delete both and add the Trade. Sell the origin-chain payment, buy the delivered asset. This records the acquisition cost. The difference between the payment and the cost of the destination action is the relay fee (`0.00837512 − 0.00829100 = 0.00008412 ETH` here), absorbed in the Trade. Convert only after the action box proves the link.
+
+A Trade row has one Börse. After the conversion, check that the delivered asset sits on the destination wallet (`BSC Wallet B`) and the payment on the origin wallet (`OP Wallet B`). If CoinTracking puts both on one wallet, book the Trade on the origin wallet. Then add a `Bridge` withdrawal of the delivered asset from the origin wallet and a `Bridge` deposit of it to the destination wallet, in that order, one second apart, after the Trade. How **In Trade umwandeln** treats two rows on different wallets was not verified.
 
 ### Failed fills refund within seconds
 
@@ -341,10 +346,10 @@ A relay fill that fails refunds on the origin chain within seconds, from the rel
 
 | Type | Amount | Cur. | Börse | Datum |
 |---|---|---|---|---|
-| Withdrawal | -0.00912000 | ETH | AETH Wallet B | 28.02.2025 10:58:03 |
-| Deposit | 0.00898650 | ETH | AETH Wallet B | 28.02.2025 10:58:14 |
+| Withdrawal | -0.00912000 | ETH | OP Wallet B | 13.03.2025 16:27:41 |
+| Deposit | 0.00898650 | ETH | OP Wallet B | 13.03.2025 16:27:52 |
 
-Pair them as a round trip and book the difference (`0.00912000 − 0.00898650 = 0.00013350 ETH`) as **Sonstige Gebühr**. Do not convert a round trip in the same asset to a Trade. Expect the *successful* attempt to appear shortly after as a slightly larger withdrawal.
+Make the two legs equal so that they pair: set the withdrawal amount to the refunded amount, `0.00898650`. Then book the difference once as **Sonstige Gebühr** on the same wallet: `0.00912000 − 0.00898650 = 0.00013350 ETH`. The round trip now nets to zero, and the fee row carries the loss: `0.00898650 + 0.00013350 = 0.00912000 ETH`, the amount that left. Do not keep the full withdrawal and add the fee on top: the two legs already net to −0.00013350 ETH, so the fee row would debit it a second time. Do not convert a round trip in the same asset to a Trade. Expect the *successful* attempt to appear shortly after as a slightly larger withdrawal.
 
 ### Generalising
 

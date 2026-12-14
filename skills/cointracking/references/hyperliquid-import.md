@@ -8,9 +8,9 @@ Read this file when any of these applies:
 - many sub-cent USDC deposits appear on a `HYPE` ledger;
 - you set up or change how Hyperliquid activity reaches CoinTracking.
 
-The L1 versus HyperEVM split, the explorers and the single-row lookups are in "Hyperliquid" in
-[`references/chains.md`](chains.md). This file covers the import paths, the public data, and the
-cleanup of mis-booked rows. The status below is a research result. It was not tested end to end.
+The L1 versus HyperEVM split, the explorers and the single-row lookups are in
+"Hyperliquid (`HYPE …`)" in [`references/chains.md`](chains.md). This file covers the import
+paths, the public data, and the cleanup of mis-booked rows. The status below is a research result. It was not tested end to end.
 
 ## Root cause
 
@@ -18,8 +18,8 @@ CoinTracking has two separate Hyperliquid paths:
 
 1. **The generic blockchain-address importer** (the `HYPE <wallet label>` jobs; their rows show
    `Importiert von` = `job_*`). It decodes the chain generically and has no Hyperliquid L1
-   awareness. It books L1 perp opens, HIP-3 builder-market fills and funding as spot deposits and
-   withdrawals. No import-time filter by type or exclusion was found.
+   awareness. It can book perp position changes, builder-market fills and funding as spot deposits
+   and withdrawals. No import-time filter by type or exclusion was found.
 2. **A dedicated Hyperliquid CSV importer** at `https://cointracking.info/import/hyperliquid/`. It
    takes a manual upload of three CSV files exported from `app.hyperliquid.xyz`, Portfolio: Trade
    History, Funding History, and Deposits & Withdrawals. It states that it handles per-event perp
@@ -45,8 +45,8 @@ stops at about 10,000 rows, so a long history needs several windows or the API.
 
 ## Import split: status
 
-**Not solved.** As observed, one `HYPE` address job imports both HyperEVM and L1 activity, and it
-has no type filter. "Keep the address job for HyperEVM and use the CSV importer for L1" therefore
+**Not solved.** One `HYPE` address job imports both HyperEVM and L1 activity, and it has no type
+filter. "Keep the address job for HyperEVM and use the CSV importer for L1" therefore
 cannot be done with that job alone: stopping the job also stops HyperEVM imports, and keeping it
 keeps adding mis-booked L1 rows. A separate HyperEVM-only CoinTracking importer was not found. Search
 `Imports` for one before you choose an option; if one exists, use it for HyperEVM together with

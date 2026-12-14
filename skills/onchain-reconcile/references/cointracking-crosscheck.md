@@ -64,7 +64,7 @@ Evidence should be one of:
 
 - On-chain transfer exists but CoinTracking lacks one side: add missing Deposit/Withdrawal counterpart.
 - On-chain transfer is same token between owned wallets: match as internal transfer.
-- On-chain route swapped into a different asset: insert a trade for the gross swap amount from explorer evidence and keep the bridge legs, with the bridge fee on the withdrawal. A wrap or unwrap of the same asset (WETH to ETH) is a non-taxable swap type (`Swap (steuerfrei)` in the German UI), not a trade.
+- On-chain route swapped into a different asset: the original withdrawal of the sold asset becomes a trade for the gross swap amount from explorer evidence (edit it; do not keep it next to a new trade, which debits the sold asset twice). Insert a withdrawal of the bridged asset one second after the trade, with the bridge fee on it, and keep the original arrival deposit. A wrap or unwrap of the same asset (WETH to ETH) is a non-taxable swap type (`Swap (steuerfrei)` in the German UI), not a trade.
 - On-chain spam/scam token: mark spam or delete only after confirmation.
 - CoinTracking duplicated one on-chain transfer: delete duplicate row, not both.
 - Token contract/ticker mismatch: correct ticker/asset mapping before editing amounts.

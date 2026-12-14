@@ -59,7 +59,7 @@ Withdrawal on source chain plus deposit on destination chain, same ticker and si
 
 ### Bridge And Swap
 
-If the bridge route swaps into a different asset (USDT withdrawn, USDC received), the swap is a disposal. Record a Trade for the gross amount the swap produced, as the explorer shows it, and keep the bridge legs as a withdrawal and deposit tagged `Bridge`, with the bridge fee on the withdrawal. Do not book the net arrival as the swap proceeds. If the only change is a wrap or unwrap of the same asset (WETH out, ETH in), it is a Swap (steuerfrei), not a Trade. `references/transfer-patterns.md` has the worked recipes.
+If the bridge route swaps into a different asset (USDT withdrawn, USDC received), the swap is a disposal. The original USDT withdrawal becomes the Trade: edit it into a Trade that sells the USDT and buys the gross amount the swap produced, as the explorer shows it, and keep its timestamp. Do not keep the withdrawal next to a new Trade; that debits the USDT twice. Then insert a USDC withdrawal tagged `Bridge` on the source wallet, one second after the Trade, for the gross amount with the bridge fee on it. Keep the original USDC deposit; it pairs with that withdrawal. Do not book the net arrival as the swap proceeds. If the only change is a wrap or unwrap of the same asset (WETH out, ETH in), it is a Swap (steuerfrei), not a Trade. `references/transfer-patterns.md` has the worked recipes.
 
 ### LP Provide / Remove
 

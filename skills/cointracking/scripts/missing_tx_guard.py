@@ -7,6 +7,10 @@ with line numbers, so bad data never reaches the approval board.
 
     python3 missing_tx_guard.py <decision.csv|overrides.csv> [...]
 
+A path named overrides.csv that does not exist is reported as a note (the file
+is optional); any other missing path is an error. Rows whose fields are all
+empty are skipped. Bucket is required in every override row.
+
 The guard tells the two kinds of file apart by their header. The other two
 scripts import it: missing_tx_classify.py calls validate_overrides() before it
 applies overrides and validate_decision() after it writes decision.csv;
@@ -51,10 +55,11 @@ def _fail(problems, path):
 
 
 def _read(path):
+    """Return the header and (line number, fields) for each row that has a non-empty field."""
     with open(path, encoding='utf-8-sig', newline='') as f:
         rdr = csv.reader(f, delimiter=';')
         header = next(rdr, [])
-        rows = list(rdr)
+        rows = [(rdr.line_num, r) for r in rdr if any(c.strip() for c in r)]
     return header, rows
 
 
@@ -63,17 +68,23 @@ def validate_overrides(path):
     if not os.path.exists(path):
         return 0
     header, rows = _read(path)
-    problems = []
+    problems, seen = [], set()
     if header != OVERRIDE_FIELDS:
         problems.append(f'header mismatch: {header}')
-    for i, r in enumerate(rows, start=2):
+    for i, r in rows:
         if len(r) != len(OVERRIDE_FIELDS):
             problems.append(f'line {i}: {len(r)} fields, expected {len(OVERRIDE_FIELDS)} (CT ID {r[0] if r else "?"})')
             continue
-        cid, bucket, _action, _evidence, conf, _pair = r
+        cid, bucket, _action, _evidence, conf, pair = r
         if not re.fullmatch(r'\d+', cid):
             problems.append(f'line {i}: CT ID {cid!r} is not numeric')
-        if bucket not in BUCKETS:
+        if cid in seen:
+            problems.append(f'line {i}: duplicate CT ID {cid}')
+        seen.add(cid)
+        # The pair field is a CT ID, or a short description of a partner already in the book.
+        if pair == cid:
+            problems.append(f'line {i}: CT {cid} pairs with itself')
+        if bucket not in BUCKETS:  # required: an override row always names its bucket
             problems.append(f'line {i} (CT {cid}): unknown bucket {bucket!r}')
         if conf not in CONFIDENCE:
             problems.append(f'line {i} (CT {cid}): Confidence {conf[:50]!r} not in {sorted(CONFIDENCE - {""})} — column shift?')
@@ -92,7 +103,8 @@ def _check_decision_row(i, d, problems):
         problems.append(f'line {i} (CT {cid}): Status {d["Status"][:50]!r} not in {sorted(STATUS)}')
     try:
         float(d['Amount'])
-        float(d['EUR at date'])
+        if d['EUR at date']:  # empty: the value at the date is unknown
+            float(d['EUR at date'])
     except ValueError:
         problems.append(f'line {i} (CT {cid}): non-numeric Amount/EUR')
     try:
@@ -108,8 +120,8 @@ def validate_decision(path):
     if header != DECISION_FIELDS:
         problems.append(f'header mismatch: {header}')
         _fail(problems, path)
-    seen, pair_of = set(), {}
-    for i, r in enumerate(rows, start=2):
+    seen, pair_of, bucket_of = set(), {}, {}
+    for i, r in rows:
         if len(r) != len(DECISION_FIELDS):
             problems.append(f'line {i}: {len(r)} fields, expected {len(DECISION_FIELDS)}')
             continue
@@ -118,15 +130,20 @@ def validate_decision(path):
         if cid in seen:
             problems.append(f'line {i}: duplicate CT ID {cid}')
         seen.add(cid)
+        bucket_of[cid] = d['Bucket']
         _check_decision_row(i, d, problems)
         if re.fullmatch(r'\d+', d['Paired with CT ID'] or ''):
             pair_of[cid] = d['Paired with CT ID']
-    # Reciprocity: a numeric pair target must exist and, if it names a pair, point back.
+    # Reciprocity: a numeric pair target must exist, point back, and share the bucket.
     for a, b in pair_of.items():
-        if b not in seen:
+        if a == b:
+            problems.append(f'CT {a} pairs with itself')
+        elif b not in seen:
             problems.append(f'CT {a} pairs with {b}, which is not in the file')
-        elif pair_of.get(b, a) != a:
-            problems.append(f'pair not reciprocal: {a} → {b} but {b} → {pair_of.get(b)}')
+        elif pair_of.get(b) != a:
+            problems.append(f'pair not reciprocal: {a} → {b} but {b} → {pair_of.get(b) or "no pair"}')
+        elif bucket_of[a] != bucket_of[b] and a < b:
+            problems.append(f'pair {a} ↔ {b} spans different buckets: {bucket_of[a]} and {bucket_of[b]}')
     if problems:
         _fail(problems, path)
     return len(rows)
@@ -148,6 +165,9 @@ def main(argv=None):
     parser.add_argument('paths', nargs='+', help='decision.csv or overrides.csv files')
     args = parser.parse_args(argv)
     for path in args.paths:
+        if not os.path.exists(path) and os.path.basename(path) == 'overrides.csv':
+            print(f'guard: note — {path} does not exist; overrides.csv is optional, nothing to check')
+            continue
         kind, n = validate_file(path)
         print(f'guard: OK — {path} ({kind}) {n} rows')
     return 0

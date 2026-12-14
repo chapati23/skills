@@ -18,10 +18,11 @@ ADDRESS = '0x' + 'ab' * 20
 HASH = '0x' + 'cd' * 32
 
 
-def drow(cid, date, typ, amount, pair='', bucket='transfer-pair', wallet='ETH Wallet A', cur='TKA', tid=''):
+def drow(cid, date, typ, amount, pair='', bucket='transfer-pair', wallet='ETH Wallet A', cur='TKA', tid='',
+         action='Pair legs', evidence='synthetic evidence', eur='10.00'):
     return dict(zip(DECISION_FIELDS, [
-        str(cid), date, typ, amount, cur, '10.00', wallet, '', '', tid, bucket,
-        'Pair legs', 'synthetic evidence', 'high', str(pair), 'open']))
+        str(cid), date, typ, amount, cur, eur, wallet, '', '', tid, bucket,
+        action, evidence, 'high', str(pair), 'open']))
 
 
 def write_decision(tmp, rows):
@@ -90,6 +91,47 @@ class LinkTests(unittest.TestCase):
         page = Board([drow(1, '09.05.2024 08:00:00', 'Deposit', '1', cur='<b>X')]).page()
         self.assertNotIn('<b>X', page)
         self.assertIn('&lt;b&gt;X', page)
+        page = Board([drow(1, '09.05.2024 08:00:00', 'Deposit', '1', bucket='spam', wallet='<i>W',
+                           evidence='<u>E', action='<s>A')]).page()
+        for raw in ('<i>W', '<u>E', '<s>A'):
+            self.assertNotIn(raw, page)
+
+    def test_pol_and_solana_links(self):
+        tid = f'{ADDRESS}-TKA-{HASH}-D'
+        self.assertIn(f'https://polygonscan.com/tx/{HASH}', tx_link(drow(1, '', 'Deposit', '1', wallet='POL Wallet A', tid=tid)))
+        sig = '5' * 88
+        self.assertIn(f'https://solscan.io/tx/{sig}',
+                      tx_link(drow(1, '', 'Deposit', '1', wallet='SOL Wallet A', tid=f'{ADDRESS}-TKA-{sig}-D')))
+
+
+class ContentTests(unittest.TestCase):
+    def test_pair_row_shows_ids_actions_and_both_evidence(self):
+        rows = [drow(11, '09.05.2024 08:00:00', 'Withdrawal', '3', pair=12, action='edit into a Trade',
+                     evidence='out evidence', bucket='swap-and-bridge'),
+                drow(12, '09.05.2024 08:05:00', 'Deposit', '3', pair=11, action='keep this deposit',
+                     evidence='in evidence', bucket='swap-and-bridge')]
+        table = section(Board(rows).page(), 'swap-and-bridge')
+        for text in ('CT 11', 'CT 12', 'edit into a Trade', 'keep this deposit', 'out evidence', 'in evidence'):
+            self.assertIn(text, table)
+
+    def test_every_bucket_is_rendered(self):
+        buckets = ('spam', 'de-minimis', 'sibling-inherit', 'bridge-research', 'research-light-check',
+                   'research-full-evidence', 'research-hyperliquid', 'nft-purchase', 'lp-remove')
+        rows = [drow(20 + n, '09.05.2024 08:00:00', 'Deposit', '1', bucket=b, action=f'act-{b}')
+                for n, b in enumerate(buckets)]
+        page = Board(rows).page()
+        for b in buckets:
+            self.assertIn(f'act-{b}', section(page, b))
+
+    def test_pair_needs_both_links(self):
+        rows = [drow(31, '09.05.2024 08:00:00', 'Withdrawal', '3', pair=32),
+                drow(32, '09.05.2024 08:05:00', 'Deposit', '3')]
+        table = section(Board(rows).page(), 'transfer-pair')
+        self.assertEqual(len(re.findall(r'#\d+</td>', table)), 2)
+
+    def test_unknown_value_is_shown_as_unpriced(self):
+        page = Board([drow(41, '09.05.2024 08:00:00', 'Deposit', '1', bucket='spam', eur='')]).page()
+        self.assertIn('unpriced', page)
 
 
 class CommandLineTests(unittest.TestCase):

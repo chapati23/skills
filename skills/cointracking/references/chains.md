@@ -36,16 +36,24 @@ label tells the account's wallets apart; it does not name a chain.
 
 | Börse prefix | Chain | Explorer |
 |---|---|---|
-| `ETH` | Ethereum mainnet | `https://etherscan.io/tx/<hash>` |
 | `AETH` | Arbitrum One | `https://arbiscan.io/tx/<hash>` |
-| `SONIC` | Sonic | `https://sonicscan.org/tx/<hash>` |
-| `FTM` | Fantom (renamed to Sonic; see "Token identity") | `https://ftmscan.com/tx/<hash>` |
-| `BERA` | Berachain | `https://berascan.com/tx/<hash>` |
-| `HYPE` | Hyperliquid. Two environments; see "Hyperliquid" below | Depends on the environment |
-| `OP` | OP Mainnet | `https://optimistic.etherscan.io/tx/<hash>` |
+| `AVAX` (prefix not verified) | Avalanche C-Chain | `https://snowtrace.io/tx/<hash>` |
 | `BASE` | Base | `https://basescan.org/tx/<hash>` |
-| `MATIC` / `POL` | Polygon | `https://polygonscan.com/tx/<hash>` |
+| `BERA` | Berachain | `https://berascan.com/tx/<hash>` |
 | `BSC` | BNB Chain | `https://bscscan.com/tx/<hash>` |
+| `ETH` | Ethereum mainnet | `https://etherscan.io/tx/<hash>` |
+| `FTM` | Fantom | `https://ftmscan.com/tx/<hash>` |
+| `GNOSIS` (prefix not verified) | Gnosis Chain | `https://gnosisscan.io/tx/<hash>` |
+| `HYPE` | Hyperliquid. Two environments; see "Hyperliquid (`HYPE …`)" below | Depends on the environment |
+| `LINEA` (prefix not verified) | Linea | `https://lineascan.build/tx/<hash>` |
+| `MANTLE` (prefix not verified) | Mantle | `https://mantlescan.xyz/tx/<hash>` |
+| `MATIC` / `POL` | Polygon | `https://polygonscan.com/tx/<hash>` |
+| `MODE` (prefix not verified) | Mode | `https://modescan.io/tx/<hash>` |
+| `OP` | OP Mainnet | `https://optimistic.etherscan.io/tx/<hash>` |
+| `SCROLL` (prefix not verified) | Scroll | `https://scrollscan.com/tx/<hash>` |
+| `SOL` (prefix not verified) | Solana | `https://solscan.io/tx/<signature>` |
+| `SONIC` | Sonic | `https://sonicscan.org/tx/<hash>` |
+| `ZKSYNC` (prefix not verified) | zkSync Era | `https://explorer.zksync.io/tx/<hash>` |
 
 For a prefix that is not in the table, search for the chain's canonical explorer. Do not guess a URL
 pattern: an Etherscan-style clone is likely but not guaranteed. Reports need full clickable links;
@@ -59,14 +67,14 @@ same token.
 
 Explorers label known contracts. The label often tells you what the transaction was faster than the
 transfer list does. Start with the **Transaction Action** line at the top of the page. It often
-summarises the whole transaction, for example "Deposit <amount> USDC to Ethereum via Stargate".
+summarises the whole transaction, for example "Deposit <amount> USDC to <chain> via <bridge>".
 
 | Label seen | Meaning |
 |---|---|
-| `LI.FI: LiFiDiamond`, Socket, Squid, Jumper | Routing aggregator. The transaction bundles a swap and often a bridge. |
-| `Stargate: Pool …`, Across, Hop, Synapse, Wormhole, deBridge | Cross-chain bridge. Expect a matching arrival on another chain some minutes later. |
-| `KyberSwap: DEX Aggregator`, 1inch, Paraswap, 0x | DEX aggregator. A genuine sale, routed across several pools. |
-| `Sushi v3: …`, `Shadow: V3 Pool`, `Equalizer`, Camelot, Uniswap `… Pair` | Single liquidity pools that the swap routed through. These are intermediate hops, not separate events. |
+| Jumper, LI.FI, Rango, Socket, Squid | Routing aggregator. The transaction bundles a swap and often a bridge. |
+| Across, Celer cBridge, deBridge, Hop, Stargate, Synapse, Wormhole | Cross-chain bridge. Expect a matching arrival on another chain some minutes later. |
+| 0x, 1inch, Odos, OpenOcean, Paraswap | DEX aggregator. A genuine sale, routed across several pools. |
+| Balancer, Curve, PancakeSwap, Uniswap `… Pair` or `… Pool` | Single liquidity pools that the swap routed through. These are intermediate hops, not separate events. |
 | `Scatter ERC20Token`, `Disperse`, `MerkleDistributor` | Batch distribution: an airdrop or a reward. |
 | `… : System`, bridge deposit addresses | Exchange or L1 infrastructure. |
 
@@ -136,10 +144,10 @@ an unsolicited drop.
 Two tokens with the same ticker, or one token under two tickers, break both matching and cost
 basis. Common causes:
 
-- **Chain rebrands and migrations.** Fantom became Sonic. CoinTracking can then carry the same asset
-  under two symbols on `FTM …` and `SONIC …` ledgers (for example `EQUAL` and `EQUAL2`). A receipt
-  booked under one symbol never offsets a sale booked under the other. `MNT` and `MNT3` are another
-  observed pair.
+- **Chain rebrands and migrations.** A chain rebrand or a token migration can leave one asset under
+  two tickers, often on two ledgers. CoinTracking appends a digit to tell variants apart (for
+  example `XMPL` and `XMPL2`). A receipt booked under one symbol never offsets a sale booked under
+  the other.
 - **Ticker squatting.** Unrelated projects reuse popular three- to five-letter tickers across
   chains. A spam token often borrows a real ticker.
 - **Wrapped and native pairs.** `WETH` and `ETH`, `WBTC` and `BTC`, `WFTM` and `FTM` are
@@ -174,12 +182,12 @@ Hyperliquid has two environments. A hash from one does not exist on the other.
    https://purrsec.com/. Regular ERC-20 transfers, contract calls and airdrops live here.
 2. **Hyperliquid L1 (core)**: the order book, perps, spot, staking, and the deposit and withdrawal
    bridge. These are not EVM transactions and do not resolve on HyperEVMScan. The L1 transaction
-   page is `https://app.hyperliquid.xyz/explorer/tx/<hash>`. A `HYPE` trade-ID hash was observed to
-   resolve there and to return 404 on HyperEVMScan.
+   page is `https://app.hyperliquid.xyz/explorer/tx/<hash>`.
 
-**The address importer can book L1 perp actions as spot transfers.** Observed cases: a row that
-reads as a large BTC withdrawal was a perp position open, and "deposits" of unfamiliar tickers were
-fills on HIP-3 builder-deployed markets, not spam tokens. So:
+**The address importer can book L1 perp actions as spot transfers.** The generic address importer
+has no L1 awareness and can book perp position changes, builder-market fills and funding as spot
+deposits and withdrawals. A "deposit" of an unfamiliar ticker can then be a builder-market fill, not
+a spam token. So:
 
 - Never trust the type or the amount of a `HYPE` row at face value.
 - Never auto-pair or spam-delete a `HYPE` row. Check the transaction on the L1 explorer first.

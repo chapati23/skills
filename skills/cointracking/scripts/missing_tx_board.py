@@ -3,11 +3,13 @@
 
     python3 missing_tx_board.py --decision <dir>/decision.csv --out <dir>/board.html
 
-The board shows the pair buckets (transfer pairs, ticker-variant pairs,
-swap-and-bridge, intent swaps) and the duplicate imports, one table each, with
-explorer links for every leg. It validates decision.csv with the schema guard
-first. Amounts keep their full precision; only trailing zeros are trimmed.
-Each table is sorted by the date that its Date column shows.
+The board shows every bucket of decision.csv, one table each, with the CT IDs,
+the proposed action, the evidence, and explorer links for every leg. The pair
+buckets (transfer pairs, ticker-variant pairs, swap-and-bridge, intent swaps)
+show the two legs on one line, but only when both rows point at each other;
+every other bucket shows one row per line. It validates decision.csv with the
+schema guard first. Amounts keep their full precision; only trailing zeros are
+trimmed. Each table is sorted by the date that its Date column shows.
 """
 
 from __future__ import annotations
@@ -22,26 +24,42 @@ from decimal import Decimal, InvalidOperation
 
 from missing_tx_guard import DATE_FORMAT, validate_decision
 
-# Public block explorers, keyed by the chain prefix of the CoinTracking wallet label.
+# Public block explorers, keyed by the chain prefix of the CoinTracking wallet label (alphabetical).
 EXPL = {
-    'ETH': ('Etherscan', 'https://etherscan.io/tx/'),
     'AETH': ('Arbiscan', 'https://arbiscan.io/tx/'),
+    'AVAX': ('Snowtrace', 'https://snowtrace.io/tx/'),
     'BASE': ('Basescan', 'https://basescan.org/tx/'),
     'BERA': ('Berascan', 'https://berascan.com/tx/'),
-    'MATIC': ('Polygonscan', 'https://polygonscan.com/tx/'),
     'BSC': ('BscScan', 'https://bscscan.com/tx/'),
-    'OP': ('OP Etherscan', 'https://optimistic.etherscan.io/tx/'),
-    'SONIC': ('Sonicscan', 'https://sonicscan.org/tx/'),
+    'ETH': ('Etherscan', 'https://etherscan.io/tx/'),
     'FTM': ('Ftmscan', 'https://ftmscan.com/tx/'),
+    'GNOSIS': ('Gnosisscan', 'https://gnosisscan.io/tx/'),
+    'LINEA': ('Lineascan', 'https://lineascan.build/tx/'),
     'MANTLE': ('Mantlescan', 'https://mantlescan.xyz/tx/'),
+    'MATIC': ('Polygonscan', 'https://polygonscan.com/tx/'),
     'MODE': ('Modescan', 'https://modescan.io/tx/'),
+    'OP': ('OP Etherscan', 'https://optimistic.etherscan.io/tx/'),
+    'POL': ('Polygonscan', 'https://polygonscan.com/tx/'),
+    'SCROLL': ('Scrollscan', 'https://scrollscan.com/tx/'),
+    'SONIC': ('Sonicscan', 'https://sonicscan.org/tx/'),
+    'ZKSYNC': ('zkSync Era Explorer', 'https://explorer.zksync.io/tx/'),
 }
+PAIR_BUCKETS = {'transfer-pair', 'ticker-variant-pair', 'swap-and-bridge', 'intent-swap'}
 SECTIONS = [
     ('duplicate-import', 'Duplicate imports'),
     ('transfer-pair', 'Transfer pairs'),
     ('ticker-variant-pair', 'Ticker-variant pairs'),
     ('swap-and-bridge', 'Swap and bridge'),
     ('intent-swap', 'Intent swaps'),
+    ('nft-purchase', 'NFT purchases'),
+    ('lp-remove', 'Liquidity removals'),
+    ('sibling-inherit', 'Inherit an existing classification'),
+    ('spam', 'Spam (delete proposals)'),
+    ('de-minimis', 'De-minimis rows'),
+    ('bridge-research', 'Bridge research'),
+    ('research-light-check', 'Research: light check'),
+    ('research-full-evidence', 'Research: full evidence'),
+    ('research-hyperliquid', 'Research: Hyperliquid'),
 ]
 STATUS_CHIP = {
     'applied': '<span class="chip ok">✓ applied</span>',
@@ -54,7 +72,7 @@ body{font:14px/1.4 system-ui,sans-serif;margin:24px;color:#1d1d1f}
 table{border-collapse:collapse;width:100%;margin:8px 0 24px}
 th,td{border-bottom:1px solid #ddd;padding:4px 8px;text-align:left;vertical-align:top}
 .mono{font-family:ui-monospace,monospace}.dim{color:#888}.linkc{text-align:center}
-.chip{border-radius:8px;padding:1px 6px;font-size:12px}
+.chip{border-radius:8px;padding:1px 6px;font-size:12px}.small{font-size:12px}
 .ok{background:#d8f5d8}.info{background:#dbe8ff}.warn{background:#ffefc2}
 """
 
@@ -116,8 +134,16 @@ def fmt_amt(a):
     return s.rstrip('0').rstrip('.') if '.' in s else s
 
 
-def eur(r):
-    return float(r['EUR at date'])
+def eur_cell(r):
+    return f"{float(r['EUR at date']):,.0f}&nbsp;€" if r['EUR at date'] else 'unpriced'
+
+
+def both(w, d, key):
+    """One escaped text for a pair: the shared value, or each leg's value when they differ."""
+    a, b = w[key], d[key]
+    if a == b:
+        return html.escape(a)
+    return f'Out: {html.escape(a)}<br>In: {html.escape(b)}'
 
 
 def when(r):
@@ -141,13 +167,14 @@ class Board:
         return f'<td class="mono idx">#{self.idx}</td>'
 
     def pairs_of(self, bucket):
-        """Return (withdrawal, deposit) pairs, or (row, None) when the row has no pair in the bucket."""
+        """Return (withdrawal, deposit) pairs, or (row, None) when the row has no reciprocal partner."""
         seen, out = set(), []
         for r in (r for r in self.rows if r['Bucket'] == bucket):
             if r['CT ID'] in seen:
                 continue
             p = self.by_id.get(r['Paired with CT ID'])
-            if p is None or p['Bucket'] != bucket:
+            if (p is None or p is r or p['Bucket'] != bucket or p['Paired with CT ID'] != r['CT ID']
+                    or p['CT ID'] in seen):
                 out.append((r, None))
                 seen.add(r['CT ID'])
                 continue
@@ -160,13 +187,10 @@ class Board:
 
     @staticmethod
     def leg_cell(r):
-        return (f'<td class="legc"><span class="mono">{html.escape(fmt_amt(r["Amount"]))} {html.escape(r["Cur"])}</span> '
-                f'<span class="mono val">{eur(r):,.0f}&nbsp;€</span> '
+        return (f'<td class="legc"><span class="dim">CT {html.escape(r["CT ID"])}</span> '
+                f'<span class="mono">{html.escape(fmt_amt(r["Amount"]))} {html.escape(r["Cur"])}</span> '
+                f'<span class="mono val">{eur_cell(r)}</span> '
                 f'<span class="dim">· {html.escape(r["Börse"])}</span></td>')
-
-    @staticmethod
-    def info_cell(tip):
-        return f'<td class="linkc info" title="{html.escape(tip, quote=True)}">ⓘ</td>'
 
     @staticmethod
     def conf_chip(conf):
@@ -174,47 +198,53 @@ class Board:
             return DIM_DASH
         return f'<span class="chip {"ok" if conf == "high" else "warn"}">{html.escape(conf)}</span>'
 
-    def single_row(self, r):
+    def tail_cells(self, action, evidence, conf, *rows):
+        return (f'<td class="small">{action}</td><td class="small dim">{evidence}</td>'
+                f'<td>{self.conf_chip(conf)}</td><td>{status_chip(*rows)}</td></tr>')
+
+    def lone_leg_row(self, r):
         filled = self.leg_cell(r)
-        empty = '<td class="legc"><span class="dim">counterpart in ledger</span></td>'
+        empty = '<td class="legc"><span class="dim">no paired row in decision.csv</span></td>'
         is_out = r['Type'] == 'Withdrawal'
         out_cell, in_cell = (filled, empty) if is_out else (empty, filled)
         out_tx = tx_link(r) if is_out else DIM_DASH
-        in_tx = tx_link(r) if r['Type'] == 'Deposit' else DIM_DASH
+        in_tx = DIM_DASH if is_out else tx_link(r)
         return ('<tr>' + self.idx_cell() + f'<td class="mono">{shown_date(r)}</td>'
                 + out_cell + f'<td class="linkc">{out_tx}</td>'
                 + in_cell + f'<td class="linkc">{in_tx}</td>'
-                + f'<td>{self.conf_chip(r["Confidence"])}</td><td>{status_chip(r)}</td>'
-                + self.info_cell(r['Evidence']) + '</tr>')
+                + self.tail_cells(html.escape(r['Proposed action']), html.escape(r['Evidence']),
+                                  r['Confidence'], r))
 
     def pair_row(self, w, d):
         conf = w['Confidence'] or d['Confidence']
         return ('<tr>' + self.idx_cell() + f'<td class="mono">{shown_date(w)}</td>'
                 + self.leg_cell(w) + f'<td class="linkc">{tx_link(w)}</td>'
                 + self.leg_cell(d) + f'<td class="linkc">{tx_link(d)}</td>'
-                + f'<td>{self.conf_chip(conf)}</td><td>{status_chip(w, d)}</td>'
-                + self.info_cell(w['Evidence']) + '</tr>')
+                + self.tail_cells(both(w, d, 'Proposed action'), both(w, d, 'Evidence'), conf, w, d))
 
     def pair_table(self, bucket):
         h = ['<div class="sample"><table><thead><tr><th>#</th><th>Date</th>'
              '<th>Out <span class="dim">(from wallet)</span></th><th class="linkc">TX</th>'
              '<th>In <span class="dim">(to wallet)</span></th><th class="linkc">TX</th>'
-             '<th>Conf.</th><th>Status</th>'
-             '<th class="linkc" title="hover a row&#39;s ⓘ for its evidence">ⓘ</th></tr></thead><tbody>']
+             '<th>Proposed action</th><th>Evidence</th><th>Conf.</th><th>Status</th></tr></thead><tbody>']
         for w, d in self.pairs_of(bucket):
-            h.append(self.single_row(w) if d is None else self.pair_row(w, d))
+            h.append(self.lone_leg_row(w) if d is None else self.pair_row(w, d))
         h.append('</tbody></table></div>')
         return '\n'.join(h)
 
-    def dup_table(self):
-        grp = sorted((r for r in self.rows if r['Bucket'] == 'duplicate-import'), key=when)
-        h = ['<div class="sample"><table><thead><tr><th>#</th><th>Date</th><th>Asset</th>'
-             '<th>Wallet</th><th class="linkc">TX</th><th>Status</th></tr></thead><tbody>']
+    def row_table(self, bucket):
+        grp = sorted((r for r in self.rows if r['Bucket'] == bucket), key=when)
+        h = ['<div class="sample"><table><thead><tr><th>#</th><th>Date</th><th>CT ID</th><th>Type</th>'
+             '<th>Asset</th><th>Value</th><th>Wallet</th><th class="linkc">TX</th>'
+             '<th>Proposed action</th><th>Evidence</th><th>Conf.</th><th>Status</th></tr></thead><tbody>']
         for r in grp:
             h.append('<tr>' + self.idx_cell() + f'<td class="mono">{shown_date(r)}</td>'
-                     f'<td>{html.escape(fmt_amt(r["Amount"]))} {html.escape(r["Cur"])}</td>'
-                     f'<td>{html.escape(r["Börse"])}</td>'
-                     f'<td class="linkc">{tx_link(r)}</td><td>{status_chip(r)}</td></tr>')
+                     f'<td class="mono">{html.escape(r["CT ID"])}</td><td>{html.escape(r["Type"])}</td>'
+                     f'<td class="mono">{html.escape(fmt_amt(r["Amount"]))} {html.escape(r["Cur"])}</td>'
+                     f'<td class="mono">{eur_cell(r)}</td><td>{html.escape(r["Börse"])}</td>'
+                     f'<td class="linkc">{tx_link(r)}</td>'
+                     + self.tail_cells(html.escape(r['Proposed action']), html.escape(r['Evidence']),
+                                       r['Confidence'], r))
         h.append('</tbody></table></div>')
         return '\n'.join(h)
 
@@ -233,7 +263,7 @@ class Board:
                  f'<style>{CSS}</style></head><body>',
                  '<h1>Missing transactions: approval board</h1>', self.summary()]
         for bucket, title in SECTIONS:
-            table = self.dup_table() if bucket == 'duplicate-import' else self.pair_table(bucket)
+            table = self.pair_table(bucket) if bucket in PAIR_BUCKETS else self.row_table(bucket)
             parts.append(f'<h2 id="{bucket}">{title}</h2>\n{table}')
         parts.append('</body></html>\n')
         return '\n'.join(parts)

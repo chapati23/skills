@@ -4,214 +4,247 @@
     python3 missing_tx_classify.py --missing <missing-transactions.csv> \
         --ledger <trade-table.json> --workdir <dir> [--de-minimis-eur N]
 
---missing is the "Missing Transactions" CSV export (semicolon, UTF-8 with BOM);
---ledger is the trade-table JSON export of the full ledger ({"trades": [...]}).
+--missing is the "Missing Transactions" CSV export (semicolon, UTF-8 with BOM,
+dot as the decimal separator, no thousands separator); --ledger is the
+trade-table JSON export of the full ledger ({"trades": [...]}).
 Optional: <dir>/overrides.csv (row verdicts that win over every check) and
 <dir>/applied.txt (one CT ID per line, "#" comments: rows already applied).
-Writes <dir>/decision.csv, the approval-gate artifact. Never writes to
-CoinTracking. Use a private working directory outside the skill.
+Writes <dir>/decision.csv, the approval-gate artifact, through a temporary
+file that the schema guard validates first. Never writes to CoinTracking.
+Use a private working directory outside the skill.
 """
 
 from __future__ import annotations
 
 import argparse
-import csv
-import json
+import copy
 import os
-import re
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta
+from datetime import timedelta
 
-from missing_tx_guard import DECISION_FIELDS, validate_decision, validate_overrides
+from missing_tx_common import BUCKET_ORDER  # noqa: F401 (re-exported for callers and tests)
+from missing_tx_common import (CLASSIFIED_GOOD, TYPE_DIRECTION, LedgerIndex, alias_sym, apply_status, close,
+                               eur_text, ids, keep_best, leg_matches, load_applied, load_ledger, load_missing,
+                               load_overrides, native_coins, print_summary, priced, seconds, short,
+                               tx_hash, variant_action, write_decision)
 
 DEFAULT_DE_MINIMIS_EUR = 5.0
 FULL_EVIDENCE_EUR = 50.0
-DATE_FORMAT = '%d.%m.%Y %H:%M:%S'
+WINDOW = (-24 * 3600, 48 * 3600)   # deposit time minus withdrawal time, in seconds
+NEAR_BOUND = 0.02                  # residual bound of the near-match and Treffer checks
 
-BUCKET_ORDER = ['duplicate-import', 'transfer-pair', 'ticker-variant-pair', 'intent-swap',
-                'swap-and-bridge', 'nft-purchase', 'lp-remove', 'sibling-inherit',
-                'spam', 'de-minimis', 'bridge-research', 'research-light-check',
-                'research-full-evidence', 'research-hyperliquid']
+VARIANT_ACTION = ('Explorer work (Phase 2): possible ticker variant; verify the contract '
+                  '(references/chains.md), then relabel; never delete')
 
-# Wrapped and liquid-staking tokens count as their underlying asset when legs are matched.
-WRAPS = {'WETH': 'ETH', 'WBTC': 'BTC', 'WSOL': 'SOL', 'WMATIC': 'MATIC', 'WFTM': 'FTM', 'WBERA': 'BERA',
-         'STETH': 'ETH', 'WSTETH': 'ETH', 'CBETH': 'ETH', 'RETH': 'ETH', 'WCANTO': 'CANTO', 'WPLS': 'PLS',
-         'WXDAI': 'XDAI', 'WAVAX': 'AVAX', 'WGLMR': 'GLMR', 'WKAVA': 'KAVA'}
-CLASSIFIED_GOOD = {'Airdrop (non taxable)', 'Income (non taxable)', 'Swap (non taxable)',
-                   'Reward / Bonus', 'Staking', 'Income', 'Other Income'}
-DISPOSAL_TYPES = ('Trade', 'Spend', 'Expense (non taxable)', 'Other Expense', 'Swap (non taxable)')
-HASH_RE = re.compile(r'(0x[0-9a-fA-F]{60,})')
-
-def chain_of(exch):
-    b = re.search(r'\[(.+?)\]', exch)
-    return b.group(1).upper() if b else exch.split()[0].upper()
-
-def base_sym(cur):
-    return re.sub(r'\d+$', '', cur).upper()
-
-def alias_sym(cur):
-    if cur.upper().startswith('N-'):  # NFT ids: never strip digits
-        return cur.upper()
-    return WRAPS.get(base_sym(cur), base_sym(cur))
-
-def tx_hash(tradeid):
-    if not isinstance(tradeid, str):
-        return None
-    mm = HASH_RE.search(tradeid)
-    if mm:
-        return mm.group(1).lower()
-    return tradeid.lower() if tradeid.startswith('0x') and len(tradeid) > 60 else None
-
-def load_missing(path):
-    with open(path, encoding='utf-8-sig') as f:
-        missing = list(csv.DictReader(f, delimiter=';'))
-    for m in missing:
-        m['_amt'] = abs(float(m['Amount']))
-        m['_fee'] = float(m['Fee']) if m['Fee'] else 0.0
-        m['_eur'] = abs(float(m['Wert in EUR'])) if m['Wert in EUR'] else 0.0
-        m['_dt'] = datetime.strptime(m['Datum'], DATE_FORMAT)
-        m['_bucket'] = None
-        m['_chain'] = chain_of(m['Börse'])
-        m['_alias'] = alias_sym(m['Cur.'])
-    return missing
-
-def load_ledger(path):
-    with open(path, encoding='utf-8') as f:
-        return json.load(f)['trades']
-
-def load_applied(path):
-    """Read applied.txt: one numeric CT ID per line; "#" starts a comment."""
-    applied = set()
-    if not os.path.exists(path):
-        return applied
-    with open(path, encoding='utf-8-sig') as f:
-        for n, line in enumerate(f, start=1):
-            entry = line.split('#', 1)[0].strip()
-            if not entry:
-                continue
-            if not re.fullmatch(r'\d+', entry):
-                raise SystemExit(f'applied.txt line {n}: {entry[:40]!r} is not a numeric CT ID')
-            applied.add(entry)
-    return applied
-
-class LedgerIndex:
-    """Lookups over the full ledger: rows by tx hash, types and disposals per ticker, prices."""
-
-    def __init__(self, ledger):
-        # Pricing sanity uses the median unit price per ticker from the ledger's own valuations.
-        unit_prices = defaultdict(list)
-        self.by_hash = defaultdict(list)
-        self.cur_types = defaultdict(Counter)   # cur -> Counter(type)
-        self.cur_disposals = defaultdict(int)   # cur -> rows where it was sold or traded away
-        for t in ledger:
-            h = tx_hash(t['tradeid'])
-            if h:
-                self.by_hash[h].append(t)
-            if t['buy_cur'] and t['buy_cur'] != 'null':
-                self.cur_types[t['buy_cur']][t['type']] += 1
-            if t['sell_cur'] and t['sell_cur'] != 'null' and t['type'] in DISPOSAL_TYPES:
-                self.cur_disposals[t['sell_cur']] += 1
-            for side in ('buy', 'sell'):
-                amt, val, cur = t[f'{side}_amount'], t[f'{side}_value_in_fiat'], t[f'{side}_cur']
-                if amt and val and cur and cur != 'null' and abs(amt) > 1e-9:
-                    unit_prices[cur].append(abs(val) / abs(amt))
-        self.med_price = {c: sorted(v)[len(v) // 2] for c, v in unit_prices.items() if v}
 
 class Classifier:
-    """Runs the checks in a fixed order; the first check that claims a row wins."""
+    """Runs the checks in a fixed order; the first check that claims a row wins.
 
-    def __init__(self, missing, index, de_minimis_eur=DEFAULT_DE_MINIMIS_EUR):
+    Overrides claim their rows, and the partners that they name, before any check.
+    """
+
+    def __init__(self, missing, index, de_minimis_eur=DEFAULT_DE_MINIMIS_EUR, overrides=None, baseline=None):
         self.missing = missing
         self.ix = index
         self.de_minimis_eur = de_minimis_eur
+        self.overrides = overrides or {}
+        self.baseline = baseline or {}   # CT ID -> mechanical result, for empty override fields
+        self.missing_tids = {m['Trade ID'] for m in missing if m['Trade ID']}
+        self.unknown_overrides = []
         self.results = []
 
     def mark(self, m, bucket, action, evidence, confidence, pair=''):
         m['_bucket'] = bucket
         self.results.append({
-            'CT ID': m['CT ID'], 'Datum': m['Datum'], 'Type': m['Type'],
-            'Amount': m['Amount'], 'Cur': m['Cur.'], 'EUR at date': f"{m['_eur']:.2f}",
-            'Börse': m['Börse'], 'Trade Gruppe': m['Trade Gruppe'], 'Kommentar': m['Kommentar'],
-            'Trade ID': m['Trade ID'], 'Bucket': bucket, 'Proposed action': action,
-            'Evidence': evidence, 'Confidence': confidence, 'Paired with CT ID': pair,
+            'CT ID': m['CT ID'], 'Datum': m['Datum'], 'Type': m['Type'], 'Amount': m['Amount'],
+            'Cur': m['Cur.'], 'EUR at date': '' if m['_eur'] is None else f"{m['_eur']:.2f}",
+            'Börse': m['Börse'], 'Trade Gruppe': m['Trade Gruppe'],
+            'Kommentar': m['Kommentar'], 'Trade ID': m['Trade ID'], 'Bucket': bucket,
+            'Proposed action': action, 'Evidence': evidence, 'Confidence': confidence, 'Paired with CT ID': pair,
         })
 
-    def open_rows(self, typ):
-        return [m for m in self.missing if m['Type'] == typ and not m['_bucket']]
+    def research(self, m, *notes, action='Explorer work (Phase 2)'):
+        tier = 'full-evidence' if m['_eur'] is None or m['_eur'] >= FULL_EVIDENCE_EUR else 'light-check'
+        self.mark(m, f'research-{tier}', action, '; '.join([eur_text(m), *notes, *m['_notes']]), '')
 
-    def mark_pair(self, w, d, bucket, action, evidence, confidence):
+    def open_rows(self, typ=None):
+        return [m for m in self.missing if not m['_bucket'] and (typ is None or m['Type'] == typ)]
+
+    def mark_pair(self, w, d, bucket, action, evidence, confidence, d_action=None):
         self.mark(w, bucket, action, evidence, confidence, d['CT ID'])
-        self.mark(d, bucket, action, evidence, confidence, w['CT ID'])
+        self.mark(d, bucket, d_action or action, evidence, confidence, w['CT ID'])
 
     def run(self):
+        self.apply_overrides()
         for check in (self.hyperliquid, self.duplicates, self.exact_pairs, self.intent_swaps,
                       self.treffer_pairs, self.near_pairs, self.swap_and_bridge, self.siblings,
                       self.spam, self.bridge_research, self.de_minimis, self.residual):
             check()
         return self.results
 
+    def apply_overrides(self):
+        rows = {m['CT ID']: m for m in self.missing}
+        self.unknown_overrides = sorted((c for c in self.overrides if c not in rows), key=lambda s: (len(s), s))
+        partners = {}
+        for cid, o in self.overrides.items():
+            p = o['Paired with CT ID']
+            if cid in rows and p in rows and p not in self.overrides:
+                if p in partners:
+                    raise SystemExit(f'overrides.csv: CT {partners[p]} and CT {cid} both pair with CT {p}; '
+                                     f'give CT {p} its own override row')
+                partners[p] = cid
+        for cid, o in self.overrides.items():
+            if cid in rows:
+                self.mark_override(rows[cid], o, o['Evidence'], o['Paired with CT ID'])
+        for p, cid in partners.items():
+            o = self.overrides[cid]
+            ev = f'paired by the override of CT {cid}' + (f"; {o['Evidence']}" if o['Evidence'] else '')
+            self.mark_override(rows[p], o, ev, cid)
+
+    def mark_override(self, m, o, evidence, pair):
+        # A non-empty override field wins; an empty one keeps the mechanical value. The pair
+        # field is authoritative even when empty: an override can un-pair a row.
+        base = self.baseline.get(m['CT ID'], {})
+        self.mark(m, o['Bucket'], o['Proposed action'] or base.get('Proposed action', ''),
+                  evidence or base.get('Evidence', ''), o['Confidence'] or base.get('Confidence', ''), pair)
+
     def hyperliquid(self):
-        # The Hyperliquid importer books L1 perp actions (position opens, builder-market
-        # fills) as spot deposits and withdrawals. No mechanical bucket is trustworthy for
-        # these rows; they need Phase 2 research in the Hyperliquid app and explorer.
-        for m in self.missing:
+        # CoinTracking's generic address importer has no Hyperliquid L1 awareness and can book
+        # perp position changes, builder-market fills and funding as spot deposits and
+        # withdrawals. No mechanical bucket is trustworthy for these rows.
+        for m in self.open_rows():
             if m['Börse'].startswith('HYPE'):
                 self.mark(m, 'research-hyperliquid',
-                          'Phase 2: resolve via app.hyperliquid.xyz portfolio/explorer — importer books perp actions as spot transfers',
-                          f"Hyperliquid ledger row; EUR {m['_eur']:.2f} at date", '')
+                          'Phase 2: resolve via app.hyperliquid.xyz portfolio/explorer — the importer can book '
+                          'L1 perp activity as spot transfers', f'Hyperliquid ledger row; {eur_text(m)} at date', '')
+
+    def missing_copies(self):
+        # R1: copies of one transaction that are all on the missing list: never delete all of them.
+        groups = defaultdict(list)
+        for m in self.open_rows():
+            h = tx_hash(m['Trade ID'])
+            if h:
+                groups[(h, m['Börse'], m['Type'], m['_alias'])].append(m)
+        for grp in groups.values():
+            grp.sort(key=lambda m: m['_amt'])
+            cluster = [grp[0]]
+            for m in grp[1:] + [None]:
+                if m is not None and close(m['_amt'], cluster[-1]['_amt']):
+                    cluster.append(m)
+                    continue
+                if len(cluster) > 1:
+                    word = 'exactly one of' if len(cluster) == 2 else 'all but one of'
+                    act = f"Delete {word} {ids(cluster)}; keep the automatic job's row (compare Importiert von)"
+                    for c in cluster:
+                        others = ids(x for x in cluster if x is not c)
+                        self.mark(c, 'duplicate-import', act, f'same tx hash, wallet, ticker and amount as CT {others}, '
+                                  'which is also on the missing list', 'medium')
+                cluster = [m]
 
     def duplicates(self):
-        # Same on-chain hash with more than one ledger row of the same direction, ticker and amount.
-        for m in self.missing:
-            if m['_bucket']:
-                continue
+        # Same on-chain hash. A duplicate is the same type on the same wallet; a counterpart is the
+        # opposite transfer direction on another wallet. Anything else goes to research.
+        self.missing_copies()
+        for m in self.open_rows():
             h = tx_hash(m['Trade ID'])
-            if not h:
+            if not h or m['Type'] not in TYPE_DIRECTION:
                 continue
-            sibs = self.ix.by_hash.get(h, [])
-            same, xwallet = [], []
-            for t in sibs:
-                if t['tradeid'] == m['Trade ID']:
-                    continue
-                amt = t['buy_amount'] if m['Type'] == 'Deposit' else t['sell_amount']
-                cur = t['buy_cur'] if m['Type'] == 'Deposit' else t['sell_cur']
-                if amt is None or not cur or cur == 'null' or alias_sym(cur) != m['_alias']:
-                    continue
-                if abs(abs(amt) - m['_amt']) / max(abs(amt), m['_amt'], 1e-9) < 0.005:
-                    (same if t['exchange'] == m['Börse'] else xwallet).append(t)
-            if same:
-                ev = '; '.join(f"dup ledger row tradeid={t['tradeid'][:40]}… {t['type']} {t['exchange']}" for t in same[:2])
+            inward = TYPE_DIRECTION[m['Type']] == 'in'
+            same_type, other_type, other_wallet, counterparts = [], [], [], []
+            for t in self.ix.by_hash.get(h, []):
+                if t.get('tradeid') in self.missing_tids:
+                    continue  # rows on the missing list are matched by the other checks
+                here = t.get('exchange') == m['Börse']
+                if leg_matches(t, 'buy' if inward else 'sell', m):
+                    if not here:
+                        other_wallet.append(t)
+                    elif TYPE_DIRECTION.get(t.get('type')) == TYPE_DIRECTION[m['Type']]:
+                        same_type.append(t)
+                    else:
+                        other_type.append(t)
+                elif (not here and TYPE_DIRECTION.get(t.get('type')) == ('out' if inward else 'in')
+                      and leg_matches(t, 'sell' if inward else 'buy', m)):
+                    counterparts.append(t)
+            if same_type:
+                ev = '; '.join(f"dup ledger row {short(t)}" for t in same_type[:2])
                 self.mark(m, 'duplicate-import', 'Delete redundant row (check Importiert von in UI: keep job_*)',
-                          f"same tx hash appears {len(sibs)}x in ledger, incl. same wallet+cur+amount; {ev}", 'high')
-            elif xwallet:
-                t = xwallet[0]
-                ev = f"same tx hash + cur + amount on other wallet: {t['exchange']} ({t['type']}, tradeid {t['tradeid'][:40]}…)"
-                self.mark(m, 'transfer-pair', 'Counterpart exists on the other wallet — pair the legs (timestamp/exchange kept them apart)',
-                          ev, 'high')
+                          f'same tx hash, type, wallet, ticker and amount in the ledger; {ev}', 'high')
+            elif len(counterparts) == 1:
+                self.mark(m, 'transfer-pair', 'Counterpart exists on the other wallet — pair the legs '
+                          '(timestamp/exchange kept them apart)',
+                          f'opposite leg with the same tx hash, ticker and amount: {short(counterparts[0])}', 'high')
+            elif counterparts:
+                self.mark(m, 'transfer-pair', 'Several possible counterparts on other wallets — pick one on the '
+                          'explorer, then pair the legs', 'competing ledger rows: '
+                          + '; '.join(short(t) for t in counterparts[:3]), 'medium')
+            elif other_type:
+                self.research(m, f'the same wallet has a {other_type[0].get("type")} row with the same hash and '
+                                 f'amount ({short(other_type[0])}): likely the swap itself, not a duplicate to delete')
+            elif other_wallet:
+                self.research(m, f'same direction, same hash and amount on another wallet: {short(other_wallet[0])}; '
+                                 'a double import or a wrong wallet, not a transfer counterpart')
+
+    def match(self, score):
+        """Pair open withdrawals and deposits on different wallets whose best candidates are
+        mutual and unique. score(w, d) gives a number (lower is better) or None."""
+        wds, dps = self.open_rows('Withdrawal'), self.open_rows('Deposit')
+        best_w, best_d, same_wallet = {}, {}, defaultdict(list)
+        for w in wds:
+            for d in dps:
+                if not WINDOW[0] <= seconds(w, d) <= WINDOW[1]:
+                    continue
+                s = score(w, d)
+                if s is None:
+                    continue
+                if w['Börse'] == d['Börse']:
+                    same_wallet[w['CT ID']].append((w, d))
+                    same_wallet[d['CT ID']].append((d, w))
+                    continue
+                keep_best(best_w, w['CT ID'], s, d)
+                keep_best(best_d, d['CT ID'], s, w)
+        pairs, ties = [], []
+        for w in wds:
+            if w['CT ID'] not in best_w:
+                continue
+            s, ds = best_w[w['CT ID']]
+            ws = best_d[ds[0]['CT ID']][1]
+            if len(ds) > 1:
+                ties.append([w, *ds])
+            elif len(ws) > 1:
+                ties.append([ds[0], *ws])
+            elif ws[0] is w:
+                pairs.append((w, ds[0], s))
+        return pairs, ties, same_wallet
+
+    def settle(self, label, ties, same_wallet):
+        """Send ties and same-wallet in-and-out rows of one check to research."""
+        for group in ties:
+            for r in (r for r in group if not r['_bucket']):
+                self.research(r, f'ambiguous {label}: competing rows CT {ids(group)}; not picked by row order')
+        for links in same_wallet.values():
+            m = links[0][0]
+            if not m['_bucket']:
+                self.research(m, f'same wallet in-and-out ({label}) with CT {ids(o for _, o in links)}: '
+                                 'a pass-through or round trip, not a transfer')
 
     def exact_pairs(self):
         # An amount identical to 8 dp (or identical after the fee) on the same ticker is a
         # stronger transfer signal than any near-match. Taking these pairs first stops an
         # intent-swap coincidence from stealing them: CoinTracking's own near-match can
         # cross-wire an intent swap with a transfer.
-        wds, dps = self.open_rows('Withdrawal'), self.open_rows('Deposit')
-        for w in wds:
-            if w['_bucket']:
-                continue
-            for d in dps:
-                if d['_bucket'] or d['Cur.'] != w['Cur.']:
-                    continue
-                dt = (d['_dt'] - w['_dt']).total_seconds()
-                if not (-24 * 3600 <= dt <= 48 * 3600):
-                    continue
-                exact = abs(w['_amt'] - d['_amt']) < 1e-8
-                exact_less_fee = abs(w['_amt'] - w['_fee'] - d['_amt']) < 1e-8
-                if exact or exact_less_fee:
-                    ev = (f"amounts identical to 8 dp{' after fee' if exact_less_fee and not exact else ''}; "
-                          f"Δt {timedelta(seconds=abs(dt))}; {w['Börse']} → {d['Börse']}")
-                    self.mark_pair(w, d, 'transfer-pair',
-                                   'Pair legs: exact amount match — timestamps/exchanges kept them apart', ev, 'high')
-                    break
+        def score(w, d):
+            if d['Cur.'] != w['Cur.']:
+                return None
+            exact = abs(w['_amt'] - d['_amt']) < 1e-8
+            return 0.0 if exact or (w['_fee'] and abs(w['_amt'] - w['_fee'] - d['_amt']) < 1e-8) else None
+        pairs, ties, same_wallet = self.match(score)
+        for w, d, _s in pairs:
+            after_fee = abs(w['_amt'] - d['_amt']) >= 1e-8
+            ev = (f"amounts identical to 8 dp{' after fee' if after_fee else ''}; "
+                  f"Δt {timedelta(seconds=abs(seconds(w, d)))}; {w['Börse']} → {d['Börse']}")
+            self.mark_pair(w, d, 'transfer-pair', 'Pair legs: exact amount match — timestamps/exchanges kept them apart',
+                           ev, 'high')
+        self.settle('exact match', ties, same_wallet)
 
     def intent_swaps(self):
         # Intent swaps (CoW Swap style) settle in two transactions: the sell token leaves the
@@ -221,10 +254,10 @@ class Classifier:
         for w in self.open_rows('Withdrawal'):
             best = None
             for d in self.open_rows('Deposit'):
-                if d['Börse'] != w['Börse'] or d['_alias'] == w['_alias']:
+                if not w['Börse'] or d['Börse'] != w['Börse'] or d['_alias'] == w['_alias'] or not priced(w, d):
                     continue
-                dt = (d['_dt'] - w['_dt']).total_seconds()
-                if not (-120 <= dt <= 45 * 60) or w['_eur'] <= 0 or d['_eur'] <= 0:
+                dt = seconds(w, d)
+                if not -120 <= dt <= 45 * 60:
                     continue
                 parity = abs(w['_eur'] - d['_eur']) / max(w['_eur'], d['_eur'])
                 if parity < 0.03 and (best is None or parity < best[1]):
@@ -237,68 +270,84 @@ class Classifier:
                 self.mark_pair(w, d, 'intent-swap', act, ev, 'medium')
 
     def treffer_pairs(self):
-        # CoinTracking's own near-match ("Treffer") pairs.
-        by_treffer = defaultdict(list)
+        # CoinTracking's own near-match ("Treffer") pairs: same alias ticker, other wallet, and a
+        # residual under the near-match bound.
+        groups = defaultdict(list)
         for m in self.missing:
             if m['Treffer']:
-                by_treffer[m['Treffer']].append(m)
-        for tr, grp in by_treffer.items():
-            if len(grp) != 2 or grp[0]['_bucket'] is not None or grp[1]['_bucket'] is not None:
+                groups[m['Treffer']].append(m)
+        for tr, grp in groups.items():
+            if len(grp) != 2 or any(x['_bucket'] for x in grp):
                 continue
             w = next((x for x in grp if x['Type'] == 'Withdrawal'), None)
             d = next((x for x in grp if x['Type'] == 'Deposit'), None)
-            if w and d:
-                diff = w['_amt'] - w['_fee'] - d['_amt']
-                rel = abs(diff) / max(d['_amt'], 1e-9)
-                ev = f"CT near-match {tr}; withdrawal-fee-deposit residual {diff:+.8f} ({rel*100:.4f}%); Δt {(d['_dt']-w['_dt'])}"
-                conf = 'high' if rel < 0.005 else 'medium'
-                self.mark_pair(w, d, 'transfer-pair', 'Pair legs: fix ticker/timestamp so matcher links them (see evidence)', ev, conf)
+            if not (w and d):
+                continue
+            diff = w['_amt'] - w['_fee'] - d['_amt']
+            rel = abs(diff) / max(d['_amt'], 1e-9)
+            ev = f"CT near-match {tr}; withdrawal-fee-deposit residual {diff:+.8f} ({rel*100:.4f}%); Δt {(d['_dt']-w['_dt'])}"
+            if w['Börse'] == d['Börse']:
+                for x in (w, d):
+                    self.research(x, f'same wallet in-and-out: {ev}; a pass-through or round trip, not a transfer')
+            elif w['_alias'] != d['_alias'] or rel >= NEAR_BOUND:
+                for x in (w, d):
+                    x['_notes'].append(f'{ev}: not paired (ticker or residual differs)')
+            else:
+                self.mark_pair(w, d, 'transfer-pair', 'Pair legs: fix ticker/timestamp so matcher links them (see evidence)',
+                               ev, 'high' if rel < 0.005 else 'medium')
 
     def near_pairs(self):
-        # Generic all-pairs fee-difference scan, window -24 h / +48 h.
-        wds, dps = self.open_rows('Withdrawal'), self.open_rows('Deposit')
-        for w in wds:
-            if w['_bucket']:
+        # Generic all-pairs fee-difference scan over the alias ticker, window -24 h / +48 h.
+        def score(w, d):
+            if d['_alias'] != w['_alias']:
+                return None
+            rel = abs(w['_amt'] - w['_fee'] - d['_amt']) / max(d['_amt'], 1e-9)
+            return rel if rel < NEAR_BOUND else None
+        pairs, ties, same_wallet = self.match(score)
+        for w, d, rel in pairs:
+            conf = 'high' if rel < 0.003 else 'medium'
+            ev = f"withdrawal-fee vs deposit residual {rel*100:.4f}%; Δt {timedelta(seconds=seconds(w, d))}; {w['Börse']} → {d['Börse']}"
+            if d['Cur.'] == w['Cur.']:
+                self.mark_pair(w, d, 'transfer-pair', 'Pair legs: timestamps/exchanges kept them apart', ev, conf)
                 continue
-            best = None
-            for d in dps:
-                dt = (d['_dt'] - w['_dt']).total_seconds()
-                if d['_bucket'] or not (-24 * 3600 <= dt <= 48 * 3600) or d['_alias'] != w['_alias']:
-                    continue
-                rel = abs(w['_amt'] - w['_fee'] - d['_amt']) / max(d['_amt'], 1e-9)
-                if rel < 0.02 and (best is None or rel < best[1]):
-                    best = (d, rel, dt)
-            if best:
-                d, rel, dt = best
-                same_cur = d['Cur.'] == w['Cur.']
-                bucket = 'transfer-pair' if same_cur else 'ticker-variant-pair'
-                act = ('Pair legs: timestamps/exchanges kept them apart' if same_cur
-                       else f"Relabel so tickers match ({w['Cur.']} vs {d['Cur.']}), then legs pair")
-                ev = f"withdrawal-fee vs deposit residual {rel*100:.4f}%; Δt {timedelta(seconds=dt)}; {w['Börse']} → {d['Börse']}"
-                self.mark_pair(w, d, bucket, act, ev, 'high' if rel < 0.003 else 'medium')
+            act, capped = variant_action(w, d)
+            self.mark_pair(w, d, 'ticker-variant-pair', act, ev, 'medium' if capped else conf)
+        self.settle('near match', ties, same_wallet)
 
     def swap_and_bridge(self):
-        # Different asset, different chain, 0 to 20 minutes apart, EUR values within 10 %.
-        act = 'Insert connecting synthetic trades (references/transfer-patterns.md recipe)'
-        for w in self.open_rows('Withdrawal'):
-            cands = []
-            for d in self.open_rows('Deposit'):
-                dt = (d['_dt'] - w['_dt']).total_seconds()
-                if 0 <= dt <= 20 * 60 and d['_chain'] != w['_chain'] and d['_alias'] != w['_alias']:
-                    if w['_eur'] > 0 and d['_eur'] > 0 and abs(w['_eur'] - d['_eur']) / max(w['_eur'], d['_eur']) > 0.10:
-                        continue
-                    cands.append((d, dt))
-            if len(cands) == 1:
-                d, dt = cands[0]
-                ev = f"cross-chain orphan pair: {w['Cur.']} out of {w['Börse']}, {d['Cur.']} into {d['Börse']} {timedelta(seconds=dt)} later"
-                self.mark_pair(w, d, 'swap-and-bridge', act, ev, 'medium')
+        # Different asset, different chain, 0 to 20 minutes apart, known EUR values within 10 %,
+        # and exactly one candidate on each side.
+        wds, dps = self.open_rows('Withdrawal'), self.open_rows('Deposit')
+        cands_w, cands_d = defaultdict(list), defaultdict(list)
+        for w in wds:
+            for d in dps:
+                if not (w['_chain'] and d['_chain']) or d['_chain'] == w['_chain'] or d['_alias'] == w['_alias']:
+                    continue
+                if not 0 <= seconds(w, d) <= 20 * 60 or not priced(w, d):
+                    continue
+                if abs(w['_eur'] - d['_eur']) / max(w['_eur'], d['_eur']) <= 0.10:
+                    cands_w[w['CT ID']].append(d)
+                    cands_d[d['CT ID']].append(w)
+        for w in wds:
+            ds = cands_w.get(w['CT ID'], [])
+            if len(ds) != 1 or len(cands_d[ds[0]['CT ID']]) != 1:
+                continue
+            d = ds[0]
+            ev = (f"cross-chain orphan pair: {w['Cur.']} out of {w['Börse']}, {d['Cur.']} into {d['Börse']} "
+                  f"{timedelta(seconds=seconds(w, d))} later")
+            w_act = (f"Pattern C (references/transfer-patterns.md): edit this withdrawal into a Trade (sell "
+                     f"{w['Amount'].lstrip('+-')} {w['Cur.']}, buy the gross swap output from explorer evidence; keep "
+                     f"its timestamp and network fee), not a second row: a kept withdrawal plus a Trade debits "
+                     f"{w['Cur.']} twice. Then insert the bridge-out withdrawal of the bridged asset one second "
+                     f"later (gross amount, bridge fee in the fee field, trade group Bridge, on {w['Börse']}).")
+            d_act = (f"Keep this arrival deposit: it pairs with the bridge-out inserted for CT {w['CT ID']} "
+                     f"(Pattern C, references/transfer-patterns.md)")
+            self.mark_pair(w, d, 'swap-and-bridge', w_act, ev, 'medium', d_act)
 
     def siblings(self):
-        # Only low-value deposits where the token's classified history clearly dominates.
-        # High-value rows go to research with the sibling note attached as evidence.
-        for m in self.missing:
-            if m['_bucket'] or m['Type'] != 'Deposit':
-                continue
+        # Only low-value priced deposits where the token's income-like history clearly dominates.
+        # Other rows go to research with the sibling note attached as evidence.
+        for m in self.open_rows('Deposit'):
             types = self.ix.cur_types.get(m['Cur.'], Counter())
             good = {ty: n for ty, n in types.items() if ty in CLASSIFIED_GOOD}
             if not good:  # no classified history to inherit
@@ -306,126 +355,100 @@ class Classifier:
             top = max(good, key=good.get)
             total = sum(types.values())
             dominant = good[top] >= 2 and good[top] / max(total, 1) >= 0.25
-            m['_sibling_note'] = f"{m['Cur.']} classified elsewhere: {dict(good)} of {total} typed entries"
-            if m['_eur'] < FULL_EVIDENCE_EUR and dominant:
-                self.mark(m, 'sibling-inherit', f"Set type to '{top}' (inherit existing classification)",
-                          m['_sibling_note'], 'high')
+            note = f"{m['Cur.']} classified elsewhere: {dict(good)} of {total} typed entries"
+            if m['_eur'] is not None and m['_eur'] < FULL_EVIDENCE_EUR and dominant:
+                self.mark(m, 'sibling-inherit', f"Set type to '{top}' (inherit existing classification)", note, 'high')
+            else:
+                m['_notes'].append(note)
 
     def spam(self):
-        dep_groups = defaultdict(list)
-        for m in self.missing:
-            if not m['_bucket'] and m['Type'] == 'Deposit':
-                dep_groups[m['Cur.']].append(m)
-        for cur, grp in dep_groups.items():
-            disposals = self.ix.cur_disposals.get(cur, 0)
-            repeated = len(grp) >= 3 and max(Counter(g['_amt'] for g in grp).values()) >= 3
-            all_worthless = all(g['_eur'] < 0.01 for g in grp)
-            nft_like = cur.startswith('N-')
-            # Dust of a chain's own native token in its own wallet is likelier rewards than spam.
-            if any(alias_sym(cur) == g['_chain'] for g in grp):
+        groups = defaultdict(list)
+        for m in self.open_rows('Deposit'):
+            groups[m['Cur.']].append(m)
+        for cur, grp in groups.items():
+            # Dust of a chain's own native coin is likelier rewards than spam.
+            if any(alias_sym(cur) in native_coins(g['_chain']) for g in grp):
                 continue
+            exact, alias = self.ix.cur_disposals.get(cur, 0), self.ix.alias_disposals.get(alias_sym(cur), 0)
+            top = max(Counter(g['_amt'] for g in grp).values())
+            repeated = len(grp) >= 3 and top >= 3
+            worthless = all(g['_eur'] is not None and g['_eur'] < 0.01 for g in grp)
+            nft_like = cur.upper().startswith('N-')
             only_deposits = self.ix.cur_types.get(cur, Counter()).get('Deposit', 0) == len(grp)
-            if disposals == 0 and (repeated or (nft_like and all_worthless)
-                                   or (len(grp) >= 2 and all_worthless and only_deposits)):
+            would = worthless and (repeated or nft_like or (len(grp) >= 2 and only_deposits))
+            ev = (f"{len(grp)} deposits of {cur}, every value known and below EUR 0.01: {worthless}, "
+                  f"disposals in ledger: {exact} (alias {alias}), repeated identical: {repeated}")
+            if would and alias == 0:
                 for g in grp:
-                    ev = f"{len(grp)} deposits of {cur}, EUR≈0: {all_worthless}, disposals in ledger: {disposals}, repeated identical: {repeated}"
-                    self.mark(g, 'spam', 'Als Spam markieren → confirm bulk delete (never sold)', ev,
-                              'high' if all_worthless else 'medium')
+                    self.mark(g, 'spam', 'Als Spam markieren → confirm bulk delete (never sold)', ev, 'high')
+            elif would and exact == 0:
+                for g in grp:
+                    self.research(g, ev, f'disposals only under a variant of {cur}', action=VARIANT_ACTION)
+            elif nft_like and any(g['_eur'] is None for g in grp):
+                for g in grp:
+                    self.research(g, f'NFT {cur} with unknown value: never spam without evidence')
+            elif repeated and not worthless:
+                for g in grp:
+                    self.research(g, f'{cur} repeated identical amount {top}x with real or unknown value: '
+                                     'a recurring payout is not spam')
 
     def bridge_research(self):
         # A bridge-out with no counterpart: the destination chain may have no importer.
-        for m in self.missing:
+        for m in self.open_rows('Withdrawal'):
             txt = (m['Trade Gruppe'] + ' ' + m['Kommentar']).lower()
-            if not m['_bucket'] and m['Type'] == 'Withdrawal' and ('bridge' in txt or 'token out' in txt):
+            if 'bridge' in txt or 'token out' in txt:
                 self.mark(m, 'bridge-research', 'Trace destination chain; check Imports for an importer',
                           f"bridge-out marked but no counterpart found by any check; group/comment: {txt[:60]}", 'low')
 
     def de_minimis(self):
         limit = self.de_minimis_eur
-        for m in self.missing:
-            if m['_bucket'] or m['_eur'] >= limit:
+        for m in self.open_rows():
+            if m['_eur'] is None or m['_eur'] >= limit:
                 continue
-            disposals = self.ix.cur_disposals.get(m['Cur.'], 0)
-            if m['Type'] == 'Deposit' and disposals == 0:
+            exact, alias = self.ix.cur_disposals.get(m['Cur.'], 0), self.ix.alias_disposals.get(m['_alias'], 0)
+            if m['Type'] == 'Deposit' and alias and not exact:
+                self.research(m, f'disposals only under a variant of {m["Cur."]}', action=VARIANT_ACTION)
+                continue
+            if m['Type'] == 'Deposit' and alias == 0:
                 act = 'Airdrop (steuerfrei), comment "Airdrop ohne Gegenleistung" — or spam-delete if clearly junk'
             elif m['Type'] == 'Deposit':
-                act = f'Airdrop (steuerfrei) (has {disposals} later disposals — keep, do NOT delete)'
+                act = f'Airdrop (steuerfrei) (has {alias} later disposals — keep, do NOT delete)'
             else:
                 act = 'Sonstige Gebühr or leave; value immaterial'
-            self.mark(m, 'de-minimis', act, f"EUR {m['_eur']:.2f} at tx date < {limit:g}; disposals: {disposals}", 'medium')
+            self.mark(m, 'de-minimis', act, f"EUR {m['_eur']:.2f} at tx date < {limit:g}; disposals: {alias}", 'medium')
 
     def residual(self):
-        for m in self.missing:
-            if m['_bucket']:
-                continue
-            tier = 'full-evidence' if m['_eur'] >= FULL_EVIDENCE_EUR else 'light-check'
-            notes = [f"EUR {m['_eur']:.2f}; no mechanical match"]
-            if m.get('_sibling_note'):
-                notes.append(m['_sibling_note'])
+        for m in self.open_rows():
+            notes = ['no mechanical match']
             mp = self.ix.med_price.get(m['Cur.'])
-            if mp is not None and m['_amt'] > 1e-9:
+            if m['_eur'] is not None and mp is not None and m['_amt'] > 1e-9:
                 implied = m['_eur'] / m['_amt']
-                if mp > 0 and (implied > 10 * mp or (implied > 0 and implied < mp / 10)):
+                if mp > 0 and (implied > 10 * mp or 0 < implied < mp / 10):
                     notes.append(f"SUSPECT PRICE FEED: implied {implied:.4f} EUR/unit vs ledger median {mp:.4f}")
-            elif mp is None and m['_eur'] > 1000:
+            elif mp is None and m['_eur'] is not None and m['_eur'] > 1000:
                 notes.append("SUSPECT PRICE FEED: no ledger price history for this token — verify before trusting the EUR value")
-            self.mark(m, f'research-{tier}', 'Explorer work (Phase 2)', '; '.join(notes), '')
+            self.research(m, *notes)
 
-def apply_overrides(results, path):
-    """Apply <workdir>/overrides.csv; it wins over every mechanical check. Return the overrides."""
-    if not os.path.exists(path):
-        return {}
-    validate_overrides(path)
-    with open(path, encoding='utf-8-sig') as f:
-        overrides = {o['CT ID']: o for o in csv.DictReader(f, delimiter=';')}
-    n = 0
-    for r in results:
-        o = overrides.get(r['CT ID'])
-        if o:
-            for k in ('Bucket', 'Proposed action', 'Evidence', 'Confidence'):
-                if o.get(k):
-                    r[k] = o[k]
-            # The pair field is authoritative even when empty: an override can un-pair a row.
-            r['Paired with CT ID'] = o.get('Paired with CT ID', '')
-            n += 1
-    print(f"applied {n} overrides from overrides.csv")
-    return overrides
 
-def apply_status(results, applied, overrides):
-    # applied: done in CoinTracking; adjudicated: verdict in overrides.csv; open: needs work
-    for r in results:
-        if r['CT ID'] in applied:
-            r['Status'] = 'applied'
-        elif r['CT ID'] in overrides:
-            r['Status'] = 'adjudicated'
-        else:
-            r['Status'] = 'open'
-
-def write_decision(results, path):
-    rank = {b: i for i, b in enumerate(BUCKET_ORDER)}
-    results.sort(key=lambda r: (rank.get(r['Bucket'], 99), r['Cur'], r['Datum']))
-    with open(path, 'w', encoding='utf-8', newline='') as f:
-        wtr = csv.DictWriter(f, fieldnames=DECISION_FIELDS, delimiter=';')
-        wtr.writeheader()
-        wtr.writerows(results)
-    validate_decision(path)
-
-def print_summary(results, total, path):
-    print(f"rows classified: {len(results)} / {total} (guard: OK)")
-    c, eur = Counter(r['Bucket'] for r in results), defaultdict(float)
-    for r in results:
-        eur[r['Bucket']] += float(r['EUR at date'])
-    for b in (b for b in BUCKET_ORDER if c.get(b)):
-        print(f"  {b:24s} {c[b]:4d} rows   {eur[b]:12.2f} EUR")
-    print('written:', path)
 
 def classify_files(missing_path, ledger_path, workdir, de_minimis_eur=DEFAULT_DE_MINIMIS_EUR):
     """Run the whole pipeline; return the path of the decision.csv it wrote."""
-    missing = load_missing(missing_path)
     index = LedgerIndex(load_ledger(ledger_path))
-    results = Classifier(missing, index, de_minimis_eur).run()
-    overrides = apply_overrides(results, os.path.join(workdir, 'overrides.csv'))
-    apply_status(results, load_applied(os.path.join(workdir, 'applied.txt')), overrides)
+    overrides_path = os.path.join(workdir, 'overrides.csv')
+    overrides = load_overrides(overrides_path)
+    missing = load_missing(missing_path)
+    baseline = {}
+    if overrides:  # mechanical values fill the empty fields of an override row
+        baseline = {r['CT ID']: r for r in Classifier(copy.deepcopy(missing), index, de_minimis_eur).run()}
+    clf = Classifier(missing, index, de_minimis_eur, overrides, baseline)
+    results = clf.run()
+    if clf.unknown_overrides:
+        print(f"overrides for CT IDs that match no row in the export: {', '.join(clf.unknown_overrides)}")
+    if os.path.exists(overrides_path):
+        print(f"applied {len(overrides) - len(clf.unknown_overrides)} overrides from overrides.csv")
+    else:
+        print('no overrides.csv')
+    apply_status(results, load_applied(os.path.join(workdir, 'applied.txt')), set(overrides))
     out = os.path.join(workdir, 'decision.csv')
     write_decision(results, out)
     print_summary(results, len(missing), out)

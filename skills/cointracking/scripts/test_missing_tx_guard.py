@@ -64,8 +64,25 @@ class DecisionTests(unittest.TestCase):
     def test_pair_target_missing(self):
         self.assert_fails([decision_row(1, pair='9')], 'pairs with 9, which is not in the file')
 
-    def test_one_sided_pair_is_allowed(self):
-        self.assertEqual(self.check([decision_row(1, pair='2'), decision_row(2)]), 2)
+    def test_one_sided_pair_fails(self):
+        # Corrected (D7.8): the old test allowed a pair whose target names no pair.
+        self.assert_fails([decision_row(1, pair='2'), decision_row(2)], 'pair not reciprocal: 1 → 2')
+
+    def test_self_pair_fails(self):
+        self.assert_fails([decision_row(1, pair='1')], 'CT 1 pairs with itself')
+
+    def test_pair_across_buckets_fails(self):
+        rows = [decision_row(1, pair='2'), decision_row(2, bucket='intent-swap', pair='1')]
+        self.assert_fails(rows, 'different buckets')
+
+    def test_blank_rows_are_skipped(self):
+        rows = [decision_row(1), [], [''] * len(DECISION_FIELDS), decision_row(2)]
+        self.assertEqual(self.check(rows), 2)
+
+    def test_unknown_eur_is_allowed(self):
+        row = decision_row(1)
+        row[5] = ''
+        self.assertEqual(self.check([row]), 1)
 
     def test_duplicate_id_and_bad_numbers(self):
         self.assert_fails([decision_row(1), decision_row(1)], 'duplicate CT ID 1')
@@ -79,6 +96,24 @@ class OverrideTests(unittest.TestCase):
     def check(self, rows, header=OVERRIDE_FIELDS):
         with tempfile.TemporaryDirectory() as tmp:
             return validate_overrides(write_csv(tmp, 'overrides.csv', header, rows))
+
+    def test_duplicate_id_self_pair_and_blank_rows(self):
+        for rows, text in (
+            ([['7', 'spam', '', '', '', ''], ['7', 'de-minimis', '', '', '', '']], 'duplicate CT ID 7'),
+            ([['7', 'transfer-pair', '', '', '', '7']], 'CT 7 pairs with itself'),
+        ):
+            with self.subTest(text=text), self.assertRaises(SystemExit) as ctx:
+                self.check(rows)
+            self.assertIn(text, str(ctx.exception))
+        self.assertEqual(self.check([['7', 'spam', '', '', '', ''], [], [''] * 6]), 1)
+
+    def test_description_pair_is_allowed(self):
+        # A partner already in the book has no CT ID on the missing list: the pair field then
+        # holds a short description (references/bulk-workflow.md), and the shipped example has one.
+        row = ['7', 'nft-purchase', 'Convert', 'evidence', 'medium', 'in-book ETH Wallet A W 02.04.2024 10:11:12']
+        self.assertEqual(self.check([row]), 1)
+        example = Path(__file__).resolve().parent.parent / 'references' / 'overrides-example.csv'
+        self.assertGreater(validate_overrides(str(example)), 0)
 
     def test_valid_and_missing_file(self):
         self.assertEqual(self.check([['7', 'spam', '', '', '', '']]), 1)
@@ -113,6 +148,16 @@ class CommandLineTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as ctx:
             main(['/nonexistent/decision.csv'])
         self.assertIn('does not exist', str(ctx.exception))
+        with self.assertRaises(SystemExit):
+            main(['/nonexistent/other.csv'])
+
+    def test_missing_optional_overrides_is_a_note(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dec = write_csv(tmp, 'decision.csv', DECISION_FIELDS, [decision_row(1)])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main([dec, str(Path(tmp) / 'overrides.csv')]), 0)
+            self.assertIn('optional', out.getvalue())
 
 
 if __name__ == '__main__':

@@ -85,13 +85,14 @@ For a bulk backlog, the scripts read exports from a private working directory th
 
 ```bash
 python3 "<skill-root>/scripts/missing_tx_classify.py" --missing <missing-transactions.csv> --ledger <trade-table.json> --workdir <dir> [--de-minimis-eur N]
-python3 "<skill-root>/scripts/missing_tx_guard.py" <dir>/decision.csv <dir>/overrides.csv
+python3 "<skill-root>/scripts/missing_tx_guard.py" <dir>/decision.csv [<dir>/overrides.csv]
 python3 "<skill-root>/scripts/missing_tx_board.py" --decision <dir>/decision.csv --out <dir>/board.html
 ```
 
 - `missing_tx_classify.py` joins the missing-transactions export to the ledger export and writes `<dir>/decision.csv`. It reads `<dir>/overrides.csv` (row verdicts) and `<dir>/applied.txt` (one decision-row ID per line, `#` comments; rows already applied in CoinTracking) when they exist.
-- `missing_tx_guard.py` validates the schema of one or more `decision.csv` or `overrides.csv` files. The other two scripts import it.
-- `missing_tx_board.py` renders `decision.csv` as an HTML approval board with explorer links.
+- `missing_tx_guard.py` validates the schema of one or more `decision.csv` or `overrides.csv` files. A missing `overrides.csv` is optional and only noted. The other two scripts import it.
+- `missing_tx_board.py` renders every bucket of `decision.csv` as an HTML approval board with proposed actions and explorer links.
+- `missing_tx_common.py` holds the shared loaders, ticker and chain rules and the `decision.csv` writer; the classifier imports it.
 
 `references/bulk-workflow.md` gives the full run and the approval gate.
 

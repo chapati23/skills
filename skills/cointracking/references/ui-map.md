@@ -225,8 +225,9 @@ disposal after an outflow, a missing bridge leg), select the original and click 
 currency, exchange and trade group, so you change only what differs. With **Neu** you type all of it
 again and risk a timestamp that sorts wrongly against the transaction it belongs to.
 
-Duplicate from the closest existing entry. For example, duplicate the far leg of a bridge from the
-arrival, so it inherits that timestamp, then change **Börse** to the source ledger.
+Duplicate from the row that the new row follows in time, then change only what differs. For example,
+in Pattern C (swap-and-bridge), duplicate the bridge-out from the Trade, set it one second later,
+and change **Börse** if needed; see "Timestamp discipline" in [`references/transfer-patterns.md`](transfer-patterns.md).
 
 The **Währung** fields autocomplete against CoinTracking's full coin list, and popular tickers have
 long lists of bridged and wrapped variants. Typing `USDC` offers `USDCE` (Sonic Bridged USDC.e),
