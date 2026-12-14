@@ -42,7 +42,7 @@ cast tx "$TX"
 4. Decode every `Transfer` log in that receipt. Sum the quote-asset `Transfer` logs to and from the seller inside this receipt; that transaction-level delta is the proceeds. For native-asset proceeds, use a trace of this transaction (`cast run "$TX"` or `debug_traceTransaction`) and read the value transfers to the seller.
 
 ```bash
-cast receipt "$TX" --json | jq '(.data? // .).logs[] | select(.address == ($quote | ascii_downcase))' --arg quote "$QUOTE"
+cast receipt "$TX" --json | jq 'if type == "object" and .success == false then error(.errors | tostring) else (.data? // .) end | .logs[] | select(.address == ($quote | ascii_downcase))' --arg quote "$QUOTE"
 ```
 
    A block-level comparison of `balanceOf` at `TXBLOCK-1` and `TXBLOCK` measures the seller's net change across every transaction in that block. Use it only as corroboration, and only after you have listed the seller's other transactions in that block and shown that none of them moved the quote asset.
