@@ -12,6 +12,7 @@ lint:
     - name: secret scan
       env:
         SCAN_BASE: ${{ needs.classify.outputs.base }}
+        SCAN_PUSH_BASE: ${{ needs.classify.outputs.push_base }}
       run: mise run secrets
     - name: docs lint
       if: ${{ !cancelled() }}

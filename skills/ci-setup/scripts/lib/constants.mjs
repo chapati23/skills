@@ -84,14 +84,13 @@ export const GATE_MAP = {
   },
 };
 
-// The Gate's task map (the `gate` key of classify.json) for a layout. The private layout runs
-// `check:base` (the `always` and `workflows` tasks) in CI on every change, so its Gate runs the
-// `workflows` tasks on every change too.
-export function gateForLayout(gate, layout) {
-  if (layout !== LAYOUTS.PRIVATE || !gate.workflows) return gate;
-  const { workflows, ...rest } = gate;
-  return { ...rest, always: [...new Set([...(gate.always ?? []), ...workflows])] };
-}
+// The one stated difference between the local Gate and CI, per layout: tasks that CI runs on
+// every change and the Gate runs only under their GATE_MAP flag. The private check job runs
+// `check:base`, `lint-workflows` included, on every change. The Gate runs `lint-workflows` only
+// when the `workflows` flag is on: a change that touches no workflow file cannot change its
+// result, and in lockfile mode it ends in `gh actions-lock --verify`, which needs a gh extension
+// and a gh sign-in that agent sessions do not have.
+export const CI_ALWAYS_GATE_FLAGGED = { [LAYOUTS.PRIVATE]: ['lint-workflows'] };
 
 // Change flags produced by the Classifier.
 export const FLAGS = ['code', 'e2e', 'docs', 'workflows', 'deps'];

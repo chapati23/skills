@@ -49,7 +49,7 @@ function setup(t, shape = 'typescript', files = ['package.json', 'pnpm-lock.yaml
   }
   writeFileSync(join(bin, 'mise'), FAKE_MISE);
   chmodSync(join(bin, 'mise'), 0o755);
-  const env = { ...process.env, ...GIT_ENV, PATH: `${bin}${delimiter}${process.env.PATH}`, FAKE_MISE_LOG: join(dir, 'mise.log') };
+  const env = { ...process.env, ...GIT_ENV, PATH: `${bin}${delimiter}${process.env.PATH}`, FAKE_MISE_LOG: join(dir, 'mise.log'), FAKE_GITLEAKS_LOG: join(dir, 'gitleaks.log') };
   const git = (...args) => execFileSync('git', args, { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
   git('init', '-q', '-b', 'main');
   git('add', '-A');
@@ -72,11 +72,39 @@ function setup(t, shape = 'typescript', files = ['package.json', 'pnpm-lock.yaml
   };
   // Replace the Classifier next to gate.mjs with a stub script.
   const stubClassifier = (body) => writeFileSync(join(root, '.github', 'ci', 'classify.mjs'), body);
-  return { root, dir, env, git, change, gate, stubClassifier };
+  // Put a fake gitleaks first on PATH (with FAKE_MISE_EXEC=1, mise exec runs it). Each call of
+  // seen() returns the sorted file lists of the scans since the last call.
+  const fakeScanner = () => {
+    writeFileSync(join(bin, 'gitleaks'), FAKE_GITLEAKS);
+    chmodSync(join(bin, 'gitleaks'), 0o755);
+  };
+  const seen = () => {
+    const f = env.FAKE_GITLEAKS_LOG;
+    const scans = existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+    rmSync(f, { force: true });
+    return scans;
+  };
+  return { root, dir, env, git, change, gate, stubClassifier, fakeScanner, seen };
 }
+
+// A fake gitleaks: `gitleaks dir` logs the files below its working directory and fails when one
+// holds the marker FAKE-CREDENTIAL. Only the Gate's own scan calls it (through mise exec).
+const FAKE_GITLEAKS = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const files = [];
+const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else files.push(path.relative('.', p)); } };
+walk('.');
+files.sort();
+fs.appendFileSync(process.env.FAKE_GITLEAKS_LOG, JSON.stringify(files) + '\\n');
+process.exit(files.some((f) => fs.readFileSync(f, 'utf8').includes('FAKE-CREDENTIAL')) ? 1 : 0);
+`;
 
 const ALL_TS = ['secrets', 'lint-docs', 'lint-workflows', 'install', 'lint', 'typecheck', 'test',
   'test-integration', 'test-baseline', 'build', 'audit', 'e2e'];
+// Without a base the Gate does not call `mise run secrets`: its own scan of the files that git
+// lists stands in for the task.
+const NO_BASE_TS = ALL_TS.filter((x) => x !== 'secrets');
 
 test('taskList: always first, flag order, no duplicates', () => {
   const { run, skipped } = taskList(GATE_MAP.typescript, { code: false, e2e: true });
@@ -92,7 +120,7 @@ test('README-only change runs only the always tasks', (t) => {
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.tasks, ['secrets', 'lint-docs']);
   assert.ok(r.runs.every((a) => a.length === 2), 'each task call is `mise run <task>`');
-  // The secrets task scans commits; the Gate then scans the working tree once, through mise exec.
+  // The secrets task scans commits; the Gate then scans the files that are not committed once, through mise exec.
   assert.equal(r.execs.length, 1);
   assert.deepEqual(r.execs[0].slice(0, 4), ['exec', '--', 'sh', '-c']);
   assert.match(r.execs[0][4], /gitleaks dir --redact --exit-code 1 \.$/);
@@ -111,15 +139,18 @@ test('src change runs the code and e2e tasks', (t) => {
 test('--all runs every task once', (t) => {
   const s = setup(t);
   s.change('README.md');
-  const r = s.gate(['--all']);
+  const r = s.gate(['--all', '--json']);
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(r.tasks, ALL_TS);
+  assert.deepEqual(r.tasks, NO_BASE_TS);
+  assert.equal(r.execs.length, 1, 'the scan of the files that git lists');
+  assert.deepEqual(JSON.parse(r.stdout).results.map((x) => x.task), ALL_TS);
   assert.equal(new Set(r.tasks).size, r.tasks.length, 'no task runs twice');
 });
 
 test('a failing task does not stop the others; exit 1', (t) => {
   const s = setup(t);
-  const r = s.gate(['--all'], { FAKE_MISE_FAIL: 'lint,secrets' });
+  s.change('assets/logo.png');
+  const r = s.gate(['--base-ref', 'main'], { FAKE_MISE_FAIL: 'lint,secrets' });
   assert.equal(r.status, 1);
   assert.deepEqual(r.tasks, ALL_TS);
   assert.match(r.stderr, /FAIL lint .*exit 3/);
@@ -142,7 +173,8 @@ test('a missing base ref runs everything', (t) => {
   s.change('README.md');
   const r = s.gate(['--base-ref', 'origin/does-not-exist']);
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(r.tasks, ALL_TS);
+  assert.deepEqual(r.tasks, NO_BASE_TS);
+  assert.equal(r.execs.length, 1);
 });
 
 test('--dry-run --json prints the list and runs nothing', (t) => {
@@ -153,7 +185,8 @@ test('--dry-run --json prints the list and runs nothing', (t) => {
   assert.deepEqual(r.tasks, []);
   const out = JSON.parse(r.stdout);
   assert.deepEqual(out.run, ['secrets', 'lint-docs']);
-  assert.equal(out.worktree_scan, true);
+  assert.equal(out.worktree_scan, 'uncommitted');
+  assert.equal(JSON.parse(s.gate(['--all', '--dry-run', '--json']).stdout).worktree_scan, 'all');
   assert.equal(out.flags.docs, true);
 });
 
@@ -187,9 +220,106 @@ test('the Gate fails on a token in an untracked file before the first commit; an
   const r = s.gate(['--base-ref', 'main', '--json'], { FAKE_MISE_EXEC: '1' });
   assert.equal(r.status, 1, r.stderr);
   assert.ok(r.tasks.includes('secrets'), 'the range scan still runs');
-  assert.match(r.stderr, /the secret scan of the working tree failed \(exit 1\)/);
+  assert.match(r.stderr, /the secret scan of the files that are not committed failed \(exit 1\)/);
   const secrets = JSON.parse(r.stdout).results.find((x) => x.task === 'secrets');
   assert.deepEqual([secrets.status, secrets.worktree], ['failed', 'failed']);
+});
+
+// The Gate's own secret scan: no scan reads an ignored file, and with a base no scan reads a
+// committed file again (the secrets task scanned the commits of the range).
+test('secret scan: an ignored credential never fails the Gate; an untracked one fails it, with and without a base', (t) => {
+  const s = setup(t);
+  s.fakeScanner();
+  writeFileSync(join(s.root, '.gitignore'), 'ignored/\n.env\n');
+  s.git('add', '.gitignore');
+  s.git('commit', '-q', '-m', 'ignore');
+  mkdirSync(join(s.root, 'ignored'));
+  writeFileSync(join(s.root, 'ignored', 'token.txt'), 'FAKE-CREDENTIAL\n');
+  writeFileSync(join(s.root, '.env'), 'FAKE-CREDENTIAL\n');
+  for (const args of [['--base-ref', 'main'], ['--all']]) {
+    const clean = s.gate([...args, '--json'], { FAKE_MISE_EXEC: '1' });
+    assert.equal(clean.status, 0, `${args}: ${clean.stderr}`);
+    const [scan] = s.seen();
+    assert.ok(!scan.some((f) => f.startsWith('ignored') || f === '.env'), `${args}: ${scan}`);
+  }
+  writeFileSync(join(s.root, 'notes.txt'), 'FAKE-CREDENTIAL\n');
+  for (const args of [['--base-ref', 'main'], ['--all']]) {
+    const r = s.gate([...args, '--json'], { FAKE_MISE_EXEC: '1' });
+    assert.equal(r.status, 1, `${args}: ${r.stderr}`);
+    const secrets = JSON.parse(r.stdout).results.find((x) => x.task === 'secrets');
+    assert.deepEqual([secrets.status, secrets.worktree], ['failed', 'failed'], String(args));
+    assert.ok(s.seen()[0].includes('notes.txt'), String(args));
+  }
+});
+
+test('secret scan: with a base the Gate scans only the files that are not committed; without one, every file that git lists', (t) => {
+  const s = setup(t);
+  s.fakeScanner();
+  // On the branch: one committed change, one staged file, one change in the working tree, one
+  // untracked file. src/a.ts and the committed change are not scanned again with a base.
+  s.change('docs/committed.md');
+  // A committed gitleaks config and ignore file: the scan copies them so their rules apply.
+  writeFileSync(join(s.root, '.gitleaks.toml'), '[extend]\nuseDefault = true\n');
+  writeFileSync(join(s.root, '.gitleaksignore'), '\n');
+  s.git('add', '-A');
+  s.git('commit', '-q', '-m', 'committed');
+  s.change('staged.txt');
+  s.git('add', 'staged.txt');
+  s.change('README.md');
+  s.change('untracked.txt');
+  const based = s.gate(['--base-ref', 'main'], { FAKE_MISE_EXEC: '1' });
+  assert.equal(based.status, 0, based.stderr);
+  assert.ok(based.tasks.includes('secrets'), 'the secrets task scans the commits of the range');
+  assert.deepEqual(s.seen(), [['.gitleaks.toml', '.gitleaksignore', 'README.md', 'staged.txt', 'untracked.txt']]);
+  const all = s.gate(['--all'], { FAKE_MISE_EXEC: '1' });
+  assert.equal(all.status, 0, all.stderr);
+  assert.ok(!all.tasks.includes('secrets'), 'no secrets task without a base');
+  const [scan] = s.seen();
+  for (const f of ['README.md', 'docs/committed.md', 'src/a.ts', 'staged.txt', 'untracked.txt', 'package.json']) assert.ok(scan.includes(f), f);
+});
+
+test('secret scan: with a base the committed .gitleaks.toml applies to the files that are not committed (skips without gitleaks)', (t) => {
+  if (spawnSync('gitleaks', ['version']).status !== 0) { t.skip('gitleaks is not on PATH'); return; }
+  const s = setup(t);
+  writeFileSync(join(s.root, '.gitleaks.toml'), "[extend]\nuseDefault = true\n\n[allowlist]\npaths = ['''^fixtures/''']\n");
+  mkdirSync(join(s.root, 'fixtures'));
+  writeFileSync(join(s.root, 'fixtures', 'token.txt'), 'placeholder\n');
+  s.git('add', '-A');
+  s.git('commit', '-q', '-m', 'config');
+  writeFileSync(join(s.root, 'fixtures', 'token.txt'), `token = "${fakeGithubToken()}"\n`);
+  const allowed = s.gate(['--base-ref', 'main'], { FAKE_MISE_EXEC: '1' });
+  assert.equal(allowed.status, 0, allowed.stderr);
+  writeFileSync(join(s.root, 'notes.txt'), `token = "${fakeGithubToken()}"\n`);
+  const r = s.gate(['--base-ref', 'main'], { FAKE_MISE_EXEC: '1' });
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /the secret scan of the files that are not committed failed \(exit 1\)/);
+});
+
+test('secret scan: a copy that cannot be made fails the secrets result with a note; the other tasks run and --json prints a result', (t) => {
+  const s = setup(t);
+  s.change('README.md');
+  const cases = [['--base-ref', 'main'], ['--all']].map((args) => [args, { TMPDIR: join(s.dir, 'no-such-dir') }]);
+  for (const [args, extraEnv] of cases) {
+    const r = s.gate([...args, '--json'], extraEnv);
+    assert.equal(r.status, 1, `${args}: ${r.stderr}`);
+    assert.match(r.stderr, /gate: cannot copy the files for the secret scan: /, String(args));
+    const out = JSON.parse(r.stdout);
+    assert.deepEqual(out.results.find((x) => x.task === 'secrets').status, 'failed', String(args));
+    assert.ok(out.results.find((x) => x.task === 'lint-docs').status === 'ok', String(args));
+    assert.equal(r.execs.length, 0, 'no scan without the copy');
+  }
+  // An untracked file that cannot be read.
+  if (process.getuid?.() !== 0) {
+    writeFileSync(join(s.root, 'locked.txt'), 'x\n');
+    chmodSync(join(s.root, 'locked.txt'), 0o000);
+    const r = s.gate(['--base-ref', 'main', '--json']);
+    assert.equal(r.status, 1, r.stderr);
+    assert.match(r.stderr, /cannot copy the files for the secret scan: .*locked\.txt/);
+    // locked.txt is an unknown path, so every task runs; only secrets fails.
+    const results = JSON.parse(r.stdout).results;
+    assert.deepEqual(results.filter((x) => x.status !== 'ok').map((x) => x.task), ['secrets']);
+    assert.deepEqual(results.map((x) => x.task), ALL_TS);
+  }
 });
 
 test('mise missing from PATH exits 2', (t) => {
@@ -215,21 +345,23 @@ test('SCAN_BASE: the local Gate passes the merge-base to the tasks; an inherited
   assert.deepEqual(r.scanBase, { secrets: mb, 'lint-docs': mb });
 });
 
-test('SCAN_BASE: unset when there is no base (--all, missing ref)', (t) => {
+test('SCAN_BASE: unset when there is no base (--all, missing ref), and the secrets task does not run', (t) => {
   const s = setup(t);
   s.change('README.md');
   const all = s.gate(['--all'], { SCAN_BASE: 'stale' });
   assert.equal(all.status, 0, all.stderr);
-  assert.equal(all.scanBase.secrets, null);
+  assert.equal(all.scanBase['lint-docs'], null);
+  assert.ok(!all.tasks.includes('secrets'));
   const missing = s.gate(['--base-ref', 'origin/does-not-exist'], { SCAN_BASE: 'stale' });
-  assert.equal(missing.scanBase.secrets, null);
+  assert.equal(missing.scanBase['lint-docs'], null);
+  assert.ok(!missing.tasks.includes('secrets'));
 });
 
 test('--all applies requires: no Playwright config, no e2e task', (t) => {
   const s = setup(t, 'typescript', ['package.json', 'pnpm-lock.yaml', 'README.md', 'src/a.ts']);
   const r = s.gate(['--all']);
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(r.tasks, ALL_TS.filter((x) => x !== 'e2e'));
+  assert.deepEqual(r.tasks, NO_BASE_TS.filter((x) => x !== 'e2e'));
   assert.match(r.stderr, /skipped by flags: e2e/);
 });
 
@@ -239,10 +371,10 @@ test('fail open: a classifier that exits 1 runs every task and notes it', (t) =>
   s.stubClassifier("process.stderr.write('boom\\n'); process.exit(1);\n");
   const r = s.gate(['--base-ref', 'main']);
   assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(r.tasks, ALL_TS);
+  assert.deepEqual(r.tasks, NO_BASE_TS);
   assert.match(r.stderr, /gate: classifier exited 1; every flag true/);
   assert.match(r.stderr, /boom/);
-  assert.equal(r.scanBase.secrets, null);
+  assert.equal(r.scanBase['lint-docs'], null);
 });
 
 test('fail open: a classifier that prints invalid output runs every task and notes it', (t) => {
@@ -253,7 +385,7 @@ test('fail open: a classifier that prints invalid output runs every task and not
     s.stubClassifier(`process.stdout.write(${JSON.stringify(out)});\n`);
     const r = s.gate(['--base-ref', 'main']);
     assert.equal(r.status, 0, r.stderr);
-    assert.deepEqual(r.tasks, ALL_TS, out);
+    assert.deepEqual(r.tasks, NO_BASE_TS, out);
     assert.match(r.stderr, /gate: classifier printed no valid flags; every flag true/);
   }
 });

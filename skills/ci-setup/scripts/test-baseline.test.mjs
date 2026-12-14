@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countJUnit, judge, REPORT_FILES } from '../assets/ci/test-baseline.mjs';
 
@@ -109,6 +109,28 @@ test('a report file that git tracks fails the check, even when the count would p
   assert.match(r.stderr, /FAIL git tracks report files in reports: reports\/junit-integration\.xml\. A committed report can raise the test count/);
   assert.doesNotMatch(r.stderr, /q3-summary|fake\.xml/);
   assert.equal(run(root, ['reports', '--seed']).status, 1, '--seed refuses a tracked report too');
+});
+
+// Nothing outside the work tree is tracked: a reports directory there counts as before.
+test('a reports directory outside the work tree counts its reports (absolute path and ../out)', (t) => {
+  const root = repo(t, { min_tests: 4, max_skipped: 1 });
+  const r0 = spawnSync('git', ['init', '-q'], { cwd: root, encoding: 'utf8' });
+  assert.equal(r0.status, 0, r0.stderr);
+  const outside = mkdtempSync(join(tmpdir(), 'test-baseline-out-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  report(outside, 'junit-unit.xml', VITEST);
+  // A sibling of the repo, named relative to the repo root.
+  report(root, '../' + basename(root) + '-out/junit-unit.xml', VITEST);
+  t.after(() => rmSync(join(root, '..', `${basename(root)}-out`), { recursive: true, force: true }));
+  for (const dir of [outside, `../${basename(root)}-out`]) {
+    const r = run(root, [dir, '--json']);
+    assert.equal(r.status, 0, `${dir}: ${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).counts.executed, 4, dir);
+  }
+  // A reports directory that does not exist outside the work tree counts as zero tests.
+  const absent = run(root, [join(outside, 'none'), '--json']);
+  assert.equal(absent.status, 1, absent.stderr);
+  assert.match(absent.stderr, /executed tests dropped: 0 < min_tests 4/);
 });
 
 test('CLI exits 1 when executed tests drop below min_tests', (t) => {

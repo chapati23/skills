@@ -11,6 +11,7 @@ classify:
     workflows: ${{ steps.flags.outputs.workflows }}
     deps: ${{ steps.flags.outputs.deps }}
     base: ${{ steps.flags.outputs.base }}
+    push_base: ${{ steps.flags.outputs.push_base }}
   steps:
     __STEP_CHECKOUT_FULL__
     __STEP_FLAGS__

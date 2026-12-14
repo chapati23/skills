@@ -114,9 +114,14 @@ say which jobs run in that repository. Otherwise:
    2026-12-14 the ci-setup skill writes the literal name `ci-ok` for its
    `ci-ok` job. A setup built before that date can still carry this form:
    `${{ (github.event.action == 'edited' && !github.event.changes.base) && 'no CI run (title or body edit)' || 'ci-ok' }}`.
-   Its condition is true only for a title or body edit of a pull request,
-   and that run is not a CI run. So the check name of that job is
-   `ci-ok`.
+   Its condition is true only for a title or body edit of a pull request.
+   So the check name of that job is `ci-ok` on every other event. This form
+   is not harmless: GitHub reads a required check only in the newest check
+   suite on the head commit, and the run of a title or body edit starts a
+   newer suite that holds no `ci-ok`. A green pull request then stays
+   blocked until the next push (seen live on 2026-12-14). Report the form
+   with the result, and name the fix: run ci-setup again, which regenerates
+   `ci.yml` with the literal name.
 3. Compare that name with the required checks: the union of
    `rules.required_status_checks.checks` and
    `classic_protection.required_status_checks.checks`.

@@ -20,11 +20,18 @@
 //      flag's tasks in map order when the flag is true. A task runs at most once.
 //   3. Run each task as `mise run <task>` in order. A failed task does not stop the others.
 //      SCAN_BASE is set to the Classifier's merge-base, so the secrets task scans the same
-//      commits as CI; it is unset when there is no base. That task scans commits only, so
-//      before the first commit of a branch it scans nothing. Right after it, the Gate also
-//      scans the working tree: the files that git lists (tracked, and untracked but not
-//      ignored), copied into a temporary directory, with `gitleaks dir` through `mise exec`.
-//      The secrets result fails when either scan fails.
+//      commits as CI; it is unset when there is no base. No scan reads an ignored file of the
+//      checkout, and no scan reads committed content twice:
+//      - With a base, the secrets task scans the commits of the range. Right after it, the Gate
+//        scans the files that are not committed: staged, changed in the working tree, and
+//        untracked but not ignored. It also copies a tracked .gitleaks.toml and .gitleaksignore,
+//        so the scan uses the repo's rules and allowlists.
+//      - Without a base (--all, a missing ref, a branch with no commit, a failed Classifier),
+//        the secrets task does not run: its `gitleaks dir` would read the ignored files. The
+//        Gate scans every file that git lists (tracked, and untracked but not ignored).
+//      The Gate copies those files into a temporary directory and runs `gitleaks dir` there,
+//      through `mise exec`. The secrets result fails when a scan fails, or when git or the copy
+//      fails before the scan; the other tasks still run.
 //   4. Print one summary line per task. Exit 1 if any task failed (a task killed by a signal
 //      counts as failed), 2 if mise is missing.
 
@@ -105,30 +112,45 @@ function classify(configFile, { all, baseRef }, gateMap) {
   return { ...parsed, note: null, stderr: r.stderr };
 }
 
-// Scans the working tree for secrets: the regular files that git lists (tracked, and untracked
-// but not ignored), so no ignored file (node_modules, .venv) and no .git directory is scanned.
-// gitleaks dir reads every file below its target, ignored ones included, so the files are copied
-// into a temporary directory first; gitleaks runs there, so the paths it reports and the
-// .gitleaks.toml and .gitleaksignore that it reads are those of the repo. Returns { code, signal },
-// { code, note } when git fails, or { missing: true } when mise is not on PATH.
-export function scanWorktree({ env, stdio }) {
-  // --full-name with :/ lists the whole repo, also when the Gate runs from a subdirectory.
+// Scans files of the working tree for secrets. With uncommitted, the files that are not
+// committed: those that differ from HEAD (staged or changed in the working tree; their working
+// tree content) and the untracked files that are not ignored, plus a tracked .gitleaks.toml and
+// .gitleaksignore at the root, so their rules and allowlists apply. Without it, every file that
+// git lists: tracked, and untracked but not ignored. No ignored file (node_modules, .venv, .env)
+// and no .git directory is scanned. gitleaks dir reads every file below its target, ignored
+// ones included, so the regular files are copied into a temporary directory first; gitleaks
+// runs there, so the paths it reports and the .gitleaks.toml and .gitleaksignore that it reads
+// are those of the repo (their working-tree content). Returns { code, signal }, { code: 1, note } when git fails or the copy
+// cannot be made, or { missing: true } when mise is not on PATH.
+export function scanWorktree({ env, stdio, uncommitted = false }) {
   const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   if (top.status !== 0) return { code: 1, note: `git rev-parse failed: ${(top.stderr || '').trim() || top.error?.message}` };
   const root = top.stdout.trim();
-  const ls = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
-    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28,
-  });
-  if (ls.status !== 0) return { code: 1, note: `git ls-files failed: ${(ls.stderr || '').trim() || ls.error?.message}` };
-  const dir = mkdtempSync(join(tmpdir(), 'ci-setup-worktree-'));
+  const lists = uncommitted
+    ? [['diff', '--name-only', '-z', '--no-renames', 'HEAD', '--'], ['ls-files', '-z', '--others', '--exclude-standard'],
+      ['ls-files', '-z', '--cached', '--', '.gitleaks.toml', '.gitleaksignore']]
+    : [['ls-files', '-z', '--cached', '--others', '--exclude-standard']];
+  const paths = new Set();
+  for (const args of lists) {
+    const ls = spawnSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 });
+    if (ls.status !== 0) return { code: 1, note: `git ${args[0]} failed: ${(ls.stderr || '').trim() || ls.error?.message}` };
+    for (const rel of ls.stdout.split('\0')) if (rel) paths.add(rel);
+  }
+  let dir = null;
   try {
-    for (const rel of ls.stdout.split('\0').filter(Boolean)) {
+    dir = mkdtempSync(join(tmpdir(), 'ci-setup-worktree-'));
+    for (const rel of paths) {
       let st;
-      try { st = lstatSync(join(root, rel)); } catch { continue; } // deleted, not yet staged
+      try { st = lstatSync(join(root, rel)); } catch { continue; } // deleted
       if (!st.isFile()) continue; // a symlink or a submodule: gitleaks dir skips those too
       mkdirSync(dirname(join(dir, rel)), { recursive: true });
       copyFileSync(join(root, rel), join(dir, rel));
     }
+  } catch (e) {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    return { code: 1, note: `cannot copy the files for the secret scan: ${e.message}` };
+  }
+  try {
     const r = spawnSync('mise', ['exec', '--', 'sh', '-c', 'cd "$1" && exec gitleaks dir --redact --exit-code 1 .', 'sh', dir], { env, stdio });
     if (r.error && r.error.code === 'ENOENT') return { code: null, missing: true };
     return { code: r.status === null ? 1 : r.status, signal: r.signal || null };
@@ -140,7 +162,11 @@ export function scanWorktree({ env, stdio }) {
 export function main(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
   let o;
   try { o = parseArgs(argv); } catch (e) { io.stderr.write(`gate: ${e.message}\n`); return EXIT.INCOMPLETE; }
-  if (o.help) { io.stdout.write(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 30).join('\n') + '\n'); return EXIT.OK; }
+  if (o.help) {
+    const lines = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1);
+    io.stdout.write(`${lines.slice(0, lines.findIndex((l) => !l.startsWith('//'))).join('\n')}\n`);
+    return EXIT.OK;
+  }
   const configFile = resolve(o.config || join(HERE, 'classify.json'));
   let gateMap;
   try {
@@ -157,11 +183,13 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
   if (base) taskEnv.SCAN_BASE = base;
   else delete taskEnv.SCAN_BASE;
 
-  const worktreeScan = run.includes('secrets');
+  // What the Gate scans for the secrets task besides the task itself (step 3 of the header).
+  const worktreeScan = run.includes('secrets') ? (base ? 'uncommitted' : 'all') : null;
   if (o.dry_run) {
     if (o.json) io.stdout.write(`${JSON.stringify({ flags, base, run, skipped, worktree_scan: worktreeScan })}\n`);
     else {
-      io.stderr.write(`gate: would run: ${run.join(' ') || '(none)'}${worktreeScan ? ' (secrets also scans the working tree)' : ''}\n`);
+      const note = { uncommitted: ' (secrets also scans the files that are not committed)', all: ' (secrets: no base, so the Gate scans the files that git lists in place of the task)' };
+      io.stderr.write(`gate: would run: ${run.join(' ') || '(none)'}${note[worktreeScan] ?? ''}\n`);
       if (skipped.length) io.stderr.write(`gate: skipped by flags: ${skipped.join(' ')}\n`);
     }
     return EXIT.OK;
@@ -172,24 +200,29 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
     const started = Date.now();
     // With --json, task output goes to stderr so stdout holds only the JSON result.
     const stdio = ['inherit', o.json ? 2 : 'inherit', 'inherit'];
-    const r = spawnSync('mise', ['run', task], { env: taskEnv, stdio });
-    if (r.error && r.error.code === 'ENOENT') {
-      io.stderr.write('gate: mise is not on PATH; install it (https://mise.jdx.dev) and run again\n');
-      return EXIT.INCOMPLETE;
+    let code = 0;
+    let signal = null;
+    // Without a base the secrets task would scan the checkout with gitleaks dir, ignored files
+    // included: the scan below replaces it.
+    if (task !== 'secrets' || base) {
+      const r = spawnSync('mise', ['run', task], { env: taskEnv, stdio });
+      if (r.error && r.error.code === 'ENOENT') {
+        io.stderr.write('gate: mise is not on PATH; install it (https://mise.jdx.dev) and run again\n');
+        return EXIT.INCOMPLETE;
+      }
+      code = r.status === null ? 1 : r.status;
+      signal = r.signal || null;
     }
-    let code = r.status === null ? 1 : r.status;
-    let signal = r.signal || null;
     let worktree;
     if (task === 'secrets') {
-      // The task scans commits; this scans the files that are not committed yet.
-      const w = scanWorktree({ env: taskEnv, stdio });
+      const w = scanWorktree({ env: taskEnv, stdio, uncommitted: Boolean(base) });
       if (w.missing) {
         io.stderr.write('gate: mise is not on PATH; install it (https://mise.jdx.dev) and run again\n');
         return EXIT.INCOMPLETE;
       }
       if (w.note) io.stderr.write(`gate: ${w.note}\n`);
       worktree = w.code === 0 ? 'ok' : 'failed';
-      if (w.code !== 0) io.stderr.write(`gate: the secret scan of the working tree failed (${w.signal ? `signal ${w.signal}` : `exit ${w.code}`})\n`);
+      if (w.code !== 0) io.stderr.write(`gate: the secret scan of the ${base ? 'files that are not committed' : 'files that git lists'} failed (${w.signal ? `signal ${w.signal}` : `exit ${w.code}`})\n`);
       if (code === 0 && w.code !== 0) { code = w.code; signal = w.signal || null; }
     }
     results.push({ task, status: code === 0 ? 'ok' : 'failed', code, signal, seconds: Math.round((Date.now() - started) / 100) / 10, ...(worktree ? { worktree } : {}) });

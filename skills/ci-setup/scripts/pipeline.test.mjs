@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { CI_OK_JOB, EXIT, GATE_MAP, JOBS, MANIFEST_PATH, MANIFEST_SCHEMA, OWNED_WORKFLOWS, PROTECTED_PATHS, gateForLayout } from './lib/constants.mjs';
+import { CI_ALWAYS_GATE_FLAGGED, CI_OK_JOB, EXIT, GATE_MAP, JOBS, MANIFEST_PATH, MANIFEST_SCHEMA, OWNED_WORKFLOWS, PROTECTED_PATHS } from './lib/constants.mjs';
 import { checkInvariants } from './lib/invariants.mjs';
 import { findTokens, isCopiedAsset } from './lib/render-files.mjs';
 import { aggregateTasks } from './lib/render-workflows.mjs';
@@ -166,9 +166,9 @@ function gitRepo(c, outDir, label, change) {
 }
 
 // The tasks gate.mjs must list for a set of flags: `always`, then each flag in GATE_MAP key order, once.
-function expectedTasks(stack, flags, layout) {
+function expectedTasks(stack, flags) {
   const out = [];
-  for (const [flag, tasks] of Object.entries(gateForLayout(GATE_MAP[stack], layout))) {
+  for (const [flag, tasks] of Object.entries(GATE_MAP[stack])) {
     if (flag !== 'always' && !flags[flag]) continue;
     for (const t of tasks) if (!out.includes(t)) out.push(t);
   }
@@ -271,7 +271,7 @@ for (const c of SUPPORTED) {
 
     test('GATE_MAP parity: classify.json, ci.yml and mise.toml agree', () => {
       const cfg = JSON.parse(p.files.get('.github/ci/classify.json'));
-      assert.deepEqual(cfg.gate, gateForLayout(GATE_MAP[c.stack], c.layout));
+      assert.deepEqual(cfg.gate, GATE_MAP[c.stack]);
       const agg = aggregateTasks(c.stack);
       const ciTasks = new Set();
       for (const m of p.files.get('.github/workflows/ci.yml').matchAll(/mise run ([A-Za-z0-9:_-]+)/g)) {
@@ -285,8 +285,9 @@ for (const c of SUPPORTED) {
     });
 
     // The local Gate runs each task under the same condition as CI: `always` for a CI step that no
-    // Change flag guards, else under the flag that guards the step or its job. A private check
-    // job runs check:base, workflow lint included, on every change.
+    // Change flag guards, else under the flag that guards the step or its job. One stated
+    // difference (CI_ALWAYS_GATE_FLAGGED): a private check job runs check:base, workflow lint
+    // included, on every change, and the Gate runs workflow lint only under the workflows flag.
     test('Gate parity per flag: classify.json runs each task under the condition that ci.yml runs it', () => {
       const guards = (text) => [...String(text ?? '').matchAll(/outputs\.([a-z0-9_]+) == 'true'/g)].map((m) => m[1]);
       const agg = aggregateTasks(c.stack);
@@ -302,6 +303,10 @@ for (const c of SUPPORTED) {
       const gate = JSON.parse(p.files.get('.github/ci/classify.json')).gate;
       const gateWhen = {};
       for (const [flag, tasks] of Object.entries(gate)) for (const t of tasks) (gateWhen[t] ??= new Set()).add(flag);
+      for (const t of CI_ALWAYS_GATE_FLAGGED[c.layout] ?? []) {
+        assert.ok(gateWhen[t] && !gateWhen[t].has('always'), `the Gate runs ${t} under its flag only`);
+        gateWhen[t] = new Set(['always']);
+      }
       const show = (o) => Object.fromEntries(Object.entries(o).map(([t, s]) => [t, [...s].sort()]).sort());
       assert.deepEqual(show(gateWhen), show(ciWhen));
     });
@@ -354,9 +359,9 @@ for (const c of SUPPORTED) {
       const repo = gitRepo(c, p.outDir, 'readme', { 'README.md': '# demo\n\nA changed line.\n' });
       const g = gateDryRun(repo);
       assert.equal(g.flags.code, false);
-      assert.deepEqual(g.run, expectedTasks(c.stack, g.flags, c.layout));
-      // The private CI runs check:base, workflow lint included, on a README-only change too.
-      assert.deepEqual(g.run, [...GATE_MAP[c.stack].always, ...(c.layout === 'private-compact' ? ['lint-workflows'] : [])]);
+      assert.deepEqual(g.run, expectedTasks(c.stack, g.flags));
+      // No workflow lint in either layout: the private CI runs it on every change, the Gate does not.
+      assert.deepEqual(g.run, GATE_MAP[c.stack].always);
     });
 
     if (c.src) {
@@ -364,7 +369,7 @@ for (const c of SUPPORTED) {
         const repo = gitRepo(c, p.outDir, 'src', { [c.src]: probeFor(c.src) });
         const g = gateDryRun(repo);
         assert.equal(g.flags.code, true);
-        assert.deepEqual(g.run, expectedTasks(c.stack, g.flags, c.layout));
+        assert.deepEqual(g.run, expectedTasks(c.stack, g.flags));
         for (const t of GATE_MAP[c.stack].code) assert.ok(g.run.includes(t), `missing ${t}`);
       });
     }

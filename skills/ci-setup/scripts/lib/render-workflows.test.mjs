@@ -534,7 +534,7 @@ test('classify step: a pull request that removes pyproject.toml of an active sta
   }
 });
 
-test('classify step: a push scans from the previous head when it is a commit, else the whole tree', (t) => {
+test('classify step: a push gives the previous head as push_base when it is a commit; base stays empty on a push', (t) => {
   for (const c of ['bash', 'git', 'jq']) if (!commandExists(c)) { t.skip(`${c} not on PATH`); return; }
   const step = readWorkflow(render(discovery('python', 'public-parallel')).files.get(CI_PATH))
     .jobs.classify.steps.find((s) => s.id === 'flags');
@@ -575,14 +575,97 @@ test('classify step: a push scans from the previous head when it is a commit, el
       return Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((l) => l.split('=')));
     };
     const pushed = run({ EVENT: 'push', PUSH_BEFORE: before });
-    assert.equal(pushed.base, before, 'the scan reads the pushed range');
+    assert.equal(pushed.push_base, before, 'the scan reads the pushed range');
+    assert.equal(pushed.base, '', 'a secrets task that reads only SCAN_BASE scans the whole tree');
     assert.equal(pushed.code, 'true', 'a push still turns every flag on');
     assert.equal(pushed.docs, 'true');
     // A push that creates the branch, a previous head that the checkout lacks, no value, and an
     // event that is not a push: no base, so the scan reads the whole tree.
     for (const stepEnv of [{ EVENT: 'push', PUSH_BEFORE: '0'.repeat(40) }, { EVENT: 'push', PUSH_BEFORE: 'f'.repeat(40) },
       { EVENT: 'push', PUSH_BEFORE: '' }, { EVENT: 'workflow_dispatch', PUSH_BEFORE: before }]) {
-      assert.equal(run(stepEnv).base, '', JSON.stringify(stepEnv));
+      assert.deepEqual([run(stepEnv).base, run(stepEnv).push_base], ['', ''], JSON.stringify(stepEnv));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The run line of the secrets task in every shape's template before SCAN_PUSH_BASE (commit 2a55b1c).
+// A re-run of ci-setup keeps an existing mise.toml, so a repo set up then keeps this task while
+// render regenerates ci.yml. The owned workflow must stay correct with it.
+const OLDER_SECRETS_RUN = 'if [ -n "${SCAN_BASE:-}" ]; then git log -n 0 --remerge-diff "${SCAN_BASE}..HEAD" >/dev/null && gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff ${SCAN_BASE}..HEAD"; else gitleaks dir --redact --exit-code 1 .; fi';
+
+// The run line of the secrets task in the current template of a shape (a TOML literal string).
+function secretsRun(shape) {
+  const text = readFileSync(new URL(`../../assets/templates/files/mise.${shape}.toml`, import.meta.url), 'utf8');
+  return /\n\[tasks\.secrets\]\n(?:[^[][^\n]*\n)*?run = '([^'\n]*)'\n/.exec(text)[1];
+}
+
+test('push: the scan step env of the rendered ci.yml keeps the whole-tree scan of an older secrets task, and the current task scans the range and the tree', (t) => {
+  for (const c of ['bash', 'git', 'jq', 'sh']) if (!commandExists(c)) { t.skip(`${c} not on PATH`); return; }
+  const dir = mkdtempSync(join(tmpdir(), 'ci-setup-older-secrets-'));
+  try {
+    const env = {
+      PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'),
+      GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid',
+    };
+    writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+    // A stub gitleaks records each scan by its subcommand.
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    const log = join(dir, 'gitleaks.log');
+    writeFileSync(join(bin, 'gitleaks'), `#!/bin/sh\necho "$1" >> '${log}'\n`, { mode: 0o755 });
+    let n = 0;
+    for (const [shape, layout] of CASES) {
+      const repo = join(dir, `r${n++}`);
+      const runnerTemp = join(repo, '..', `t${n}`);
+      mkdirSync(join(repo, '.github', 'ci'), { recursive: true });
+      mkdirSync(runnerTemp);
+      copyFileSync(new URL('../../assets/ci/classify.mjs', import.meta.url), join(repo, '.github/ci/classify.mjs'));
+      copyFileSync(new URL(`../../assets/ci/config/${shape}/classify.json`, import.meta.url), join(repo, '.github/ci/classify.json'));
+      writeFileSync(join(repo, '.github/ci-setup.json'), JSON.stringify({ protected_paths: [] }));
+      writeFileSync(join(repo, 'README.md'), 'x\n');
+      const git = (...args) => {
+        const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8', timeout: 20_000 });
+        assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+      git('init', '-q', '-b', 'main');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'before');
+      const before = git('rev-parse', 'HEAD');
+      writeFileSync(join(repo, 'README.md'), 'y\n');
+      git('commit', '-q', '-am', 'pushed');
+      // The flags step of the rendered ci.yml, run as GitHub Actions runs it on a push.
+      const ci = readWorkflow(render(discovery(shape, layout)).files.get(CI_PATH));
+      const flagsJob = layout === 'private-compact' ? 'check' : 'classify';
+      const flags = ci.jobs[flagsJob].steps.find((s) => s.id === 'flags');
+      const output = join(runnerTemp, 'github-output');
+      writeFileSync(output, '');
+      const res = spawnSync('bash', ['-e', '-c', flags.run], {
+        cwd: repo, encoding: 'utf8', timeout: 30_000,
+        env: { ...env, EVENT: 'push', PUSH_BEFORE: before, RUNNER_TEMP: runnerTemp, GITHUB_OUTPUT: output },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      const out = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((l) => l.split('=')));
+      // The env of the step that runs the secret scan, with each output reference resolved.
+      const scanStep = Object.values(ci.jobs).flatMap((j) => j.steps ?? []).find((s) => /mise run (secrets|check:base)\b/.test(s?.run ?? ''));
+      const scanEnv = Object.fromEntries(Object.entries(scanStep.env ?? {}).map(([k, v]) => {
+        const m = /^\$\{\{ (?:steps\.flags|needs\.classify)\.outputs\.([a-z_]+) \}\}$/.exec(v);
+        assert.ok(m, `${shape} ${layout}: ${k}: ${v}`);
+        return [k, out[m[1]] ?? ''];
+      }));
+      const scans = (run) => {
+        rmSync(log, { force: true });
+        const r = spawnSync('sh', ['-c', '-e', run], {
+          cwd: repo, encoding: 'utf8', timeout: 30_000,
+          env: { ...env, PATH: `${bin}:${process.env.PATH}`, GITHUB_EVENT_NAME: 'push', ...scanEnv },
+        });
+        assert.equal(r.status, 0, `${shape} ${layout}: ${r.stderr}`);
+        return readFileSync(log, 'utf8').trim().split('\n');
+      };
+      assert.deepEqual(scans(OLDER_SECRETS_RUN), ['dir'], `${shape} ${layout}: the older task scans the whole tree`);
+      assert.deepEqual(scans(secretsRun(shape)), ['git', 'dir'], `${shape} ${layout}: the current task scans the range, then the tree`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CI_OK_JOB, GATE_MAP, GITHUB_ACTIONS_APP_ID, JOBS, LAYOUTS, LOCK_EXTENSION, LOCK_PATH,
-  MANIFEST_SCHEMA, MIN_AGE_DAYS, gateForLayout, OWNED_WORKFLOWS, PROTECTED_PATHS, TIMEOUTS,
+  MANIFEST_SCHEMA, MIN_AGE_DAYS, OWNED_WORKFLOWS, PROTECTED_PATHS, TIMEOUTS,
 } from './constants.mjs';
 // One exec prefix per package manager for mise.toml, the workflows and the invariants.
 import { PM_EXEC } from './render-workflows.mjs';
@@ -694,15 +694,17 @@ function renderCodeowners(ctx) {
 // Every entry waits MIN_AGE_DAYS after a release (cooldown `default-days`, which every ecosystem
 // here takes), so Dependabot proposes no version that versions.mjs holds back as too new.
 // A dormant stack gets no entry for its ecosystem: with no manifest, each Dependabot run of that
-// entry fails (dependency_file_not_found).
+// entry fails (dependency_file_not_found). The dependabot_dormant decision holds the entry that a
+// non-dormant render writes, for the owner to add by hand: a re-run keeps the existing file.
 function renderDependabot(ctx) {
   const values = { SKILL_VERSION: ctx.skillVersion, GENERATED_DATE: ctx.date, COOLDOWN_DAYS: String(MIN_AGE_DAYS) };
   let out = fill(readTemplate('dependabot.yml'), values, 'dependabot.yml');
   const stackEntry = { typescript: ['dependabot-npm.yml', 'npm', 'package.json'], python: ['dependabot-uv.yml', 'uv', 'pyproject.toml and uv.lock'] }[ctx.stack];
   if (!stackEntry) return out;
   const [template, ecosystem, manifest] = stackEntry;
-  if (!isDormantStack(ctx)) return out + fill(readTemplate(template), values, 'dependabot.yml');
-  ctx.decisions.push({ key: 'dependabot_dormant', value: `.github/dependabot.yml has no ${ecosystem} entry while the stack is dormant: with no ${manifest}, every Dependabot run of that entry fails (dependency_file_not_found). After the default branch holds ${manifest}, run ci-setup again, and before its render step delete .github/dependabot.yml on the setup branch: a re-run keeps an existing seeded file, so only a deleted file comes back with the ${ecosystem} entry`, source: 'detected', needs_review: true });
+  const entry = fill(readTemplate(template), values, 'dependabot.yml');
+  if (!isDormantStack(ctx)) return out + entry;
+  ctx.decisions.push({ key: 'dependabot_dormant', value: `.github/dependabot.yml has no ${ecosystem} entry while the stack is dormant: with no ${manifest}, every Dependabot run of that entry fails (dependency_file_not_found). After the default branch holds ${manifest}, add this entry by hand at the end of the updates list in .github/dependabot.yml, and keep the rest of the file:\n${entry}`, source: 'detected', needs_review: true });
   return out;
 }
 
@@ -753,7 +755,7 @@ function copyClassifierAssets(ctx, files) {
   if (ctx.stack === 'docs-repo') scripts.push('lint-skills.mjs');
   for (const s of scripts) files.set(`.github/ci/${s}`, read(s));
   const pm = ctx.stack === 'typescript' ? ctx.pmName : null;
-  files.set('.github/ci/classify.json', adaptGate(adaptClassifierConfig(read(`config/${ctx.stack}/classify.json`), pm), ctx.layout));
+  files.set('.github/ci/classify.json', adaptClassifierConfig(read(`config/${ctx.stack}/classify.json`), pm));
   files.set('.github/ci/classify.fixtures.json', adaptClassifierConfig(read(`config/${ctx.stack}/classify.fixtures.json`), pm));
 }
 
@@ -766,17 +768,6 @@ export function adaptClassifierConfig(text, packageManager) {
     .replace(/,\s*"pnpm-workspace\.yaml"/g, '')
     .replace(/"pnpm-workspace\.yaml",\s*/g, '')
     .replace(/pnpm-lock\.yaml/g, 'package-lock.json');
-}
-
-// Rewrites the `gate` map of a classify.json text for the layout (gateForLayout), one key per line.
-export function adaptGate(text, layout) {
-  return text.replace(/("gate": \{\n)([^}]*?)(\n\s*\})/, (all, open, body, close) => {
-    const parsed = JSON.parse(`{${body}}`);
-    const gate = gateForLayout(parsed, layout);
-    if (gate === parsed) return all;
-    const indent = body.match(/^\s*/)[0];
-    return open + Object.entries(gate).map(([k, v]) => `${indent}${JSON.stringify(k)}: ${JSON.stringify(v).replace(/","/g, '", "')}`).join(',\n') + close;
-  });
 }
 
 // Paths copied verbatim from assets/ci; the placeholder scan skips them.

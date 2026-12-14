@@ -127,10 +127,18 @@ const MUTATIONS = [
   ['secrets', replaceOnce('      GH_TOKEN: ${{ github.token }}', '      ALL: ${{ toJSON(secrets) }}')],
   // A push scans the pushed range: the flags step passes github.event.before and checks it first.
   ['secret-scan', (t) => t.replace(/ *PUSH_BEFORE: \$\{\{ github\.event\.before \}\}\n/, '')],
-  ['secret-scan', replaceOnce('base="$PUSH_BEFORE"', 'base=""')],
+  ['secret-scan', replaceOnce('push_base="$PUSH_BEFORE"', 'push_base=""')],
   ['secret-scan', replaceOnce('git cat-file -e "$PUSH_BEFORE^{commit}"', 'true')],
+  ['secret-scan', replaceOnce('echo "push_base=$push_base"', 'true')],
+  // The push base as SCAN_BASE: a secrets task that an earlier ci-setup wrote then scans only the range.
+  ['secret-scan', replaceOnce('push_base="$PUSH_BEFORE"', 'base="$PUSH_BEFORE"')],
+  ['secret-scan', replaceOnce('push_base="$PUSH_BEFORE"', 'push_base="$PUSH_BEFORE"; base="$PUSH_BEFORE"')],
   ['secret-scan', replaceOnce('SCAN_BASE: ${{ needs.classify.outputs.base }}', 'SCAN_BASE: ${{ github.event.before }}')],
-  ['secret-scan', (t) => t.replace(/ *env:\n *SCAN_BASE: \$\{\{ needs\.classify\.outputs\.base \}\}\n/, '')],
+  ['secret-scan', replaceOnce('SCAN_BASE: ${{ needs.classify.outputs.base }}', 'SCAN_BASE: ${{ needs.classify.outputs.push_base }}')],
+  ['secret-scan', (t) => t.replace(/ *env:\n *SCAN_BASE: \$\{\{ needs\.classify\.outputs\.base \}\}\n *SCAN_PUSH_BASE: [^\n]*\n/, '')],
+  ['secret-scan', replaceOnce('SCAN_PUSH_BASE: ${{ needs.classify.outputs.push_base }}', 'SCAN_PUSH_BASE: ${{ needs.classify.outputs.base }}')],
+  ['secret-scan', (t) => t.replace(/ *SCAN_PUSH_BASE: \$\{\{ needs\.classify\.outputs\.push_base \}\}\n/, '')],
+  ['secret-scan', (t) => t.replace(/ *push_base: \$\{\{ steps\.flags\.outputs\.push_base \}\}\n/, '')],
 ];
 
 for (const [rule, edit] of MUTATIONS) {
@@ -142,19 +150,24 @@ for (const [rule, edit] of MUTATIONS) {
 test('private layout: the check job scans with the base of its own flags step', () => {
   const opts = { shape: 'python', layout: 'private-compact' };
   assert.deepEqual(rulesAfter(replaceOnce('SCAN_BASE: ${{ steps.flags.outputs.base }}', 'SCAN_BASE: ""'), opts), ['secret-scan']);
-  assert.deepEqual(rulesAfter(replaceOnce('base="$PUSH_BEFORE"', 'base=""'), opts), ['secret-scan']);
+  assert.deepEqual(rulesAfter(replaceOnce('push_base="$PUSH_BEFORE"', 'push_base=""'), opts), ['secret-scan']);
+  // The old wiring: no push_base, and the push base as SCAN_BASE.
+  assert.deepEqual(rulesAfter(replaceOnce('push_base="$PUSH_BEFORE"', 'base="$PUSH_BEFORE"'), opts), ['secret-scan', 'secret-scan']);
+  assert.deepEqual(rulesAfter(replaceOnce('SCAN_PUSH_BASE: ${{ steps.flags.outputs.push_base }}', 'SCAN_PUSH_BASE: ${{ needs.classify.outputs.push_base }}'), opts), ['secret-scan']);
   // The check job has no classify job to read: needs.classify resolves to an empty value.
   assert.deepEqual(rulesAfter(replaceOnce('SCAN_BASE: ${{ steps.flags.outputs.base }}', 'SCAN_BASE: ${{ needs.classify.outputs.base }}'), opts), ['secret-scan']);
 });
 
-test('every shape: the secrets task stops on a failed range scan and scans the whole tree on a push', () => {
+test('every shape: the secrets task scans the range from SCAN_BASE or SCAN_PUSH_BASE, stops when it fails, and scans the whole tree without SCAN_BASE', () => {
   for (const shape of ['typescript', 'python', 'docs-repo']) {
     const mise = readFileSync(new URL(`../../assets/templates/files/mise.${shape}.toml`, import.meta.url), 'utf8');
     const rules = (text) => checkInvariants({ files: new Map([['mise.toml', text]]), discovery: discovery(shape) }).errors
       .filter((e) => e.rule === 'secret-scan').map((e) => e.file);
     assert.deepEqual(rules(mise), [], shape);
     // A push that scans only its range misses a secret that already sits in an unchanged file.
-    assert.deepEqual(rules(replaceOnce(' || [ "${GITHUB_EVENT_NAME:-}" = push ]', '')(mise)), ['mise.toml'], shape);
+    assert.deepEqual(rules(replaceOnce('if [ -z "${SCAN_BASE:-}" ]; then gitleaks dir', 'if false; then gitleaks dir')(mise)), ['mise.toml'], shape);
+    // A task that ignores SCAN_PUSH_BASE drops the scan of the pushed range.
+    assert.deepEqual(rules(replaceOnce('from="${SCAN_BASE:-${SCAN_PUSH_BASE:-}}";', 'from="${SCAN_BASE:-}";')(mise)), ['mise.toml'], shape);
     // Without the stop, a failed probe of the range falls through to a passing task.
     assert.deepEqual(rules(replaceOnce(' || exit; fi;', '; fi;')(mise)), ['mise.toml'], shape);
   }

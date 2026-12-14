@@ -87,12 +87,20 @@ write it again. Fix the cause first.
      `.github/workflows/actions.lock`, and `package.json` with its lockfile
      or `pyproject.toml` with `uv.lock` (phase 4, step 3 of
      `references/generate.md`). Each path in `written` still holds the file
-     that render wrote; this command prints nothing:
+     that render wrote, except `.github/ci/test-baseline.json`: phase 6
+     seeds it after render. This command prints nothing:
      ```
-     jq -r '.written[]' <report> | while read -r p; do git show "ci-setup/setup:$p" | cmp -s - "<state>/render/$p" || echo "$p"; done
+     jq -r '.written[] | select(. != ".github/ci/test-baseline.json")' <report> | while read -r p; do git show "ci-setup/setup:$p" | cmp -s - "<state>/render/$p" || echo "$p"; done
+     ```
+     For `.github/ci/test-baseline.json`, check that it parses and holds
+     `min_tests` and `max_skipped` as numbers; this command prints `true`:
+     ```
+     git show ci-setup/setup:.github/ci/test-baseline.json | jq -e '(.min_tests | type) == "number" and (.max_skipped | type) == "number"'
      ```
      Each older commit is a phase 6 fix that the user approved: a code fix
-     after answer A, or a test pattern fix after a zero-test "Yes"
+     after answer A, a test pattern fix after a zero-test "Yes", or the
+     commit that untracks a committed JUnit report (`git rm --cached <path>`)
+     after `test-baseline` failed with "git tracks report files"
      (`references/baseline-gate.md`). Show each one with its paths, and the
      user confirms it.
   4. `git status --porcelain --untracked-files=no` prints nothing.

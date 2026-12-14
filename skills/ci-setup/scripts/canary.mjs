@@ -19,17 +19,22 @@
 // push, or whose push failed or stopped at its deadline, reads the remote branch: a branch at
 // the case head marks the case pushed, any other head drops the case.
 // `wait` returns 0 when every pull_request run of the case head finished and 3 when a run
-// still runs or none started yet; the caller calls it again. Neither `wait` nor `assert`
-// takes a cancelled run as evidence while another run of the case head ran to its end: a title
-// or body edit of the Canary PR starts a full run that cancels the running one. It returns 1
+// still runs or none started yet; the caller calls it again. The newest run of each workflow on
+// the case head decides. Neither `wait` nor `assert` takes a cancelled run as evidence when a
+// newer run of the same workflow on the case head was not cancelled: a title or body edit of
+// the Canary PR starts a full run that cancels the running one. When the newest run is the
+// cancelled one, it decides: `wait` returns 0, and `assert` finds the case not as expected
+// (the cancelled run's ci-ok fails). `wait` returns 1
 // with `no_run` when no pull_request run started: the PR has a merge conflict, its head moved, or no run
 // appeared within 600 seconds (NO_RUN_TIMEOUT_SEC) of the first wait of the case, whatever
 // --timeout each call has. A failed read of the runs (gh run list or gh run view) is not
 // "no run": `wait` reads again every --interval seconds, and at its --timeout returns 3 with
 // `read_error`. No read starts after --timeout, and each read gets the time left, at most the
 // normal gh timeout (60 seconds); with --timeout 0, wait reads once with the normal gh timeout.
-// Reads that keep failing for READ_FAILURE_LIMIT_SEC (600 seconds, counted from the first
-// failed read in the state file, across calls) return 1 with `read_error`.
+// Reads that keep failing for READ_FAILURE_LIMIT_SEC (600 seconds) return 1 with `read_error`.
+// Only the time inside `wait` calls counts: each call starts its own count from its first
+// failed read and adds the failed time of earlier calls (read_failing_ms in the state file); the
+// time between calls does not count. A successful read clears the count.
 // `assert` compares `gh pr checks`, `gh run list` and the
 // step conclusions of `gh run view` with the case expectation. `cleanup` closes canary PRs,
 // deletes their branches and merge-ref caches, and refuses a PR whose head branch is not a
@@ -396,6 +401,15 @@ export function waitCase({ gh, statePath, pr, timeoutSec = DEFAULT_TIMEOUT_SEC, 
     saveState(statePath, state);
   }
   const noRunDeadline = kase.first_wait_ms + NO_RUN_TIMEOUT_SEC * 1000;
+  // Failed reads count only inside wait calls: this call counts from its own first failed read
+  // and adds the failed time of earlier calls. An older state file holds a stamp from an earlier
+  // call (read_failing_since_ms); the time since then is not read time, so it is dropped.
+  if (Object.hasOwn(kase, 'read_failing_since_ms')) {
+    delete kase.read_failing_since_ms;
+    saveState(statePath, state);
+  }
+  let failedEarlierMs = typeof kase.read_failing_ms === 'number' ? kase.read_failing_ms : 0;
+  let failingSince = null;
   const deadline = clock() + timeoutSec * 1000;
   // Each read gets the time left before --timeout, at most the normal gh timeout. A call with
   // --timeout 0 reads once, with the normal gh timeout.
@@ -423,22 +437,28 @@ export function waitCase({ gh, statePath, pr, timeoutSec = DEFAULT_TIMEOUT_SEC, 
       }
     } catch (e) {
       // A failed read says nothing about the runs: read again, and never report no_run for it.
-      if (typeof kase.read_failing_since_ms !== 'number') {
-        kase.read_failing_since_ms = clock();
-        saveState(statePath, state);
-      }
+      if (failingSince === null) failingSince = clock();
+      kase.read_failing_ms = failedEarlierMs + (clock() - failingSince);
+      saveState(statePath, state);
       const base = { pr: canary.pr, case: kase.id, sha: kase.sha, runs: [] };
-      if (clock() - kase.read_failing_since_ms >= READ_FAILURE_LIMIT_SEC * 1000) {
+      if (kase.read_failing_ms >= READ_FAILURE_LIMIT_SEC * 1000) {
         return { code: EXIT.FAIL, ...base, read_error: `${e.message} (every read of the runs failed for ${READ_FAILURE_LIMIT_SEC} s)` };
       }
-      timeUp = () => ({ code: EXIT.PRECONDITION, ...base, read_error: e.message });
+      timeUp = () => {
+        // The time from the last failed read to the end of this call failed too.
+        kase.read_failing_ms = failedEarlierMs + (clock() - failingSince);
+        saveState(statePath, state);
+        return { code: EXIT.PRECONDITION, ...base, read_error: e.message };
+      };
       const left = deadline - clock();
       if (left <= 0) return timeUp();
       sleep(Math.min(intervalSec * 1000, left));
       continue;
     }
-    if (typeof kase.read_failing_since_ms === 'number') {
-      delete kase.read_failing_since_ms;
+    failingSince = null;
+    failedEarlierMs = 0;
+    if (Object.hasOwn(kase, 'read_failing_ms')) {
+      delete kase.read_failing_ms;
       saveState(statePath, state);
     }
     if (finished && runs.length > 0) {
@@ -482,13 +502,22 @@ function jobsByRun(gh, repo, runs, readMs = () => undefined) {
   return byRun;
 }
 
-// The runs that are evidence for a case: every run that was not cancelled, when one exists. Each
-// pull_request event of the Canary PR, a title or body edit included, starts a full run on the
-// same head and cancels the running one (references/general.md, "Title and body edits"). The
-// cancelled run's ci-ok still reports a failure.
-function caseRuns(runs) {
-  const finished = runs.filter((r) => r.conclusion !== 'cancelled');
-  return finished.length ? finished : runs;
+// The runs that are evidence for a case. The newest run of each workflow decides (references/
+// general.md, "Title and body edits"); run ids grow with time. Each pull_request event of the
+// Canary PR, a title or body edit included, starts a full run on the same head and cancels the
+// running one, whose ci-ok still reports a failure. So a cancelled run is no evidence when a
+// newer run of its workflow was not cancelled. When the newest run of a workflow is cancelled,
+// it is the only evidence of that workflow: an older run that passed does not stand in for it.
+export function caseRuns(runs) {
+  const newest = new Map();
+  for (const r of runs) {
+    if (!newest.has(r.workflowName) || r.databaseId > newest.get(r.workflowName).databaseId) newest.set(r.workflowName, r);
+  }
+  return runs.filter((r) => {
+    const top = newest.get(r.workflowName);
+    if (top.conclusion === 'cancelled') return r === top;
+    return r.conclusion !== 'cancelled';
+  });
 }
 
 // The gh pr checks bucket of a job conclusion from `gh run view`.
@@ -526,7 +555,9 @@ export function assertCase({ gh, statePath, caseId, pr, checks: given }) {
   if (allRuns.some((r) => r.status !== 'completed')) throw new PreconditionError('a run still runs: call wait first');
   const byRun = jobsByRun(gh, state.repo, allRuns);
   const runs = caseRuns(allRuns);
-  const cancelledRuns = new Set(allRuns.filter((r) => !runs.includes(r)).map((r) => r.databaseId));
+  // The runs that are no evidence: a cancelled run that a newer run replaced, or an older run of
+  // a workflow whose newest run was cancelled.
+  const ignoredRuns = new Set(allRuns.filter((r) => !runs.includes(r)).map((r) => r.databaseId));
   const problems = [];
   if (runs.length === 0) problems.push(`no pull_request run for ${kase.sha}`);
   for (const r of runs) {
@@ -547,9 +578,9 @@ export function assertCase({ gh, statePath, caseId, pr, checks: given }) {
   const actual = {};
   for (const x of list) {
     if (ciWorkflow !== undefined && x.workflow !== ciWorkflow) continue;
-    // A check of a cancelled run (its ci-ok fails) is no evidence: take the job's result from
-    // the case run instead.
-    if (cancelledRuns.has(runIdOfLink(x.link))) {
+    // A check of a run that is no evidence (a replaced cancelled run's ci-ok fails) does not
+    // decide: take the job's result from the case run instead.
+    if (ignoredRuns.has(runIdOfLink(x.link))) {
       const job = jobs.find((j) => j.name === x.name);
       if (job) actual[x.name] = bucketOf(job.conclusion);
       continue;

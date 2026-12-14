@@ -43,13 +43,20 @@ const NODE_TOOLS = ['biome', 'tsc', 'vitest', 'playwright', 'knip', 'publint', '
 const PYTHON_TOOLS = ['ruff', 'mypy', 'pytest', 'pyright', 'basedpyright', 'pyrefly', 'ty', 'pip-audit'];
 const SEMVER_TAG = /^v\d+\.\d+\.\d+$/;
 const TRUSTED_IF = "github.event_name == 'pull_request'";
-// The secret scan base: the flags step passes the push's previous head in this env entry and
-// checks it before it uses it; the scan steps read the step's `base` output. The public layout
-// scans in the lint job, which reads the classify job's output; the private layout scans in the
-// check job, which holds the flags step. A source that the job lacks resolves to an empty
-// value, and the scan of the range is silently dropped.
+// The secret scan bases: the flags step passes the push's previous head in this env entry and
+// checks it before it uses it. A pull request's base goes out as `base` (SCAN_BASE), a push's as
+// `push_base` (SCAN_PUSH_BASE). A push leaves SCAN_BASE empty: a secrets task that an earlier
+// ci-setup wrote, which a re-run keeps, reads only SCAN_BASE and then scans the whole tree. An
+// owned workflow must stay correct with such a task. The public layout scans in the lint job,
+// which reads the classify job's outputs; the private layout scans in the check job, which holds
+// the flags step. A source that the job lacks resolves to an empty value, and the scan of the
+// range is silently dropped.
 const PUSH_BEFORE_ENV = '${{ github.event.before }}';
-const SCAN_BASE_SOURCE = { private: '${{ steps.flags.outputs.base }}', public: '${{ needs.classify.outputs.base }}' };
+const SCAN_ENV_SOURCE = {
+  private: { SCAN_BASE: '${{ steps.flags.outputs.base }}', SCAN_PUSH_BASE: '${{ steps.flags.outputs.push_base }}' },
+  public: { SCAN_BASE: '${{ needs.classify.outputs.base }}', SCAN_PUSH_BASE: '${{ needs.classify.outputs.push_base }}' },
+};
+const CLASSIFY_OUTPUTS = { base: '${{ steps.flags.outputs.base }}', push_base: '${{ steps.flags.outputs.push_base }}' };
 
 function isWorkflowPath(p) {
   return /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p);
@@ -236,8 +243,10 @@ function checkSteps(file, id, job, ctx, err) {
     const tasks = miseTasks(run);
     for (const t of tasks) ctx.tasks.add(t);
     if (step?.id === 'flags' && /classify\.mjs --stdin/.test(run)) checkScanBase(file, label, step, err);
-    if (tasks.some((t) => ctx.secretTasks.has(t)) && step?.env?.SCAN_BASE !== ctx.scanBase) {
-      err('secret-scan', file, `${label} runs the secret scan without SCAN_BASE: ${ctx.scanBase}`);
+    if (tasks.some((t) => ctx.secretTasks.has(t))) {
+      for (const [name, source] of Object.entries(ctx.scanEnv)) {
+        if (step?.env?.[name] !== source) err('secret-scan', file, `${label} runs the secret scan without ${name}: ${source}`);
+      }
     }
     if (tasks.some((t) => t === 'install' || t === 'check:stack')) {
       // Every toolchain-install step needs a guard on a flag that the Classifier's
@@ -261,26 +270,33 @@ function checkSteps(file, id, job, ctx, err) {
   }
 }
 
-// On a push the flags step must give the scan the push's previous head as base, and only when
-// it is a commit of the checkout (a push that creates the branch sends all zeros).
+// On a push the flags step must give the scan the push's previous head as push_base, and only
+// when it is a commit of the checkout (a push that creates the branch sends all zeros). It must
+// never give it as base (SCAN_BASE): an earlier secrets task would then scan the range only.
 function checkScanBase(file, label, step, err) {
   const run = String(step.run ?? '');
   if (step.env?.PUSH_BEFORE !== PUSH_BEFORE_ENV) err('secret-scan', file, `${label} must set env PUSH_BEFORE to ${PUSH_BEFORE_ENV}`);
-  if (!run.includes('git cat-file -e "$PUSH_BEFORE^{commit}"') || !run.includes('base="$PUSH_BEFORE"')) {
-    err('secret-scan', file, `${label} must use PUSH_BEFORE as the scan base on a push, after git cat-file -e proves it is a commit`);
+  if (!run.includes('git cat-file -e "$PUSH_BEFORE^{commit}"') || !run.includes('push_base="$PUSH_BEFORE"')
+    || !run.includes('echo "push_base=$push_base"')) {
+    err('secret-scan', file, `${label} must give PUSH_BEFORE as the push_base output on a push, after git cat-file -e proves it is a commit`);
+  }
+  if (/(^|[^\w])base="\$PUSH_BEFORE"/m.test(run)) {
+    err('secret-scan', file, `${label} must not give PUSH_BEFORE as base: a secrets task that reads only SCAN_BASE then skips its tree scan on a push`);
   }
 }
 
-// On a push the secrets task scans the whole tree after the range: a secret that already sits in
-// an unchanged file is outside the pushed range.
-const SECRETS_TREE_ON_PUSH = 'if [ -z "${SCAN_BASE:-}" ] || [ "${GITHUB_EVENT_NAME:-}" = push ]; then gitleaks dir ';
+// The secrets task scans the range from SCAN_BASE, else from SCAN_PUSH_BASE, stops when the range
+// scan fails, and scans the whole tree when SCAN_BASE is empty: on a push, a secret that already
+// sits in an unchanged file is outside the pushed range.
+const SECRETS_FROM = 'from="${SCAN_BASE:-${SCAN_PUSH_BASE:-}}";';
+const SECRETS_TREE = 'if [ -z "${SCAN_BASE:-}" ]; then gitleaks dir ';
 
 function checkSecretsTask(text, err) {
   const m = text.match(/\n\[tasks\.secrets\]\n([\s\S]*?)(?=\n\[|$)/);
   if (!m) return;
   const run = m[1].split('\n').find((l) => /^run\s*=/.test(l)) ?? '';
-  if (!run.includes(SECRETS_TREE_ON_PUSH) || !run.includes('|| exit; fi;')) {
-    err('secret-scan', 'mise.toml', `the secrets task must stop on a failed range scan and then run "${SECRETS_TREE_ON_PUSH}..." on a push`);
+  if (!run.includes(SECRETS_FROM) || !run.includes('|| exit; fi;') || !run.includes(SECRETS_TREE)) {
+    err('secret-scan', 'mise.toml', `the secrets task must scan the range from ${SECRETS_FROM}, stop when that scan fails, and then run "${SECRETS_TREE}..."`);
   }
 }
 
@@ -378,7 +394,7 @@ export function checkInvariants({ files, discovery, options = {} }) {
   const ctx = {
     files, saves: [], extInstalls: [], extVerifies: [], tasks: new Set(), ciTasks: new Set(),
     saveJob: layout === LAYOUTS.PRIVATE ? 'check' : 'lint',
-    scanBase: layout === LAYOUTS.PRIVATE ? SCAN_BASE_SOURCE.private : SCAN_BASE_SOURCE.public,
+    scanEnv: layout === LAYOUTS.PRIVATE ? SCAN_ENV_SOURCE.private : SCAN_ENV_SOURCE.public,
     // The mise tasks that run the secret scan: secrets, and each aggregate that includes it.
     secretTasks: new Set(['secrets', ...(stack ? Object.entries(aggregateTasks(stack)).filter(([, ts]) => ts.includes('secrets')).map(([t]) => t) : [])]),
     pmExec: EXEC_PREFIX[discovery?.facts?.package_manager] ?? EXEC_PREFIX.pnpm,
@@ -429,6 +445,12 @@ export function checkInvariants({ files, discovery, options = {} }) {
     if (file === CI_PATH) {
       ctx.ciTasks = ctx.tasks;
       checkCiOk(file, doc.jobs, layout === LAYOUTS.PRIVATE ? 'check' : 'classify', err);
+      // The lint job reads the scan bases from the classify job's outputs.
+      if (layout !== LAYOUTS.PRIVATE && doc.jobs.classify) {
+        for (const [name, source] of Object.entries(CLASSIFY_OUTPUTS)) {
+          if (doc.jobs.classify.outputs?.[name] !== source) err('secret-scan', file, `job "classify" must give output ${name}: ${source}`);
+        }
+      }
       const max = layout === LAYOUTS.PRIVATE ? 3 : 6;
       const count = Object.keys(doc.jobs).length;
       if (count > max) err('job-count', file, `ci.yml has ${count} jobs; the ${layout} layout allows at most ${max}`);

@@ -420,7 +420,27 @@ describe('render: empty repo', async () => {
     assert.doesNotMatch(dependabot, /package-ecosystem: uv/);
     const dd = p.report.decisions.find((x) => x.key === 'dependabot_dormant');
     assert.ok(dd && dd.needs_review, JSON.stringify(dd));
-    assert.match(dd.value, /no uv entry .*run ci-setup again/);
+    assert.match(dd.value, /no uv entry .*add this entry by hand/);
+    assert.doesNotMatch(dd.value, /delete/);
+  });
+  // The decision gives the entry that a render with the manifest writes, so the owner adds it to
+  // the existing file and replaces nothing.
+  test('dependabot_dormant gives the exact entry of a non-dormant render, for each stack', async () => {
+    const stacks = {
+      python: [['--declared', 'python'], discovery({ shape: 'python' }), { 'pyproject.toml': '[project]\nname = "demo"\nrequires-python = ">=3.12"\n', 'uv.lock': uvLock('demo') }],
+      typescript: [['--declared', 'typescript'], discovery(), { 'package.json': JSON.stringify({ devDependencies: { typescript: '6.0.3' } }) }],
+    };
+    for (const [stack, [declared, active, repoFiles]] of Object.entries(stacks)) {
+      const dormant = await run(discovery({ shape: 'empty', signals: ['README.md'] }), declared);
+      assert.equal(dormant.code, 0, dormant.stderr);
+      const live = await run(active, [], { repoFiles });
+      assert.equal(live.code, 0, live.stderr);
+      const value = dormant.report.decisions.find((x) => x.key === 'dependabot_dormant').value;
+      const entry = value.slice(value.indexOf(':\n') + 2);
+      const seeded = dormant.read('.github/dependabot.yml');
+      assert.ok(entry.startsWith('  - package-ecosystem: '), `${stack}: ${entry}`);
+      assert.equal(seeded + entry, live.read('.github/dependabot.yml'), stack);
+    }
   });
 });
 
@@ -1295,8 +1315,8 @@ function toolOnPath(bin, args) {
 
 const TASK_GIT_ENV = {
   ...MD_ENV,
-  // The secrets task reads GITHUB_EVENT_NAME; the CI run of these tests sets it.
-  GITHUB_EVENT_NAME: '',
+  // The secrets task reads SCAN_BASE and SCAN_PUSH_BASE; an inherited value changes what it scans.
+  SCAN_BASE: '', SCAN_PUSH_BASE: '',
   GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'ci-setup test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
   GIT_COMMITTER_NAME: 'ci-setup test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
@@ -1528,7 +1548,7 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
   test('both shapes pass --remerge-diff to git log', () => {
     for (const [shape, r] of Object.entries(shapes)) {
       const [cmd] = miseTaskRun(r.read('mise.toml') ?? '', 'secrets');
-      assert.match(cmd, /gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff \$\{SCAN_BASE\}\.\.HEAD"/, shape);
+      assert.match(cmd, /gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff \$\{from\}\.\.HEAD"/, shape);
     }
   });
 
@@ -1542,7 +1562,7 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
     }
     for (const [shape, r] of Object.entries(shapes)) {
       const commands = miseTaskRun(r.read('mise.toml') ?? '', 'secrets');
-      assert.match(commands[0], /then git log -n 0 --remerge-diff "\$\{SCAN_BASE\}\.\.HEAD" >\/dev\/null && gitleaks git /, shape);
+      assert.match(commands[0], /then git log -n 0 --remerge-diff "\$\{from\}\.\.HEAD" >\/dev\/null && gitleaks git /, shape);
       const repo = taskRepo();
       repo.put('a.txt', 'one\n');
       repo.git('add', 'a.txt');
@@ -1607,8 +1627,8 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
     assert.match(scan.output, /leaks found: 1/);
   });
 
-  // A push passes its previous head as SCAN_BASE (the classify step) and GitHub Actions sets
-  // GITHUB_EVENT_NAME=push: the task scans the pushed range, then the whole tree. A pull request
+  // A push passes its previous head as SCAN_PUSH_BASE and an empty SCAN_BASE (the classify step):
+  // the task scans the pushed range, then the whole tree. A pull request passes SCAN_BASE and
   // scans its range only.
   test('a token added and removed inside the pushed range fails a push; the tree scan alone does not see it (skips without gitleaks)', (t) => {
     if (!toolOnPath('gitleaks', ['version'])) { t.skip('gitleaks is not on PATH'); return; }
@@ -1622,10 +1642,10 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
     repo.git('commit', '-q', '-a', '-m', 'add');
     repo.put('a.txt', 'one\n');
     repo.git('commit', '-q', '-a', '-m', 'remove');
-    const range = runTask(commands, repo.dir, { SCAN_BASE: before, GITHUB_EVENT_NAME: 'push' });
+    const range = runTask(commands, repo.dir, { SCAN_PUSH_BASE: before });
     assert.equal(range.status, 1, range.output);
     assert.match(range.output, /leaks found: 1/);
-    const tree = runTask(commands, repo.dir, { GITHUB_EVENT_NAME: 'push' });
+    const tree = runTask(commands, repo.dir, {});
     assert.equal(tree.status, 0, tree.output);
   });
 
@@ -1640,15 +1660,15 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
     repo.put('b.txt', 'two\n');
     repo.git('add', 'b.txt');
     repo.git('commit', '-q', '-m', 'two');
-    const push = runTask(commands, repo.dir, { SCAN_BASE: before, GITHUB_EVENT_NAME: 'push' });
+    const push = runTask(commands, repo.dir, { SCAN_PUSH_BASE: before });
     assert.equal(push.status, 1, push.output);
     assert.match(push.output, /leaks found: 1/);
-    const pr = runTask(commands, repo.dir, { SCAN_BASE: before, GITHUB_EVENT_NAME: 'pull_request' });
+    const pr = runTask(commands, repo.dir, { SCAN_BASE: before });
     assert.equal(pr.status, 0, pr.output);
   });
 
   // A stub gitleaks records each scan, so this runs without gitleaks.
-  test('every shape: a push runs the range scan and the tree scan; a pull request the range scan; no base the tree scan; a failed range stops the task', () => {
+  test('every shape: a push base runs the range scan and the tree scan; a pull request base the range scan; no base the tree scan; a failed range stops the task', () => {
     for (const [shape, r] of Object.entries(shapes)) {
       const commands = miseTaskRun(r.read('mise.toml') ?? '', 'secrets');
       const repo = taskRepo();
@@ -1664,11 +1684,13 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
         const out = runTask(commands, repo.dir, { PATH: `${bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, ...env });
         return { status: out.status, calls: existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [] };
       };
-      assert.deepEqual(scans({ SCAN_BASE: head, GITHUB_EVENT_NAME: 'push' }), { status: 0, calls: ['git', 'dir'] }, shape);
-      assert.deepEqual(scans({ SCAN_BASE: head, GITHUB_EVENT_NAME: 'pull_request' }), { status: 0, calls: ['git'] }, shape);
-      assert.deepEqual(scans({ GITHUB_EVENT_NAME: 'push' }), { status: 0, calls: ['dir'] }, shape);
+      assert.deepEqual(scans({ SCAN_PUSH_BASE: head }), { status: 0, calls: ['git', 'dir'] }, shape);
+      assert.deepEqual(scans({ SCAN_BASE: head }), { status: 0, calls: ['git'] }, shape);
+      // SCAN_BASE wins: the pull request range only.
+      assert.deepEqual(scans({ SCAN_BASE: head, SCAN_PUSH_BASE: head }), { status: 0, calls: ['git'] }, shape);
       assert.deepEqual(scans({}), { status: 0, calls: ['dir'] }, shape);
-      assert.deepEqual(scans({ SCAN_BASE: head, GITHUB_EVENT_NAME: 'push', RANGE_EXIT: '1' }), { status: 1, calls: ['git'] }, shape);
+      assert.deepEqual(scans({ SCAN_PUSH_BASE: head, RANGE_EXIT: '1' }), { status: 1, calls: ['git'] }, shape);
+      assert.deepEqual(scans({ SCAN_BASE: head, RANGE_EXIT: '1' }), { status: 1, calls: ['git'] }, shape);
     }
   });
 });

@@ -12,7 +12,8 @@
 //                Another file there does not count. An absent directory counts as zero tests.
 //                A report file of REPORT_FILES that git tracks fails the check: a committed
 //                report could raise the count and hide deleted tests. Other tracked files
-//                in REPORTS_DIR do not count and do not fail the check.
+//                in REPORTS_DIR do not count and do not fail the check. Git tracks nothing in a
+//                REPORTS_DIR outside the work tree (an absolute temporary path, or ../out).
 //   --baseline   Baseline file (default: .github/ci/test-baseline.json):
 //                {"schema": 1, "min_tests": N, "max_skipped": M, "reports_expected": B}
 //                reports_expected is optional (default false).
@@ -41,7 +42,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const EXIT = { OK: 0, FAIL: 1, INCOMPLETE: 2 };
@@ -152,10 +153,25 @@ export function seedBaseline(baseline, counts) {
   return { ...baseline, min_tests: counts.executed, max_skipped: counts.skipped, reports_expected: counts.files > 0 };
 }
 
+// The real path of p; a part that does not exist yet keeps its name below its real parent.
+function realPath(p) {
+  try { return realpathSync(p); } catch {
+    const parent = dirname(p);
+    return parent === p ? p : join(realPath(parent), basename(p));
+  }
+}
+
 // The report files (REPORT_FILES in dir) that git tracks. Outside a git work tree nothing is
-// tracked. Only these files count, so another tracked file in dir cannot raise the count.
+// tracked, and nothing is tracked in a dir outside the work tree (an absolute temporary path, or
+// ../out), where git ls-files would fail. Only these files count, so another tracked file in dir
+// cannot raise the count.
 function trackedReports(dir) {
   const git = (args) => spawnSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const top = git(['rev-parse', '--show-toplevel']);
+  if (top.status === 0) {
+    const rel = relative(realPath(top.stdout.trim()), realPath(resolve(dir)));
+    if (isAbsolute(rel) || rel.split(sep)[0] === '..') return { files: [] };
+  }
   const ls = git(['ls-files', '-z', '--', ...REPORT_FILES.map((name) => join(dir, name))]);
   if (ls.status === 0) return { files: ls.stdout.split('\0').filter(Boolean) };
   if (!ls.error && git(['rev-parse', '--is-inside-work-tree']).status !== 0) return { files: [] };

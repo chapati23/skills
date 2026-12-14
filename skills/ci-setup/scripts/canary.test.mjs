@@ -9,7 +9,7 @@ import { JOBS, LAYOUTS } from './lib/constants.mjs';
 import { GhError, makeGh } from './lib/gh.mjs';
 import { buildCase, caseIds, caseIdsFor, compareBuckets, compareSteps, OUT_OF_SLICE } from './lib/canary-cases.mjs';
 import {
-  assertCase, checksFromRenderReport, cleanup, CANARY_TITLE, BODY_FILE, DEFAULT_TIMEOUT_SEC, makeGit, NO_RUN_TIMEOUT_SEC,
+  assertCase, caseRuns, checksFromRenderReport, cleanup, CANARY_TITLE, BODY_FILE, DEFAULT_TIMEOUT_SEC, makeGit, NO_RUN_TIMEOUT_SEC,
   PreconditionError, READ_FAILURE_LIMIT_SEC, saveState, loadState, startCase, waitCase,
 } from './canary.mjs';
 
@@ -688,6 +688,38 @@ test('a failed read of the runs is not no_run: wait reads again, returns 3, and 
   assert.match(c.out.read_error, /connection reset/);
 });
 
+test('failed reads count only inside wait calls: a stamp from an earlier call and the time between calls do not end the run', (t) => {
+  const sha = 'a'.repeat(40);
+  const down = makeGh({ run: () => ({ status: 1, stdout: '', stderr: 'proxyconnect tcp: i/o timeout' }) });
+  let now = 0;
+  const step = { clock: () => now, sleep: (ms) => { now += ms; } };
+  // An older state file: a stamp that an earlier call left an hour ago. One failed read now is
+  // not 600 s of failed reads.
+  const dir = tmp(t);
+  const state = writeState(dir, { sha });
+  const s = loadState(state);
+  s.canaries[0].cases[0].read_failing_since_ms = 0;
+  saveState(state, s);
+  now = 3_600_000;
+  const one = waitCase({ gh: down, statePath: state, timeoutSec: 0, intervalSec: 15, ...step });
+  assert.equal(one.code, 3, JSON.stringify(one));
+  assert.equal(loadState(state).canaries[0].cases[0].read_failing_since_ms, undefined);
+
+  // A call that failed for 540 s, an hour without a call, then one failed read: 540 s counted.
+  const state2 = writeState(tmp(t), { sha });
+  now = 0;
+  assert.equal(waitCase({ gh: down, statePath: state2, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step }).code, 3);
+  assert.equal(loadState(state2).canaries[0].cases[0].read_failing_ms, DEFAULT_TIMEOUT_SEC * 1000);
+  now += 3_600_000;
+  assert.equal(waitCase({ gh: down, statePath: state2, timeoutSec: 0, intervalSec: 15, ...step }).code, 3);
+  // The next call reaches 600 s of failed reads inside calls and ends the run.
+  const start = now;
+  const end = waitCase({ gh: down, statePath: state2, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step });
+  assert.equal(end.code, 1, JSON.stringify(end));
+  assert.match(end.read_error, /failed for 600 s/);
+  assert.equal(now - start, (READ_FAILURE_LIMIT_SEC - DEFAULT_TIMEOUT_SEC) * 1000);
+});
+
 test('a gh pr view that throws while no run exists is not a failure: wait returns 3, then no_run at the deadline', (t) => {
   const sha = 'a'.repeat(40);
   const dir = tmp(t);
@@ -893,6 +925,39 @@ test('assert reads the planted step from the full run after an edit cancelled th
   const r = assertCase({ gh: assertGh(e), statePath: state, caseId: 'b', pr: 7 });
   assert.equal(r.code, 0, JSON.stringify(r));
   assert.deepEqual(r.run_ids, [12]);
+});
+
+// The newest run decides. Here a case run passed (12) and a later run on the same head (15) was
+// cancelled with no newer run after it: the older pass must not stand in for it.
+test('a cancelled run decides when it is the newest run of its workflow: wait returns it, assert fails the case', (t) => {
+  const dir = tmp(t);
+  const e = editedCase('a');
+  const [full] = e.runs;
+  const cancelled = { ...full, databaseId: 15, conclusion: 'cancelled' };
+  const link = (run) => `https://github.com/o/r/actions/runs/${run}/job/1`;
+  const checks = e.checks.map((x) => (x.name === 'ci-ok' ? { ...x, link: link(15) } : x));
+  const g = { ...e, runs: [cancelled, full], checks, jobsOf: (run) => (run === 12 ? e.fullJobs : e.cancelledJobs) };
+  const state = writeState(dir, { caseId: 'a', sha: e.sha });
+  const w = waitCase({ gh: assertGh(g), statePath: state, timeoutSec: 0, sleep: () => { throw new Error('no sleep'); } });
+  assert.equal(w.code, 0, JSON.stringify(w));
+  assert.deepEqual(loadState(state).canaries[0].cases[0].run_ids, [15]);
+  const r = assertCase({ gh: assertGh(g), statePath: state, caseId: 'a', pr: 7 });
+  assert.equal(r.code, 1, JSON.stringify(r));
+  assert.deepEqual(r.run_ids, [15]);
+  assert.ok(r.results.some((x) => x.job === 'ci-ok' && !x.ok), JSON.stringify(r.results));
+});
+
+test('caseRuns: a cancelled run is no evidence only when a newer run of its workflow was not cancelled, in any list order', () => {
+  const run = (id, conclusion, workflowName = 'CI') => ({ databaseId: id, status: 'completed', conclusion, event: 'pull_request', workflowName });
+  const ids = (runs) => caseRuns(runs).map((r) => r.databaseId).sort((a, b) => a - b);
+  for (const order of [(x) => x, (x) => [...x].reverse()]) {
+    assert.deepEqual(ids(order([run(9, 'cancelled'), run(12, 'success')])), [12]);
+    assert.deepEqual(ids(order([run(12, 'success'), run(15, 'cancelled')])), [15]);
+    assert.deepEqual(ids(order([run(9, 'cancelled'), run(12, 'failure'), run(15, 'cancelled')])), [15]);
+    // Each workflow has its own newest run.
+    assert.deepEqual(ids(order([run(12, 'success'), run(15, 'cancelled'), run(13, 'success', 'Other')])), [13, 15]);
+    assert.deepEqual(ids(order([run(9, 'cancelled')])), [9]);
+  }
 });
 
 test('assert CLI exits 1 on a mismatch', (t) => {
