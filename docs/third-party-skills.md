@@ -27,7 +27,6 @@ To take upstream changes:
 | `impeccable` | `pbakaus/impeccable` | `.agents/skills/impeccable` | Apache-2.0 | `b4bff1626c344067788c2679f048a20057c7cc5a` | no |
 | `wait-what` | `mattpocock/skills` | `skills/productivity/wait-what` | MIT | `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d` | no |
 | `ketchup` | `cursor/plugins` | `pstack/skills/ketchup` | MIT (pstack/LICENSE) | `978ca6e9c0e012047cd5058b8e829240336e704e` | no |
-| `cmux-workspace` | `manaflow-ai/cmux` | `skills/cmux-workspace` | GPL-3.0-or-later | `a84b7c278b5444820cff5b1f67addcf980f02b90` | no |
 | `architecture-diagram` | `konraddzbik/architecture-diagram-skill` | `skills/architecture-diagram` | MIT | `e0e43282dd9c9a3482331e674b39d518c2239c29` | yes (v1.6.0, v1.7.0) |
 
 `typefully` started from `gisk0/typefully-skill`; its `SKILL.md` frontmatter records the origin. `gisk0/typefully-skill` is MIT, with the same copyright holder as this repository, and `skills/typefully/LICENSE` is its `LICENSE` file unchanged.
@@ -51,10 +50,6 @@ Two local edits followed the import: the skill requires a subdirectory when work
 ### ketchup
 
 The local `SKILL.md` rewrites the upstream text in short sentences, drops the reference to pstack's `/bro` skill, and adds two sentences about drift: "Do not rely on what this chat said earlier" and Gather step 3. The description and the boundary sentence name explicit invocation in each runtime (`/ketchup` in Claude Code, `$ketchup` in Codex). Write step 1 stops early only when nothing still runs (agents, CI, background commands). A 3-way merge with upstream will conflict in most lines.
-
-### cmux-workspace
-
-The directory includes the upstream `LICENSE` (GPL-3.0-or-later); that license covers this directory, not the rest of the repository. The other upstream end-user skills are not imported. Local edits remove the reference to the `cmux-browser` skill and route messages addressed by tab title to the `cmux-message` skill. Every creation and move example passes `--focus false`, input goes only through `--surface`, the message-by-title example is gone, short refs are said to resolve relative to a window, and the `agents/openai.yaml` metadata is shorter. The local `NOTICE.md` (added 2026-12-12) states these modifications inside the directory, as GPL-3.0 section 5(a) requires.
 
 ### impeccable
 

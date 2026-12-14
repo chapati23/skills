@@ -36,7 +36,7 @@ export const HOME_PLACEHOLDERS = new Set([
   'op', 'person', 'runner', 'shared', 'someone', 'u', 'user', 'username', 'x', 'you',
 ]);
 export const ALLOWED_EMAIL_DOMAINS = ['example.com', 'example.org', 'example.net', 'example', 'invalid', 'test', 'localhost', 'github.com'];
-export const ALLOWED_EMAILS = new Set(['a@b.com', 'api@arkm.com', 'founders@cmux.com']);
+export const ALLOWED_EMAILS = new Set(['a@b.com', 'api@arkm.com']);
 const FILE_EXTENSIONS = /\.(md|mdx|mjs|cjs|js|json|sh|py|ts|tsx|yml|yaml|toml|txt|html|css)$/i;
 
 const RULES = [
