@@ -181,7 +181,8 @@ const LANGUAGE_SIGNALS = {
 
 const isMarkdown = (f) => ['md', 'mdx', 'markdown'].includes(ext(f));
 const isShell = (f) => ['sh', 'bash', 'bats'].includes(ext(f));
-const isPrompt = (f) => f.startsWith('prompts/') || /\.prompt(\.|$)/.test(baseName(f));
+// Exported for the test that keeps the seeded markdownlint prompt filter equal to this definition.
+export const isPrompt = (f) => f.startsWith('prompts/') || /\.prompt(\.|$)/.test(baseName(f));
 const isDoc = (f) => isMarkdown(f) || isShell(f) || isPrompt(f);
 
 // Shape registry. Each entry decides from the language sets; the first match wins.

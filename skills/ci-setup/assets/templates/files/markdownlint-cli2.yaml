@@ -1,6 +1,9 @@
 # Seeded by ci-setup __SKILL_VERSION__ on __GENERATED_DATE__. This file now belongs to the repo.
 # markdownlint-cli2 reads this file for `mise run lint-docs`, locally and in CI.
-# gitignore: skip every path that .gitignore ignores, so the local Gate and CI lint the same files.
+# The lint-docs task lints the files that git lists (tracked, or untracked and not ignored) and no
+# symlink, so a linked directory is read once, through its real path. The list holds tracked files
+# that .gitignore matches (a force-added generated file); the task lints them. gitignore: true
+# stays for editors and for a direct run of markdownlint-cli2; add an `ignores` entry to skip such a file.
 gitignore: true
 config:
   default: true
@@ -8,3 +11,16 @@ config:
   MD013: false
   # A file may start without a top-level heading (CLAUDE.md holds only an import line).
   MD041: false
+# Prompt files keep their tags and bare code fences: the model reads them as written, so a lint
+# "fix" would change the prompt. MD033 and MD040 are off for them only; every other rule applies.
+# This needs markdownlint-cli2 0.23.0 or later (`overrides`); an older version ignores the block.
+# The paths are the prompt files that ci-setup finds: `prompts/` at the repo root and `*.prompt.*`
+# (also `x.prompt.en.md`). The filter reads paths relative to this file.
+overrides:
+  - filter:
+      - "prompts/**"
+      - "**/*.prompt.*"
+    config:
+      MD033: false
+      MD040: false
+    combine: merge

@@ -41,6 +41,8 @@ Docs repo, or a TypeScript or Python repo with `dormant_stack: true`: `mise run 
 only. A docs repo has no test tasks and no test baseline. A dormant stack has
 no tests yet, and the Classifier keeps its tasks off.
 
+A first Gate can fail `lint-docs` on Markdown that the task treats on purpose. It lints the files that git lists, once each, and skips every symlink: a finding in a symlinked skill directory shows once, at the real path, so fix it there. In prompt files (`prompts/**`, `*.prompt.*`) MD033 and MD040 are off and every other rule applies: a finding from another rule is a real finding, and the baseline question below applies. Do not add `markdownlint-disable` comments to a prompt file. A `lint-docs` task in a `mise.toml` that the repo keeps is not replaced: its file selection and its `markdownlint-cli2` pin stay as they are, and render only reports them for review. The generated task also lints a tracked file that `.gitignore` matches; add an `ignores` entry to skip it. An existing Markdown lint config in the repo replaces the seeded one, so the prompt exemption is absent: MD033 and MD040 findings in prompt files then stand, and the baseline question applies. A nested lint config below `prompts/` owns that directory's rules, so the exemption can be missing there too. `references/docs-repos.md` ("Tasks") has the details.
+
 The order matters. The seeded `.github/ci/test-baseline.json` has
 `min_tests: 0` and `max_skipped: 0`. The Gate runs the `test-baseline` task,
 so a repo with one skipped test fails its first Gate before a seed. The test

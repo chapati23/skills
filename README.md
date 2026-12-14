@@ -7,9 +7,7 @@ Agent skills for Claude Code, Codex and other runtimes that read the `SKILL.md` 
 - [architecture-diagram](skills/architecture-diagram/SKILL.md): Build an interactive, click-through architecture diagram as one self-contained HTML file, with a companion Markdown description.
 - [arkham](skills/arkham/SKILL.md): Query the Arkham Intelligence API for address labels, entities, counterparties, transfers, balances and risk scores.
 - [ci-setup](skills/ci-setup/SKILL.md): Build GitHub Actions CI and repository settings for a new GitHub repository, then prove them with a Setup PR and a Canary PR.
-- [cmux-message](skills/cmux-message/SKILL.md): Send a message to another agent session in a cmux pane, addressed by the tab title.
-- [cmux-workspace](skills/cmux-workspace/SKILL.md): Work inside the current cmux workspace and terminal without disturbing other panes.
-- [cointracking](skills/cointracking/SKILL.md): Reconcile CoinTracking books and inspect import health, exports, duplicates and balances.
+- [cointracking](skills/cointracking/SKILL.md): Reconcile CoinTracking books, inspect import health, exports, duplicates and balances, and resolve unmatched deposits and withdrawals.
 - [deeper](skills/deeper/SKILL.md): Rewrite a task request to the standard a top professional in the field would hold it to, before work starts.
 - [design-me](skills/design-me/SKILL.md): Create and finish explanatory HTML pages and visual reports, with browser verification and an independent design review.
 - [design-review](skills/design-review/SKILL.md): Review a rendered explanatory page for comprehension, factual fidelity, visual quality and usability.
@@ -83,7 +81,6 @@ The leak check (`scripts/leak-check.sh`) runs generic rules for private-data sha
 
 The repository is MIT-licensed; see `LICENSE`. A skill directory that holds its own `LICENSE` file is under that license instead:
 
-- `cmux-workspace` is GPL-3.0-or-later.
 - `impeccable` is Apache-2.0; see its `NOTICE.md`.
 - `architecture-diagram`, `dune`, `find-skills`, `ketchup`, `teach`, `typefully` and `wait-what` are MIT, with their upstream copyright.
 - `skills/impeccable/scripts/modern-screenshot.umd.js` is MIT (Copyright (c) 2021-present wxm); its license is in `skills/impeccable/scripts/modern-screenshot.LICENSE`.

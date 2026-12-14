@@ -39,7 +39,7 @@ Use both for reconciliation: browser to obtain current reported state, exports t
 4. Validate data quality.
    - Fix `Validate Transactions` red errors before warnings.
    - Review duplicates by source and transaction ID; do not delete all blindly if one side of a transfer may have been skipped.
-   - Resolve missing transfers by checking both sides, time gap, amount after fees, transaction type, and duplicate suppression.
+   - Resolve missing transfers with `references/missing-transactions.md`.
 5. Reconcile balances.
    - Compare `API Live Data` reported balances with `Balance by Exchange` calculated balances and `Balance Check` differences.
    - Cross-check important centralized exchange balances directly in the exchange account.
@@ -48,6 +48,7 @@ Use both for reconciliation: browser to obtain current reported state, exports t
    - For negative non-fiat balances, load both `Double-Entry List` and `Trade List` exports; the ledger shows where balance goes negative, while the trade list usually has the transaction hashes needed for on-chain verification.
 6. Remove spam.
    - Verify suspected spam via transaction hash or contract address on the relevant block explorer.
+   - Before any delete, search the ticker for a later disposal; a token that was ever sold keeps its receipt. Marking a token as spam can delete every row of that ticker, so it needs the backup from step 1 and explicit confirmation.
    - Prefer `Tools -> Spam Center` or `Transactions -> Mark as Spam` so future imports are blocked.
    - Use importer start dates when old spam or duplicate entries keep returning.
 7. Review ledger and report readiness.
@@ -72,24 +73,11 @@ Use both for reconciliation: browser to obtain current reported state, exports t
 6. If still broken, recreate the API job, knowing that deleting an API job does not delete already-imported transactions.
 7. Fill gaps with CSV or manual entries, and tag them clearly.
 
-## Missing Transaction Triage
+## Missing Transactions In The Close
 
-For each unmatched or low-confidence row:
+Resolve unmatched or low-confidence rows with `references/missing-transactions.md`. It holds the per-row checks, the transaction-type choice and the approval rule. For a backlog larger than a few dozen rows, use `references/bulk-workflow.md`.
 
-- identify whether it is a transfer, trade, income, expense, or spam
-- compare withdrawal and deposit amounts after fees
-- check if deposit happened before withdrawal due to timezone, exchange delay, or incorrect timestamp
-- check if multiple withdrawals/deposits were merged by an exchange
-- check if one side was skipped because of duplicates
-- add a comment when an unmatched white entry is expected and intentionally left unresolved
-
-Action priority:
-
-1. Add a missing counterpart when one side of a real self-transfer is absent.
-2. Confirm an auto-detected match when amounts/timestamps/source ownership are clear.
-3. Reclassify rows that do not need counterparts, such as staking income, LP deposit/withdrawal, or fees.
-4. Convert bridge-and-swap cases to a trade when the token changed.
-5. Delete only verified spam, duplicate imports, zero-value NFT transfer artifacts, or other confirmed import noise.
+For the close summary, record how many rows were resolved, which rows remain open and why, and the comment left on each row that stays unmatched on purpose.
 
 ## Tax Report Readiness
 

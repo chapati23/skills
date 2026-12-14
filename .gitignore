@@ -21,3 +21,4 @@ node_modules/
 **/*.pem
 **/*.p12
 /.claude/
+.reviews/

@@ -13,6 +13,7 @@ import {
 } from './constants.mjs';
 // One exec prefix per package manager for mise.toml, the workflows and the invariants.
 import { PM_EXEC } from './render-workflows.mjs';
+import { compareVersions } from '../versions.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const SKILL_ROOT = join(HERE, '..', '..');
@@ -468,9 +469,17 @@ function versionOf(ctx, key) {
   return String(entry.version).replace(/^v/, '');
 }
 
+// markdownlint-cli2 before 0.23.0 ignores the `overrides` key of the seeded config without a
+// message, so the prompt files would fail MD033 and MD040 on the first Gate.
+export const MARKDOWNLINT_MIN_VERSION = '0.23.0';
+
 function checkVersions(ctx) {
   const missing = toolKeyList(ctx).filter((k) => !ctx.versions?.entries?.[k]?.version);
   if (missing.length) throw new Error(`versions.json has no entry for: ${missing.join(', ')}`);
+  const md = versionOf(ctx, TOOL_KEYS.markdownlint);
+  if (compareVersions(md, MARKDOWNLINT_MIN_VERSION) < 0) {
+    throw new Error(`markdownlint-cli2 ${md} is older than ${MARKDOWNLINT_MIN_VERSION}: it ignores the "overrides" key of the seeded .markdownlint-cli2.yaml, so prompt files would fail MD033 and MD040. Pin ${MARKDOWNLINT_MIN_VERSION} or later`);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------

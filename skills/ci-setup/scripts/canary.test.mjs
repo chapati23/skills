@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JOBS, LAYOUTS } from './lib/constants.mjs';
+import { TEXT_EDIT_CHECK } from './lib/render-workflows.mjs';
 import { makeGh } from './lib/gh.mjs';
 import { buildCase, caseIds, caseIdsFor, compareBuckets, OUT_OF_SLICE } from './lib/canary-cases.mjs';
 import {
@@ -163,7 +164,8 @@ test('start writes the state before the first push, pushes, and opens the PR', (
   assert.equal(early.code, 3);
   assert.match(early.out.error, /run wait/);
 
-  fake.setRules([{ match: ['run', 'list'], ...runsJson(sha, 'completed', 'success') }]);
+  const noJobs = { match: ['run', 'view'], stdout: JSON.stringify({ jobs: [] }) };
+  fake.setRules([{ match: ['run', 'list'], ...runsJson(sha, 'completed', 'success') }, noJobs]);
   const w = cli(['wait', '--state', state, '--timeout', '0'], e);
   assert.equal(w.code, 0, JSON.stringify(w.out));
   assert.equal(loadState(state).canaries[0].cases[0].run_id, 501);
@@ -179,7 +181,7 @@ test('start writes the state before the first push, pushes, and opens the PR', (
   assert.equal(fake.calls().filter((c) => c[0] === 'pr' && c[1] === 'create').length, 1);
 
   // Case f is owner-only, then appends a line to ci.yml.
-  fake.setRules([{ match: ['run', 'list'], ...runsJson(sha2, 'completed', 'success') }]);
+  fake.setRules([{ match: ['run', 'list'], ...runsJson(sha2, 'completed', 'success') }, noJobs]);
   assert.equal(cli(['wait', '--state', state, '--timeout', '0'], e).code, 0);
   const noOwner = cli([...base, '--case', 'f'], e);
   assert.equal(noOwner.code, 3);
@@ -482,7 +484,10 @@ test('wait exits 3 while a run runs, and 0 when every run finished', (t) => {
   const e = { ...gitEnv(dir), ...fake.env };
   assert.equal(cli(['wait', '--state', state, '--timeout', '0'], e).code, 3);
   assert.equal(loadState(state).canaries[0].cases[0].state, 'running');
-  fake.setRules([{ match: ['run', 'list'], seq: [runsJson('a'.repeat(40), 'queued'), runsJson('a'.repeat(40), 'completed', 'failure')] }]);
+  fake.setRules([
+    { match: ['run', 'list'], seq: [runsJson('a'.repeat(40), 'queued'), runsJson('a'.repeat(40), 'completed', 'failure')] },
+    { match: ['run', 'view'], stdout: JSON.stringify({ jobs: [{ name: 'ci-ok', conclusion: 'failure', steps: [] }] }) },
+  ]);
   const r = cli(['wait', '--state', state, '--timeout', '30', '--interval', '0'], e);
   assert.equal(r.code, 0, JSON.stringify(r.out));
   const kase = loadState(state).canaries[0].cases[0];
@@ -572,6 +577,7 @@ test('wait keeps waiting while the PR head lags behind a branch that holds the c
       if (s === 'pr view') {
         return { status: 0, stdout: JSON.stringify({ mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefOid: 'e'.repeat(40) }), stderr: '' };
       }
+      if (s === 'run view') return { status: 0, stdout: JSON.stringify({ jobs: [] }), stderr: '' };
       if (s === 'api -X' && args[2] === 'GET') {
         refReads.push(args[3]);
         return refAnswer;
@@ -625,12 +631,12 @@ function jobsFor(built, override = {}) {
   return Object.values(byJob);
 }
 
-function assertGh({ sha, checks, runs, headSha = sha, jobs = [] }) {
+function assertGh({ sha, checks, runs, headSha = sha, jobs = [], jobsOf = () => jobs }) {
   const run = (args) => {
     const s = args.slice(0, 2).join(' ');
     if (s === 'pr view') return { status: 0, stdout: JSON.stringify({ headRefOid: headSha, headRefName: 'ci-setup/canary', state: 'OPEN' }), stderr: '' };
     if (s === 'run list') return { status: 0, stdout: JSON.stringify(runs), stderr: '' };
-    if (s === 'run view') return { status: 0, stdout: JSON.stringify({ jobs }), stderr: '' };
+    if (s === 'run view') return { status: 0, stdout: JSON.stringify({ jobs: jobsOf(Number(args[2])) }), stderr: '' };
     if (s === 'pr checks') {
       const failed = checks.some((c) => c.bucket === 'fail');
       return { status: failed ? 1 : 0, stdout: JSON.stringify(checks), stderr: '' };
@@ -745,6 +751,49 @@ test('assert reports a missing check, a pending check and a moved head', (t) => 
   assert.throws(() => assertCase({ gh: assertGh({ sha, checks: checksFrom(built.expect), runs: running }), statePath: state, caseId: 'b', pr: 7 }), PreconditionError);
 });
 
+// A title or body edit of the Canary PR after the case push: a newer run (12) on the same head
+// whose ci-ok reports under TEXT_EDIT_CHECK and whose other jobs skip under their own names.
+// In gh pr checks, its skipped checks replace the case run's per-job results.
+function editedCase(id) {
+  const sha = 'c'.repeat(40);
+  const built = buildCase(id, { shape: 'typescript', layout: LAYOUTS.PUBLIC, testRunner: 'vitest' });
+  const real = { databaseId: 9, status: 'completed', conclusion: 'failure', event: 'pull_request', workflowName: 'CI', headSha: sha };
+  const edit = { ...real, databaseId: 12, conclusion: 'success' };
+  const conclusion = { pass: 'success', fail: 'failure', skipping: 'skipped' };
+  const steps = jobsFor(built);
+  const realJobs = built.jobs.map((name) => ({ name, conclusion: conclusion[built.expect[name]], steps: steps.find((j) => j.name === name)?.steps ?? [] }));
+  const editJobs = [
+    ...realJobs.filter((j) => j.name !== 'ci-ok').map((j) => ({ ...j, conclusion: 'skipped', steps: j.steps.map((s) => ({ ...s, conclusion: 'skipped' })) })),
+    { name: TEXT_EDIT_CHECK, conclusion: 'success', steps: [] },
+  ];
+  const link = (run) => `https://github.com/o/r/actions/runs/${run}/job/1`;
+  const checks = [
+    ...built.jobs.filter((j) => j !== 'ci-ok').map((name) => ({ name, bucket: 'skipping', state: 'SKIPPED', workflow: 'CI', link: link(12) })),
+    { name: 'ci-ok', bucket: built.expect['ci-ok'], state: 'X', workflow: 'CI', link: link(9) },
+    { name: TEXT_EDIT_CHECK, bucket: 'pass', state: 'SUCCESS', workflow: 'CI', link: link(12) },
+  ];
+  // gh run list answers newest first, so the edit run comes first.
+  return { sha, built, runs: [edit, real], checks, realJobs, editJobs, jobsOf: (run) => (run === 12 ? editJobs : realJobs) };
+}
+
+test('wait and assert take no title-or-body-edit run as evidence', (t) => {
+  const dir = tmp(t);
+  const e = editedCase('b');
+  assert.ok(e.built.expectSteps.length > 0);
+  const state = writeState(dir, { caseId: 'b', sha: e.sha });
+  const w = waitCase({ gh: assertGh(e), statePath: state, timeoutSec: 0, sleep: () => { throw new Error('no sleep'); } });
+  assert.equal(w.code, 0, JSON.stringify(w));
+  assert.deepEqual(loadState(state).canaries[0].cases[0].run_ids, [9]);
+  const r = assertCase({ gh: assertGh(e), statePath: state, caseId: 'b', pr: 7 });
+  assert.equal(r.code, 0, JSON.stringify(r));
+  assert.deepEqual(r.run_ids, [9]);
+  // The case run still decides: a lint job that passed there fails the assertion.
+  const passed = e.realJobs.map((j) => (j.name === 'lint' ? { ...j, conclusion: 'success', steps: j.steps.map((s) => ({ ...s, conclusion: 'success' })) } : j));
+  const bad = assertCase({ gh: assertGh({ ...e, jobsOf: (run) => (run === 12 ? e.editJobs : passed) }), statePath: state, caseId: 'b', pr: 7 });
+  assert.equal(bad.code, 1, JSON.stringify(bad));
+  assert.deepEqual(bad.results.filter((x) => !x.ok).map((x) => x.job), ['lint']);
+});
+
 test('assert CLI exits 1 on a mismatch', (t) => {
   const dir = tmp(t);
   const sha = 'a'.repeat(40);
@@ -753,6 +802,7 @@ test('assert CLI exits 1 on a mismatch', (t) => {
   const fake = fakeGhSetup(dir, [
     { match: ['pr', 'view'], stdout: JSON.stringify({ headRefOid: sha, headRefName: 'ci-setup/canary', state: 'OPEN' }) },
     { match: ['run', 'list'], stdout: JSON.stringify(okRuns(sha)) },
+    { match: ['run', 'view'], stdout: JSON.stringify({ jobs: [] }) },
     { match: ['pr', 'checks'], stdout: JSON.stringify(checksFrom({ ...built.expect, test: 'pass' })) },
   ]);
   const r = cli(['assert', '--case', 'e', '--pr', '7', '--state', state], { ...gitEnv(dir), ...fake.env });

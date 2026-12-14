@@ -45,8 +45,13 @@ description = "ruff: format check, then lint"
 run = ["__UV_RUN__ ruff format --check", "__UV_RUN__ ruff check"]
 
 [tasks.lint-docs]
-description = "Markdown lint (.markdownlint-cli2.yaml skips the paths that .gitignore ignores)"
-run = "markdownlint-cli2 '**/*.md' '#**/node_modules'"
+description = "Markdown lint of the Markdown files that git lists (tracked, or untracked and not ignored), each once, no symlink"
+# git lists a symlink as one entry and no file below a symlinked directory, so the loop skips the
+# symlinks and every file is linted once, through its real path. ":" before a path makes
+# markdownlint-cli2 read it as a literal path, not a glob. With no file left the task exits 0,
+# because markdownlint-cli2 without a path prints its help and exits 2. The probe fails the task
+# when git cannot run: a pipeline hides that.
+run = '''git rev-parse --is-inside-work-tree >/dev/null && git ls-files -z --cached --others --exclude-standard -- '*.md' | xargs -0 -r sh -c 'n=$#; while [ "$n" -gt 0 ]; do f=$1; shift; n=$((n - 1)); case "/$f" in */node_modules/*) continue ;; esac; if [ -f "$f" ] && [ ! -L "$f" ]; then set -- "$@" ":$f"; fi; done; if [ "$#" -gt 0 ]; then exec markdownlint-cli2 "$@"; fi' sh'''
 
 [tasks.typecheck]
 description = "__TYPECHECK_DESCRIPTION__"

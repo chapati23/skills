@@ -19,7 +19,8 @@
 // push, or whose push failed or stopped at its deadline, reads the remote branch: a branch at
 // the case head marks the case pushed, any other head drops the case.
 // `wait` returns 0 when every pull_request run of the case head finished and 3 when a run
-// still runs or none started yet; the caller calls it again. It returns 1 with `no_run` when
+// still runs or none started yet; the caller calls it again. Neither `wait` nor `assert`
+// takes a title-or-body-edit run of the Canary PR as evidence: its jobs skip under their own names. It returns 1 with `no_run` when
 // no pull_request run started: the PR has a merge conflict, its head moved, or no run
 // appeared within 600 seconds (NO_RUN_TIMEOUT_SEC) of the first wait of the case, whatever
 // --timeout each call has. `assert` compares `gh pr checks`, `gh run list` and the
@@ -39,6 +40,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CANARY_BRANCH_PREFIXES, EXIT, FLAGS, LAYOUTS } from './lib/constants.mjs';
 import { makeGh } from './lib/gh.mjs';
 import { buildCase, compareBuckets, compareSteps, TEST_RUNNERS } from './lib/canary-cases.mjs';
+import { TEXT_EDIT_CHECK } from './lib/render-workflows.mjs';
 
 export const CANARY_TITLE = 'ci-setup canary: do not merge';
 export const DEFAULT_BRANCH = 'ci-setup/canary';
@@ -389,14 +391,19 @@ export function waitCase({ gh, statePath, pr, timeoutSec = DEFAULT_TIMEOUT_SEC, 
     return { code: EXIT.FAIL, pr: canary.pr, case: kase.id, sha: kase.sha, runs: [], no_run: reason };
   };
   for (;;) {
-    const runs = listRuns(gh, state.repo, kase.sha).filter((r) => r.event === 'pull_request');
+    let runs = listRuns(gh, state.repo, kase.sha).filter((r) => r.event === 'pull_request');
     if (runs.length > 0 && runs.every((r) => r.status === 'completed')) {
-      kase.run_ids = runs.map((r) => r.databaseId);
-      kase.run_id = kase.run_ids[0] ?? null;
-      kase.state = 'completed';
-      delete kase.no_run;
-      saveState(statePath, state);
-      return { code: EXIT.OK, pr: canary.pr, case: kase.id, sha: kase.sha, runs };
+      // A title or body edit of the Canary PR adds a run on the same head whose jobs skip:
+      // it is no evidence for the case.
+      runs = caseRuns(runs, jobsByRun(gh, state.repo, runs));
+      if (runs.length > 0) {
+        kase.run_ids = runs.map((r) => r.databaseId);
+        kase.run_id = kase.run_ids[0] ?? null;
+        kase.state = 'completed';
+        delete kase.no_run;
+        saveState(statePath, state);
+        return { code: EXIT.OK, pr: canary.pr, case: kase.id, sha: kase.sha, runs };
+      }
     }
     if (runs.length === 0) {
       const cause = noRunCause(gh, state.repo, canary, kase);
@@ -417,18 +424,37 @@ function parseJson(text, fallback) {
   try { return JSON.parse(text); } catch { return fallback; }
 }
 
-// The jobs (with steps) of every run of the CI workflow, from `gh run view --json jobs`.
-function runJobs(gh, repo, runs, ciWorkflow) {
-  const jobs = [];
+// The jobs (with steps) of each run, from `gh run view --json jobs`, by run id.
+function jobsByRun(gh, repo, runs) {
+  const byRun = new Map();
   for (const r of runs) {
-    if (ciWorkflow !== undefined && r.workflowName !== ciWorkflow) continue;
     const v = gh.cli(['run', 'view', String(r.databaseId), '--repo', repo, '--json', 'jobs']);
     if (v.code !== 0) throw new Error(`gh run view ${r.databaseId} failed: ${v.stderr.trim()}`);
     const data = parseJson(v.stdout, null);
     if (!data || !Array.isArray(data.jobs)) throw new Error(`gh run view ${r.databaseId} returned no jobs list`);
-    jobs.push(...data.jobs);
+    byRun.set(r.databaseId, data.jobs);
   }
-  return jobs;
+  return byRun;
+}
+
+// The runs that are evidence for a case: every run except a title-or-body-edit run, whose
+// ci-ok job reports under TEXT_EDIT_CHECK and whose other jobs skip under their own names.
+function caseRuns(runs, byRun) {
+  return runs.filter((r) => !(byRun.get(r.databaseId) || []).some((j) => j.name === TEXT_EDIT_CHECK));
+}
+
+// The gh pr checks bucket of a job conclusion from `gh run view`.
+function bucketOf(conclusion) {
+  if (conclusion === 'success' || conclusion === 'neutral') return 'pass';
+  if (conclusion === 'skipped') return 'skipping';
+  if (conclusion === 'cancelled') return 'cancel';
+  return conclusion ? 'fail' : 'pending';
+}
+
+// The run id in a check link (.../actions/runs/<id>/job/<id>), or null.
+function runIdOfLink(link) {
+  const m = /\/actions\/runs\/(\d+)\//.exec(String(link ?? ''));
+  return m ? Number(m[1]) : null;
 }
 
 export function assertCase({ gh, statePath, caseId, pr, checks: given }) {
@@ -448,8 +474,11 @@ export function assertCase({ gh, statePath, caseId, pr, checks: given }) {
   if (view.headRefOid !== kase.sha) {
     throw new PreconditionError(`PR #${pr} head is ${view.headRefOid}, not the case head ${kase.sha}`);
   }
-  const runs = listRuns(gh, state.repo, kase.sha).filter((r) => r.event === 'pull_request');
-  if (runs.some((r) => r.status !== 'completed')) throw new PreconditionError('a run still runs: call wait first');
+  const allRuns = listRuns(gh, state.repo, kase.sha).filter((r) => r.event === 'pull_request');
+  if (allRuns.some((r) => r.status !== 'completed')) throw new PreconditionError('a run still runs: call wait first');
+  const byRun = jobsByRun(gh, state.repo, allRuns);
+  const runs = caseRuns(allRuns, byRun);
+  const editRuns = new Set(allRuns.filter((r) => !runs.includes(r)).map((r) => r.databaseId));
   const problems = [];
   if (runs.length === 0) problems.push(`no pull_request run for ${kase.sha}`);
   for (const r of runs) {
@@ -457,16 +486,26 @@ export function assertCase({ gh, statePath, caseId, pr, checks: given }) {
     if (r.conclusion === 'startup_failure') problems.push(`run ${r.databaseId} (${r.workflowName}) ended in startup_failure`);
   }
   // gh pr checks exits 1 when a check failed and 8 when one is pending; the JSON is still valid.
-  const c = gh.cli(['pr', 'checks', String(pr), '--repo', state.repo, '--json', 'name,bucket,state,workflow']);
+  const c = gh.cli(['pr', 'checks', String(pr), '--repo', state.repo, '--json', 'name,bucket,state,workflow,link']);
   const list0 = parseJson(c.stdout, null);
   if (!Array.isArray(list0)) {
     if (!/no checks reported/i.test(c.stderr)) throw new Error(`gh pr checks failed: ${c.stderr.trim()}`);
   }
   const list = Array.isArray(list0) ? list0 : [];
   const ciWorkflow = list.find((x) => x.name === 'ci-ok')?.workflow;
+  // The jobs of the case runs, newest run first (gh run list order).
+  const jobs = runs.filter((r) => ciWorkflow === undefined || r.workflowName === ciWorkflow)
+    .flatMap((r) => byRun.get(r.databaseId) || []);
   const actual = {};
   for (const x of list) {
     if (ciWorkflow !== undefined && x.workflow !== ciWorkflow) continue;
+    // The skipped check of a title-or-body-edit run replaces the job's result in gh pr checks:
+    // take the job's result from the case run instead.
+    if (editRuns.has(runIdOfLink(x.link))) {
+      const job = jobs.find((j) => j.name === x.name);
+      if (job) actual[x.name] = bucketOf(job.conclusion);
+      continue;
+    }
     actual[x.name] = x.bucket;
   }
   if (Object.values(actual).includes('pending')) throw new PreconditionError('a check is pending: call wait first');
@@ -474,7 +513,7 @@ export function assertCase({ gh, statePath, caseId, pr, checks: given }) {
   // A red job alone proves nothing: the planted fault must be the step that failed (an
   // install failure also turns the job red).
   if (built.expectSteps.length > 0 && runs.length > 0) {
-    problems.push(...compareSteps(built, runJobs(gh, state.repo, runs, ciWorkflow)));
+    problems.push(...compareSteps(built, jobs));
   }
   const ok = cmp.ok && problems.length === 0;
   kase.state = ok ? 'asserted' : 'assert-failed';

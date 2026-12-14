@@ -1,5 +1,6 @@
 check:
   name: check
+  if: ${{ !__PR_TEXT_EDIT__ }}
   runs-on: __RUNNER_HEAVY__
   timeout-minutes: __TIMEOUT_CHECK__
   permissions:

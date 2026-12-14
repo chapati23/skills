@@ -62,7 +62,7 @@ On a private repo, `patterns_allowed` applies only when the repo belongs to an e
 - Fork PRs on `pull_request` get a read-only token and no secrets.
 - First-time contributors wait for approval (`first_time_contributors`). After one merged PR their runs start without approval.
 - Trusted-author rule (owner decision C1, 2026-11-25): `ci-ok` fails a PR whose head branch lives in another repository, unless `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`. The owner reads such a PR and merges it with the admin bypass. The Agent account has no bypass, so it cannot merge an outsider's PR.
-- The generator invariants guard the rule: the trusted-author step's `if:` is exactly `github.event_name == 'pull_request'`, the evaluate step has no `if:`, and neither the `ci-ok` job nor any of its steps sets `continue-on-error`.
+- The generator invariants guard the rule: the trusted-author step's `if:` is exactly `github.event_name == 'pull_request'`, the evaluate step's `if:` is exactly `${{ !(github.event.action == 'edited' && !github.event.changes.base) }}` (it skips only on a title or body edit, when `ci-ok` runs under another name), and neither the `ci-ok` job nor any of its steps sets `continue-on-error`.
 - The evaluate step accepts a skipped job only when its Change flag output is exactly `"false"`, and the draft skip only for `e2e` with `DRAFT` `"true"` and the `e2e` flag `"true"`. A missing or malformed flag output fails `ci-ok`.
 - Never generate `pull_request_target`. Pass untrusted context through `env:`, never inline in `run:`.
 - Run logs and artifacts are public on a public repo. Never upload `.env`, `~/.npmrc`, `.git`, authenticated traces, HAR files or model transcripts.
@@ -73,7 +73,7 @@ Owner-approval paths (`PROTECTED_PATHS` in `scripts/lib/constants.mjs`): `/.gith
 
 The rendered manifest and CODEOWNERS carry the list for the repo's stack (`protected_paths` in `.github/ci-setup.json`), so a docs repo lacks the TypeScript patterns and a TypeScript repo lacks the Python patterns.
 
-Seeded configs: render writes `.markdownlint-cli2.yaml` with `gitignore: true` (so the local Gate and CI lint the same files) and MD013 and MD041 off (the seeded `AGENTS.md` and `CLAUDE.md` would fail them). An existing `.markdownlint*` or `.markdownlint-cli2.*` file replaces the seeded one, and render adds a `needs_review` decision. A repo with a Renovate config gets no `.github/dependabot.yml` and a `needs_review` decision with key `dependabot`.
+Seeded configs: render writes `.markdownlint-cli2.yaml` with `gitignore: true` (for editors and a direct run of the tool; the `lint-docs` task takes its file list from git) and MD013 and MD041 off (the seeded `AGENTS.md` and `CLAUDE.md` would fail them). It also turns MD033 and MD040 off for prompt files (`docs-repos.md`, "Tasks"). It has no list of symlinked paths: the `lint-docs` task skips symlinks at run time. An existing `.markdownlint*` or `.markdownlint-cli2.*` file replaces the seeded one, and render adds a `needs_review` decision. A repo with a Renovate config gets no `.github/dependabot.yml` and a `needs_review` decision with key `dependabot`.
 
 Four layers protect them:
 
