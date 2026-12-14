@@ -3,8 +3,10 @@
   env:
     EVENT: ${{ github.event_name }}
     PR_BASE: ${{ github.event.pull_request.base.sha }}
+    PUSH_BEFORE: ${{ github.event.before }}
   run: |
     base=""
+    push_base=""
     [ "$EVENT" = pull_request ] && base="$PR_BASE"
     if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
       git diff --name-only -z --no-renames "$base...HEAD" > "$RUNNER_TEMP/changed.txt"
@@ -13,8 +15,20 @@
     else
       base=""
       node .github/ci/classify.mjs --all < /dev/null > "$RUNNER_TEMP/flags.json"
+      # A push turns every flag on. Its secret scan reads the pushed range from the previous head
+      # of the branch, when that is a commit in the checkout (a push that creates the branch sends
+      # all zeros), and then the whole tree. That base goes out as push_base; base stays empty. A
+      # secrets task that an earlier ci-setup wrote reads only SCAN_BASE, and a re-run keeps it:
+      # with an empty SCAN_BASE it still scans the whole tree on a push.
+      if [ "$EVENT" = push ] && [ -n "$(printf '%s' "$PUSH_BEFORE" | tr -d 0)" ] \
+        && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+        push_base="$PUSH_BEFORE"
+      fi
     fi
-    jq -r 'to_entries[] | "\(.key)=\(.value)"' "$RUNNER_TEMP/flags.json" >> "$GITHUB_OUTPUT"
-    echo "base=$base" >> "$GITHUB_OUTPUT"
+    {
+      jq -r 'to_entries[] | "\(.key)=\(.value)"' "$RUNNER_TEMP/flags.json"
+      echo "base=$base"
+      echo "push_base=$push_base"
+    } >> "$GITHUB_OUTPUT"
 - name: languages without a job
   run: node .github/ci/classify.mjs --languages

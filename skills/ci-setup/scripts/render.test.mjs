@@ -9,13 +9,14 @@ import { tmpdir } from 'node:os';
 import { join, matchesGlob } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { codeownersMatcher } from '../assets/ci/classify.mjs';
-import { GATE_MAP, LAYOUTS, MANAGED_HEADER, MANIFEST_SCHEMA, PROTECTED_PATHS } from './lib/constants.mjs';
+import { GATE_MAP, LAYOUTS, MANAGED_HEADER, MANIFEST_SCHEMA, MIN_AGE_DAYS, PROTECTED_PATHS } from './lib/constants.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import {
   AGENTS_END, AGENTS_START, biomeJson, fill, findTokens, mergeAgentsMd, mergeClaudeMd,
   renderRepoFiles, requiredKeys, TOOL_KEYS,
 } from './lib/render-files.mjs';
 import { isPrompt } from './discover.mjs';
+import { REPORT_FILES } from '../assets/ci/test-baseline.mjs';
 import { actionsUsed, GITIGNORE_ENTRIES, gitignoreEntries, main, missingGitignoreEntries, missingMiseTasks, REPORT_PATH } from './render.mjs';
 
 const roots = [];
@@ -235,11 +236,14 @@ describe('render: typescript, public layout, lockfile mode', async () => {
     // Playwright's default scaffold is tests/example.spec.ts; it must stay out of both projects.
     assert.doesNotMatch(v, /\{test,spec\}|\{spec,test\}/);
   });
-  test('dependabot.yml: github-actions and npm, cooldown 7, no reviewers', () => {
+  test('dependabot.yml: github-actions and npm, each with the 14-day cooldown of versions.mjs, no reviewers', () => {
     const d = r.read('.github/dependabot.yml');
     assert.match(d, /package-ecosystem: github-actions/);
     assert.match(d, /package-ecosystem: npm/);
-    assert.equal(d.match(/default-days: 7/g).length, 2);
+    // A shorter cooldown lets Dependabot propose a release that versions.mjs holds back as too new.
+    assert.equal(MIN_AGE_DAYS, 14);
+    assert.equal(d.match(/^ {6}default-days: 14$/gm).length, d.match(/package-ecosystem:/g).length);
+    assert.doesNotMatch(d, /-days: (?!14$)\d+/m);
     assert.doesNotMatch(d, /reviewers/);
     assert.match(d, /groups:/);
   });
@@ -262,9 +266,9 @@ describe('render: typescript, public layout, lockfile mode', async () => {
     assert.match(a, /Never run `gh actions-lock`/);
     assert.match(a, /`\[skip ci\]`/);
     assert.match(a, /gh run rerun <id>/);
-    // A base change keeps the head SHA, so the old ci-ok counts until the new run reports.
-    assert.match(a, /After a change of the PR's base branch, wait for the new run's `ci-ok`, or push to the PR, before you merge/);
-    assert.match(a, /`no CI run \(title or body edit\)` is not that run/);
+    // Every pull_request event runs the whole workflow; the newest suite decides the required check.
+    assert.match(a, /A title or body edit, or a change of the PR's base branch, also starts a full CI run and cancels the running one/);
+    assert.doesNotMatch(a, /`no CI run \(title or body edit\)`/);
     // --all skips a task whose flag the Classifier forces off; CODEOWNERS may live at the root
     // or in docs/ when render kept an existing file.
     assert.match(a, /`node \.github\/ci\/gate\.mjs --all`\. It skips a task whose Change flag the Classifier forces off/);
@@ -380,7 +384,9 @@ describe('render: empty repo', async () => {
     assert.match(r.read('mise.toml'), /pnpm run --if-present build/);
     assert.ok(r.read('biome.json'));
     assert.ok(r.read('vitest.config.ts'));
-    assert.match(r.read('.github/dependabot.yml'), /package-ecosystem: npm/);
+    // A dormant stack: no npm entry until package.json exists.
+    assert.equal(r.report.dormant_stack, true);
+    assert.doesNotMatch(r.read('.github/dependabot.yml'), /package-ecosystem: npm/);
     assert.deepEqual(r.manifest.declared_stack, ['typescript', 'docs']);
     assert.equal(r.manifest.stack, 'typescript');
     assert.deepEqual(r.manifest.unproven_jobs, ['test']);
@@ -399,7 +405,42 @@ describe('render: empty repo', async () => {
     assert.equal(p.report.dormant_stack, true);
     assert.deepEqual(p.report.dev_dependencies, []);
     assert.ok(p.report.decisions.some((x) => x.key === 'dormant_stack' && /no root pyproject\.toml/.test(x.value)));
+    // No project yet: the dormant_stack decision says to pin the Python version later, with no needs_review flag.
+    assert.ok(!p.report.decisions.some((x) => x.key === 'python_version'));
+    assert.match(p.report.decisions.find((x) => x.key === 'dormant_stack').value, /uv python pin/);
+    assert.ok(!p.report.decisions.find((x) => x.key === 'dormant_stack').needs_review);
     assert.match(p.read('mise.toml'), /uv sync --locked/);
+    // The report names the dev tools that the user adds with the first manifest, from versions.json.
+    assert.deepEqual(p.report.dormant_dev_tools.map((x) => x.name), ['ruff', 'mypy', 'pytest', 'pip-audit']);
+    assert.equal(p.report.dormant_dev_tools[0].version, '0.17.5');
+    assert.match(p.report.decisions.find((x) => x.key === 'dormant_stack').value, /dormant_dev_tools: ruff 0\.17\.5, mypy /);
+    // No uv entry while no manifest exists: each Dependabot run of it would fail.
+    const dependabot = p.read('.github/dependabot.yml');
+    assert.match(dependabot, /package-ecosystem: github-actions/);
+    assert.doesNotMatch(dependabot, /package-ecosystem: uv/);
+    const dd = p.report.decisions.find((x) => x.key === 'dependabot_dormant');
+    assert.ok(dd && dd.needs_review, JSON.stringify(dd));
+    assert.match(dd.value, /no uv entry .*add this entry by hand/);
+    assert.doesNotMatch(dd.value, /delete/);
+  });
+  // The decision gives the entry that a render with the manifest writes, so the owner adds it to
+  // the existing file and replaces nothing.
+  test('dependabot_dormant gives the exact entry of a non-dormant render, for each stack', async () => {
+    const stacks = {
+      python: [['--declared', 'python'], discovery({ shape: 'python' }), { 'pyproject.toml': '[project]\nname = "demo"\nrequires-python = ">=3.12"\n', 'uv.lock': uvLock('demo') }],
+      typescript: [['--declared', 'typescript'], discovery(), { 'package.json': JSON.stringify({ devDependencies: { typescript: '6.0.3' } }) }],
+    };
+    for (const [stack, [declared, active, repoFiles]] of Object.entries(stacks)) {
+      const dormant = await run(discovery({ shape: 'empty', signals: ['README.md'] }), declared);
+      assert.equal(dormant.code, 0, dormant.stderr);
+      const live = await run(active, [], { repoFiles });
+      assert.equal(live.code, 0, live.stderr);
+      const value = dormant.report.decisions.find((x) => x.key === 'dependabot_dormant').value;
+      const entry = value.slice(value.indexOf(':\n') + 2);
+      const seeded = dormant.read('.github/dependabot.yml');
+      assert.ok(entry.startsWith('  - package-ecosystem: '), `${stack}: ${entry}`);
+      assert.equal(seeded + entry, live.read('.github/dependabot.yml'), stack);
+    }
   });
 });
 
@@ -856,6 +897,9 @@ describe('render: dev_dependencies (F6, F15)', async () => {
     assert.deepEqual(r.report.dev_dependencies, []);
     assert.equal(r.report.dormant_stack, true);
     assert.ok(r.report.decisions.some((d) => d.key === 'dormant_stack'));
+    assert.deepEqual(r.report.dormant_dev_tools.map((d) => d.name), ['@biomejs/biome', 'typescript', 'vitest']);
+    assert.doesNotMatch(r.read('.github/dependabot.yml'), /package-ecosystem: npm/);
+    assert.ok(r.report.decisions.some((d) => d.key === 'dependabot_dormant' && d.needs_review));
   });
   test('a repo with a package.json that lacks Biome lists it and is not dormant (X1)', async () => {
     const pkg = JSON.stringify({ devDependencies: { typescript: '6.0.3', vitest: '4.2.0' } });
@@ -870,6 +914,8 @@ describe('render: dev_dependencies (F6, F15)', async () => {
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.report.dormant_stack, false);
     assert.deepEqual(r.report.dev_dependencies.map((d) => d.name), ['@biomejs/biome', 'typescript', 'vitest']);
+    assert.deepEqual(r.report.dormant_dev_tools, []);
+    assert.match(r.read('.github/dependabot.yml'), /package-ecosystem: npm/);
   });
   test('a repo that has every tool needs none; docs-repo needs none', async () => {
     const pkg = JSON.stringify({ devDependencies: { '@biomejs/biome': '2.6.7', typescript: '6.0.3', vitest: '4.2.0' } });
@@ -891,6 +937,22 @@ describe('render: dev_dependencies (F6, F15)', async () => {
     assert.match(mise, /run = "JEST_JUNIT_OUTPUT_DIR=reports JEST_JUNIT_OUTPUT_NAME=junit-unit\.xml pnpm exec jest --ci --reporters=default --reporters=jest-junit --passWithNoTests --testPathIgnorePatterns integration"/);
     assert.match(mise, /JEST_JUNIT_OUTPUT_NAME=junit-integration\.xml pnpm exec jest --ci --reporters=default --reporters=jest-junit --passWithNoTests --testPathPatterns integration"/);
     assert.deepEqual(r.report.dev_dependencies.map((d) => [d.name, d.version]), [['jest-junit', '16.0.0']]);
+  });
+  // test-baseline counts only REPORT_FILES: each shape's test tasks must write exactly those.
+  test('the test tasks of every runner write the report files that test-baseline counts', async () => {
+    const pkg = JSON.stringify({ devDependencies: { jest: '^30.0.0', typescript: '6.0.3', '@biomejs/biome': '2.6.7' } });
+    const renders = {
+      vitest: await run(discovery()),
+      jest: await run(discovery({ facts: { tests: 'jest' } }), [], { repoFiles: { 'package.json': pkg } }),
+      pytest: await run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': '[project]\nname = "demo"\nrequires-python = ">=3.12"\n', 'uv.lock': uvLock('demo') } }),
+    };
+    for (const [runner, r] of Object.entries(renders)) {
+      assert.equal(r.code, 0, r.stderr);
+      const mise = r.read('mise.toml');
+      const written = ['test', 'test-integration'].map((task) => miseTaskRun(mise, task).join(' ').match(/(?:reports\/|JEST_JUNIT_OUTPUT_DIR=reports JEST_JUNIT_OUTPUT_NAME=)(junit-[a-z]+\.xml)/)?.[1]);
+      assert.deepEqual(written, REPORT_FILES, runner);
+      assert.deepEqual(miseTaskRun(mise, 'test-baseline'), ['node .github/ci/test-baseline.mjs reports/'], runner);
+    }
   });
   // X4, X1: each test command enables its JUnit reporter and passes with no tests, for both
   // package managers and both runners.
@@ -1197,6 +1259,16 @@ describe('render: an existing .gitignore that lacks the test-output entries (F43
     // The TypeScript shape does not ask for them.
     assert.deepEqual(gitignoreEntries('typescript'), GITIGNORE_ENTRIES);
   });
+  test('only a shape with an e2e job asks for the Playwright outputs', async () => {
+    const files = { 'pyproject.toml': '[project]\nname = "demo"\nrequires-python = ">=3.12"\n', 'uv.lock': uvLock('demo') };
+    const ask = async (disc, repoFiles = {}) => (await run(disc, [], { repoFiles: { ...repoFiles, '.gitignore': 'node_modules/\n' } }))
+      .report.decisions.find((x) => x.key === '.gitignore')?.value ?? '';
+    for (const [shape, value] of [['python', await ask(discovery({ shape: 'python' }), files)], ['docs-repo', await ask(discovery({ shape: 'docs-repo' }))]]) {
+      assert.match(value, /lacks reports\/, \.claude\/worktrees\//, shape);
+      assert.doesNotMatch(value, /test-results|playwright-report/, shape);
+    }
+    assert.match(await ask(discovery()), /test-results\/, playwright-report\//, 'typescript has the e2e job');
+  });
 });
 
 describe('render: a re-run on a repo whose recorded stack differs (stack_migration)', async () => {
@@ -1243,6 +1315,8 @@ function toolOnPath(bin, args) {
 
 const TASK_GIT_ENV = {
   ...MD_ENV,
+  // The secrets task reads SCAN_BASE and SCAN_PUSH_BASE; an inherited value changes what it scans.
+  SCAN_BASE: '', SCAN_PUSH_BASE: '',
   GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'ci-setup test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
   GIT_COMMITTER_NAME: 'ci-setup test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
@@ -1468,12 +1542,13 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
   const shapes = {
     typescript: await run(discovery()),
     'docs-repo': await run(discovery({ shape: 'docs-repo' })),
+    python: await run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': '[project]\nname = "demo"\nrequires-python = ">=3.12"\n', 'uv.lock': uvLock('demo') } }),
   };
 
   test('both shapes pass --remerge-diff to git log', () => {
     for (const [shape, r] of Object.entries(shapes)) {
       const [cmd] = miseTaskRun(r.read('mise.toml') ?? '', 'secrets');
-      assert.match(cmd, /gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff \$\{SCAN_BASE\}\.\.HEAD"/, shape);
+      assert.match(cmd, /gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff \$\{from\}\.\.HEAD"/, shape);
     }
   });
 
@@ -1487,7 +1562,7 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
     }
     for (const [shape, r] of Object.entries(shapes)) {
       const commands = miseTaskRun(r.read('mise.toml') ?? '', 'secrets');
-      assert.match(commands[0], /then git log -n 0 --remerge-diff "\$\{SCAN_BASE\}\.\.HEAD" >\/dev\/null && gitleaks git /, shape);
+      assert.match(commands[0], /then git log -n 0 --remerge-diff "\$\{from\}\.\.HEAD" >\/dev\/null && gitleaks git /, shape);
       const repo = taskRepo();
       repo.put('a.txt', 'one\n');
       repo.git('add', 'a.txt');
@@ -1550,6 +1625,73 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
     const scan = runTask(commands, repo.dir, { SCAN_BASE: base });
     assert.equal(scan.status, 1, scan.output);
     assert.match(scan.output, /leaks found: 1/);
+  });
+
+  // A push passes its previous head as SCAN_PUSH_BASE and an empty SCAN_BASE (the classify step):
+  // the task scans the pushed range, then the whole tree. A pull request passes SCAN_BASE and
+  // scans its range only.
+  test('a token added and removed inside the pushed range fails a push; the tree scan alone does not see it (skips without gitleaks)', (t) => {
+    if (!toolOnPath('gitleaks', ['version'])) { t.skip('gitleaks is not on PATH'); return; }
+    const commands = miseTaskRun(shapes.typescript.read('mise.toml') ?? '', 'secrets');
+    const repo = taskRepo();
+    repo.put('a.txt', 'one\n');
+    repo.git('add', 'a.txt');
+    repo.git('commit', '-q', '-m', 'one');
+    const before = repo.git('rev-parse', 'HEAD');
+    repo.put('a.txt', `one\ntoken = "${fakeGithubToken()}"\n`);
+    repo.git('commit', '-q', '-a', '-m', 'add');
+    repo.put('a.txt', 'one\n');
+    repo.git('commit', '-q', '-a', '-m', 'remove');
+    const range = runTask(commands, repo.dir, { SCAN_PUSH_BASE: before });
+    assert.equal(range.status, 1, range.output);
+    assert.match(range.output, /leaks found: 1/);
+    const tree = runTask(commands, repo.dir, {});
+    assert.equal(tree.status, 0, tree.output);
+  });
+
+  test('a token in a file that the pushed range does not change fails a push, not a pull request (skips without gitleaks)', (t) => {
+    if (!toolOnPath('gitleaks', ['version'])) { t.skip('gitleaks is not on PATH'); return; }
+    const commands = miseTaskRun(shapes.typescript.read('mise.toml') ?? '', 'secrets');
+    const repo = taskRepo();
+    repo.put('old.txt', `token = "${fakeGithubToken()}"\n`);
+    repo.git('add', 'old.txt');
+    repo.git('commit', '-q', '-m', 'old');
+    const before = repo.git('rev-parse', 'HEAD');
+    repo.put('b.txt', 'two\n');
+    repo.git('add', 'b.txt');
+    repo.git('commit', '-q', '-m', 'two');
+    const push = runTask(commands, repo.dir, { SCAN_PUSH_BASE: before });
+    assert.equal(push.status, 1, push.output);
+    assert.match(push.output, /leaks found: 1/);
+    const pr = runTask(commands, repo.dir, { SCAN_BASE: before });
+    assert.equal(pr.status, 0, pr.output);
+  });
+
+  // A stub gitleaks records each scan, so this runs without gitleaks.
+  test('every shape: a push base runs the range scan and the tree scan; a pull request base the range scan; no base the tree scan; a failed range stops the task', () => {
+    for (const [shape, r] of Object.entries(shapes)) {
+      const commands = miseTaskRun(r.read('mise.toml') ?? '', 'secrets');
+      const repo = taskRepo();
+      repo.put('a.txt', 'one\n');
+      repo.git('add', 'a.txt');
+      repo.git('commit', '-q', '-m', 'one');
+      const head = repo.git('rev-parse', 'HEAD');
+      const bin = tempDir();
+      const log = join(bin, 'calls.log');
+      writeFileSync(join(bin, 'gitleaks'), '#!/bin/sh\necho "$1" >> "' + log + '"\n[ "$1" != git ] || exit "${RANGE_EXIT:-0}"\n', { mode: 0o755 });
+      const scans = (env) => {
+        rmSync(log, { force: true });
+        const out = runTask(commands, repo.dir, { PATH: `${bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, ...env });
+        return { status: out.status, calls: existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [] };
+      };
+      assert.deepEqual(scans({ SCAN_PUSH_BASE: head }), { status: 0, calls: ['git', 'dir'] }, shape);
+      assert.deepEqual(scans({ SCAN_BASE: head }), { status: 0, calls: ['git'] }, shape);
+      // SCAN_BASE wins: the pull request range only.
+      assert.deepEqual(scans({ SCAN_BASE: head, SCAN_PUSH_BASE: head }), { status: 0, calls: ['git'] }, shape);
+      assert.deepEqual(scans({}), { status: 0, calls: ['dir'] }, shape);
+      assert.deepEqual(scans({ SCAN_PUSH_BASE: head, RANGE_EXIT: '1' }), { status: 1, calls: ['git'] }, shape);
+      assert.deepEqual(scans({ SCAN_BASE: head, RANGE_EXIT: '1' }), { status: 1, calls: ['git'] }, shape);
+    }
   });
 });
 

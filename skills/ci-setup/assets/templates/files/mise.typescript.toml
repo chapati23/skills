@@ -22,12 +22,15 @@ description = "Install dependencies from the lockfile"
 run = "__INSTALL__"
 
 [tasks.secrets]
-description = "Secret scan: the diff from SCAN_BASE when it is set, else the whole tree"
+description = "Secret scan: the range from SCAN_BASE when it is set (a pull request); else the range from SCAN_PUSH_BASE when it is set (a push), then the whole tree"
 # --remerge-diff gives each merge commit a patch of the changes its author made beyond the
 # automatic merge, so a secret that only a conflict resolution adds is scanned too.
-# The git log probe runs first: when git log fails (a git older than 2.36, or a SCAN_BASE that
-# does not exist), gitleaks reports "0 commits scanned" and exits 0 (gitleaks 8.30.1).
-run = 'if [ -n "${SCAN_BASE:-}" ]; then git log -n 0 --remerge-diff "${SCAN_BASE}..HEAD" >/dev/null && gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff ${SCAN_BASE}..HEAD"; else gitleaks dir --redact --exit-code 1 .; fi'
+# The git log probe runs first: when git log fails (a git older than 2.36, or a base that does
+# not exist), gitleaks reports "0 commits scanned" and exits 0 (gitleaks 8.30.1).
+# A push leaves SCAN_BASE empty and passes the previous head in SCAN_PUSH_BASE: the task scans the
+# pushed range and then the whole tree, which finds a secret in an unchanged file. A secrets task
+# that an earlier ci-setup wrote reads only SCAN_BASE, so on a push it still scans the whole tree.
+run = 'from="${SCAN_BASE:-${SCAN_PUSH_BASE:-}}"; if [ -n "$from" ]; then git log -n 0 --remerge-diff "${from}..HEAD" >/dev/null && gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff ${from}..HEAD" || exit; fi; if [ -z "${SCAN_BASE:-}" ]; then gitleaks dir --redact --exit-code 1 .; fi'
 
 [tasks.lint]
 description = "__LINT_DESCRIPTION__"

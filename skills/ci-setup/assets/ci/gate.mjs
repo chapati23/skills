@@ -20,7 +20,14 @@
 //      flag's tasks in map order when the flag is true. A task runs at most once.
 //   3. Run each task as `mise run <task>` in order. A failed task does not stop the others.
 //      SCAN_BASE is set to the Classifier's merge-base, so the secrets task scans the same
-//      commits as CI and not untracked or ignored files; it is unset when there is no base.
+//      commits as CI; it is unset when there is no base (--all, a missing ref, a branch with no
+//      commit, a failed Classifier). Right after the secrets task, the Gate scans the changes
+//      that are not committed with gitleaks' own modes, through `mise exec`, at the top of the
+//      checkout: `gitleaks git --pre-commit --staged` reads `git diff --staged` (the content of
+//      the next commit), and `gitleaks git --pre-commit` reads `git diff` (the unstaged
+//      changes of tracked files). Both read the repo's .gitleaks.toml and .gitleaksignore. An
+//      untracked file is not scanned until it is staged. The secrets result fails when the task
+//      or a scan fails, with a note that names the scan; the other tasks still run.
 //   4. Print one summary line per task. Exit 1 if any task failed (a task killed by a signal
 //      counts as failed), 2 if mise is missing.
 
@@ -100,10 +107,37 @@ function classify(configFile, { all, baseRef }, gateMap) {
   return { ...parsed, note: null, stderr: r.stderr };
 }
 
+// The Gate's scans of the changes that are not committed (step 3 of the header).
+const CHANGE_SCANS = [
+  { name: 'staged', what: 'staged changes', args: ['--pre-commit', '--staged'] },
+  { name: 'unstaged', what: 'unstaged changes of tracked files', args: ['--pre-commit'] },
+];
+
+// Runs the CHANGE_SCANS at the top of the checkout: gitleaks reads its config and ignore file
+// from there, and `git diff` in a subdirectory would list only that subdirectory. Returns
+// { failed: [{ what, code, signal }], note? }, or { missing: true } when mise is not on PATH.
+export function scanChanges({ env, stdio }) {
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  if (top.status !== 0) {
+    return { failed: [{ what: 'staged and unstaged changes', code: 1, signal: null }], note: `git rev-parse failed: ${(top.stderr || '').trim() || top.error?.message}` };
+  }
+  const failed = [];
+  for (const s of CHANGE_SCANS) {
+    const r = spawnSync('mise', ['exec', '--', 'gitleaks', 'git', ...s.args, '--redact', '--exit-code', '1', '.'], { cwd: top.stdout.trim(), env, stdio });
+    if (r.error && r.error.code === 'ENOENT') return { missing: true };
+    if (r.status !== 0) failed.push({ what: s.what, code: r.status === null ? 1 : r.status, signal: r.signal || null });
+  }
+  return { failed };
+}
+
 export function main(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
   let o;
   try { o = parseArgs(argv); } catch (e) { io.stderr.write(`gate: ${e.message}\n`); return EXIT.INCOMPLETE; }
-  if (o.help) { io.stdout.write(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 26).join('\n') + '\n'); return EXIT.OK; }
+  if (o.help) {
+    const lines = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1);
+    io.stdout.write(`${lines.slice(0, lines.findIndex((l) => !l.startsWith('//'))).join('\n')}\n`);
+    return EXIT.OK;
+  }
   const configFile = resolve(o.config || join(HERE, 'classify.json'));
   let gateMap;
   try {
@@ -119,11 +153,23 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
   const taskEnv = { ...process.env };
   if (base) taskEnv.SCAN_BASE = base;
   else delete taskEnv.SCAN_BASE;
+  // gitleaks parses the output of `git diff` and `git log -p`. With color.ui or color.diff set to
+  // always in a git config, that output is colored and gitleaks finds nothing (gitleaks 8.30.1).
+  // Turn color off for each task and scan, after any entries the caller set, so these win.
+  const n = /^\d+$/.test(taskEnv.GIT_CONFIG_COUNT ?? '') ? Number(taskEnv.GIT_CONFIG_COUNT) : 0;
+  for (const [i, key] of ['color.ui', 'color.diff'].entries()) {
+    taskEnv[`GIT_CONFIG_KEY_${n + i}`] = key;
+    taskEnv[`GIT_CONFIG_VALUE_${n + i}`] = 'never';
+  }
+  taskEnv.GIT_CONFIG_COUNT = String(n + 2);
 
+  // The scans that the Gate runs after the secrets task (step 3 of the header).
+  const worktreeScan = run.includes('secrets') ? CHANGE_SCANS.map((s) => s.name) : null;
   if (o.dry_run) {
-    if (o.json) io.stdout.write(`${JSON.stringify({ flags, base, run, skipped })}\n`);
+    if (o.json) io.stdout.write(`${JSON.stringify({ flags, base, run, skipped, worktree_scan: worktreeScan })}\n`);
     else {
-      io.stderr.write(`gate: would run: ${run.join(' ') || '(none)'}\n`);
+      const note = worktreeScan ? ' (after secrets, the Gate also scans the staged and the unstaged changes)' : '';
+      io.stderr.write(`gate: would run: ${run.join(' ') || '(none)'}${note}\n`);
       if (skipped.length) io.stderr.write(`gate: skipped by flags: ${skipped.join(' ')}\n`);
     }
     return EXIT.OK;
@@ -133,13 +179,27 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
   for (const task of run) {
     const started = Date.now();
     // With --json, task output goes to stderr so stdout holds only the JSON result.
-    const r = spawnSync('mise', ['run', task], { env: taskEnv, stdio: ['inherit', o.json ? 2 : 'inherit', 'inherit'] });
+    const stdio = ['inherit', o.json ? 2 : 'inherit', 'inherit'];
+    const r = spawnSync('mise', ['run', task], { env: taskEnv, stdio });
     if (r.error && r.error.code === 'ENOENT') {
       io.stderr.write('gate: mise is not on PATH; install it (https://mise.jdx.dev) and run again\n');
       return EXIT.INCOMPLETE;
     }
-    const code = r.status === null ? 1 : r.status;
-    results.push({ task, status: code === 0 ? 'ok' : 'failed', code, signal: r.signal || null, seconds: Math.round((Date.now() - started) / 100) / 10 });
+    let code = r.status === null ? 1 : r.status;
+    let signal = r.signal || null;
+    let worktree;
+    if (task === 'secrets') {
+      const w = scanChanges({ env: taskEnv, stdio });
+      if (w.missing) {
+        io.stderr.write('gate: mise is not on PATH; install it (https://mise.jdx.dev) and run again\n');
+        return EXIT.INCOMPLETE;
+      }
+      if (w.note) io.stderr.write(`gate: ${w.note}\n`);
+      for (const f of w.failed) io.stderr.write(`gate: the secret scan of the ${f.what} failed (${f.signal ? `signal ${f.signal}` : `exit ${f.code}`})\n`);
+      worktree = w.failed.length ? 'failed' : 'ok';
+      if (code === 0 && w.failed.length) ({ code, signal } = w.failed[0]);
+    }
+    results.push({ task, status: code === 0 ? 'ok' : 'failed', code, signal, seconds: Math.round((Date.now() - started) / 100) / 10, ...(worktree ? { worktree } : {}) });
   }
 
   const failed = results.filter((r) => r.status !== 'ok');

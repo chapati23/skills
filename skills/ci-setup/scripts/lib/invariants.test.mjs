@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { checkInvariants } from './invariants.mjs';
 import { CI_PATH, NIGHTLY_PATH, renderWorkflows } from './render-workflows.mjs';
 
@@ -80,10 +81,11 @@ const MUTATIONS = [
   ['pinning', replaceOnce('actions/checkout@v7.0.1', 'actions/checkout@v7')],
   ['pinning', replaceOnce('actions/checkout@v7.0.1', `actions/checkout@${SHA('a')}`)],
   ['concurrency', replaceOnce("format('pr-{0}', github.event.pull_request.number) || github.run_id", 'github.ref')],
-  ['concurrency', replaceOnce("  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) }}", '  cancel-in-progress: true')],
-  // A title or body edit would share the PR group and cancel the running run.
-  ['concurrency', replaceOnce("  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) }}", "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}")],
-  ['concurrency', replaceOnce("pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) && format(", "pull_request' && format(")],
+  ['concurrency', replaceOnce("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", '  cancel-in-progress: true')],
+  // The edit special case that the live run of 2026-12-14 proved wrong: an edit run in its own
+  // group that cancels nothing (references/general.md, "Title and body edits").
+  ['concurrency', replaceOnce("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) }}")],
+  ['concurrency', replaceOnce("pull_request' && format(", "pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) && format(")],
   ['cache', replaceOnce("        if: github.event_name == 'push' && github.ref", "        if: github.ref")],
   ['cache', replaceOnce('          cache: false\n      - name: install\n        run: mise run install\n      - name: unit', '          cache: true\n      - name: install\n        run: mise run install\n      - name: unit')],
   ['mise', replaceOnce('          version: 2026.11.6\n          install: true\n          cache: false\n      - name: install\n        run: mise run install\n      - name: unit',
@@ -93,12 +95,17 @@ const MUTATIONS = [
   ['runner', replaceOnce('runs-on: ubuntu-24.04', 'runs-on: ubuntu-22.04')],
   ['runner', replaceOnce('runs-on: ubuntu-24.04', 'runs-on: ubuntu-latest')],
   ['runner', replaceOnce('runs-on: ubuntu-24.04', 'runs-on: macos-15')],
-  ['ci-ok', replaceOnce("    name: ${{ (github.event.action == 'edited' && !github.event.changes.base) && 'no CI run (title or body edit)' || 'ci-ok' }}\n", '    name: ${{ github.job }}\n')],
-  // A literal name posts a new ci-ok result on a title or body edit.
-  ['ci-ok', replaceOnce("    name: ${{ (github.event.action == 'edited' && !github.event.changes.base) && 'no CI run (title or body edit)' || 'ci-ok' }}\n", '    name: ci-ok\n')],
-  // Without the guard, a title edit runs every job and ci-ok, renamed, still evaluates.
-  ['ci-ok', replaceOnce("    name: classify\n    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n", '    name: classify\n')],
-  ['ci-ok', replaceOnce("      - name: Evaluate needed jobs\n        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n", '      - name: Evaluate needed jobs\n')],
+  ['ci-ok', replaceOnce('    name: ci-ok\n', '    name: ${{ github.job }}\n')],
+  // An edit run whose suite holds no check run named ci-ok blocks a green PR until the next push.
+  ['ci-ok', replaceOnce('    name: ci-ok\n', "    name: ${{ (github.event.action == 'edited' && !github.event.changes.base) && 'no CI run (title or body edit)' || 'ci-ok' }}\n")],
+  // A skipped flags job skips every job, and the edit run then evaluates nothing.
+  ['ci-ok', replaceOnce('    name: classify\n', "    name: classify\n    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n")],
+  ['ci-ok', replaceOnce('      - name: Evaluate needed jobs\n', "      - name: Evaluate needed jobs\n        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n")],
+  // A skipped ci-ok counts as passed, so an edit would make a failing PR mergeable (variant V3).
+  ['ci-ok', replaceOnce('    if: always()\n', "    if: always() && !(github.event.action == 'edited' && !github.event.changes.base)\n")],
+  ['event-action', replaceOnce('    name: lint\n', "    name: lint\n    if: github.event.action != 'edited'\n")],
+  ['event-action', replaceOnce('      - name: unit\n', "      - name: unit\n        if: github.event.action != 'edited'\n")],
+  ['event-action', replaceOnce('    name: lint\n', "    name: lint\n    if: github.event['action'] != 'edited'\n")],
   ['ci-ok', replaceOnce('    if: always()\n', '')],
   ['ci-ok', replaceOnce('needs: [classify, lint, test, e2e, workflows]', 'needs: [classify, lint, test, e2e]')],
   ['ci-ok', (t) => t.replace(/(    needs: \[classify, lint, test, e2e, workflows\]\n    runs-on: )ubuntu-latest/, '$1ubuntu-24.04')],
@@ -107,7 +114,7 @@ const MUTATIONS = [
   ['ci-ok', replaceOnce("        if: github.event_name == 'pull_request'\n        env:\n          HEAD_REPO", '        env:\n          HEAD_REPO')],
   ['ci-ok', replaceOnce('      - name: Require a trusted author for fork PRs\n', '      - name: Require a trusted author for fork PRs\n        continue-on-error: true\n')],
   ['ci-ok', replaceOnce('      - name: Evaluate needed jobs\n', '      - name: Evaluate needed jobs\n        continue-on-error: true\n')],
-  ['ci-ok', replaceOnce("        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n        env:\n          NEEDS", "        if: github.event_name == 'never'\n        env:\n          NEEDS")],
+  ['ci-ok', replaceOnce('      - name: Evaluate needed jobs\n', "      - name: Evaluate needed jobs\n        if: github.event_name == 'never'\n")],
   ['ci-ok', replaceOnce('    if: always()\n', '    if: always()\n    continue-on-error: true\n')],
   ['ci-ok', replaceOnce('{"test": "code", "e2e": "e2e", "workflows": "workflows"}', '{"test": "code", "e2e": "e2e", "workflows": "workflows", "lint": "code"}')],
   ['ci-ok', replaceOnce('{"test": "code", "e2e": "e2e", "workflows": "workflows"}', '{"test": "code", "e2e": "e2e"}')],
@@ -118,6 +125,20 @@ const MUTATIONS = [
   ['pnpm-exec', replaceOnce('run: pnpm exec playwright install', 'run: npm exec --no -- playwright install')],
   ['gate-map-parity', replaceOnce('      - name: test baseline\n        if: ${{ !cancelled() }}\n        run: mise run test-baseline\n', '')],
   ['secrets', replaceOnce('      GH_TOKEN: ${{ github.token }}', '      ALL: ${{ toJSON(secrets) }}')],
+  // A push scans the pushed range: the flags step passes github.event.before and checks it first.
+  ['secret-scan', (t) => t.replace(/ *PUSH_BEFORE: \$\{\{ github\.event\.before \}\}\n/, '')],
+  ['secret-scan', replaceOnce('push_base="$PUSH_BEFORE"', 'push_base=""')],
+  ['secret-scan', replaceOnce('git cat-file -e "$PUSH_BEFORE^{commit}"', 'true')],
+  ['secret-scan', replaceOnce('echo "push_base=$push_base"', 'true')],
+  // The push base as SCAN_BASE: a secrets task that an earlier ci-setup wrote then scans only the range.
+  ['secret-scan', replaceOnce('push_base="$PUSH_BEFORE"', 'base="$PUSH_BEFORE"')],
+  ['secret-scan', replaceOnce('push_base="$PUSH_BEFORE"', 'push_base="$PUSH_BEFORE"; base="$PUSH_BEFORE"')],
+  ['secret-scan', replaceOnce('SCAN_BASE: ${{ needs.classify.outputs.base }}', 'SCAN_BASE: ${{ github.event.before }}')],
+  ['secret-scan', replaceOnce('SCAN_BASE: ${{ needs.classify.outputs.base }}', 'SCAN_BASE: ${{ needs.classify.outputs.push_base }}')],
+  ['secret-scan', (t) => t.replace(/ *env:\n *SCAN_BASE: \$\{\{ needs\.classify\.outputs\.base \}\}\n *SCAN_PUSH_BASE: [^\n]*\n/, '')],
+  ['secret-scan', replaceOnce('SCAN_PUSH_BASE: ${{ needs.classify.outputs.push_base }}', 'SCAN_PUSH_BASE: ${{ needs.classify.outputs.base }}')],
+  ['secret-scan', (t) => t.replace(/ *SCAN_PUSH_BASE: \$\{\{ needs\.classify\.outputs\.push_base \}\}\n/, '')],
+  ['secret-scan', (t) => t.replace(/ *push_base: \$\{\{ steps\.flags\.outputs\.push_base \}\}\n/, '')],
 ];
 
 for (const [rule, edit] of MUTATIONS) {
@@ -125,6 +146,39 @@ for (const [rule, edit] of MUTATIONS) {
     assert.ok(rulesAfter(edit).includes(rule));
   });
 }
+
+test('private layout: the check job scans with the base of its own flags step', () => {
+  const opts = { shape: 'python', layout: 'private-compact' };
+  assert.deepEqual(rulesAfter(replaceOnce('SCAN_BASE: ${{ steps.flags.outputs.base }}', 'SCAN_BASE: ""'), opts), ['secret-scan']);
+  assert.deepEqual(rulesAfter(replaceOnce('push_base="$PUSH_BEFORE"', 'push_base=""'), opts), ['secret-scan']);
+  // The old wiring: no push_base, and the push base as SCAN_BASE.
+  assert.deepEqual(rulesAfter(replaceOnce('push_base="$PUSH_BEFORE"', 'base="$PUSH_BEFORE"'), opts), ['secret-scan', 'secret-scan']);
+  assert.deepEqual(rulesAfter(replaceOnce('SCAN_PUSH_BASE: ${{ steps.flags.outputs.push_base }}', 'SCAN_PUSH_BASE: ${{ needs.classify.outputs.push_base }}'), opts), ['secret-scan']);
+  // The check job has no classify job to read: needs.classify resolves to an empty value.
+  assert.deepEqual(rulesAfter(replaceOnce('SCAN_BASE: ${{ steps.flags.outputs.base }}', 'SCAN_BASE: ${{ needs.classify.outputs.base }}'), opts), ['secret-scan']);
+});
+
+test('every shape: the secrets task scans the range from SCAN_BASE or SCAN_PUSH_BASE, stops when it fails, and scans the whole tree without SCAN_BASE', () => {
+  for (const shape of ['typescript', 'python', 'docs-repo']) {
+    const mise = readFileSync(new URL(`../../assets/templates/files/mise.${shape}.toml`, import.meta.url), 'utf8');
+    const rules = (text) => checkInvariants({ files: new Map([['mise.toml', text]]), discovery: discovery(shape) }).errors
+      .filter((e) => e.rule === 'secret-scan').map((e) => e.file);
+    assert.deepEqual(rules(mise), [], shape);
+    // A push that scans only its range misses a secret that already sits in an unchanged file.
+    assert.deepEqual(rules(replaceOnce('if [ -z "${SCAN_BASE:-}" ]; then gitleaks dir', 'if false; then gitleaks dir')(mise)), ['mise.toml'], shape);
+    // A task that ignores SCAN_PUSH_BASE drops the scan of the pushed range.
+    assert.deepEqual(rules(replaceOnce('from="${SCAN_BASE:-${SCAN_PUSH_BASE:-}}";', 'from="${SCAN_BASE:-}";')(mise)), ['mise.toml'], shape);
+    // Without the stop, a failed probe of the range falls through to a passing task.
+    assert.deepEqual(rules(replaceOnce(' || exit; fi;', '; fi;')(mise)), ['mise.toml'], shape);
+  }
+});
+
+test('public layout: the lint job scans with the base output of the classify job', () => {
+  // The lint job has no flags step: steps.flags resolves to an empty value.
+  for (const shape of ['typescript', 'python', 'docs-repo']) {
+    assert.deepEqual(rulesAfter(replaceOnce('SCAN_BASE: ${{ needs.classify.outputs.base }}', 'SCAN_BASE: ${{ steps.flags.outputs.base }}'), { shape }), ['secret-scan'], shape);
+  }
+});
 
 test('python: the uv cache prune follows the cache-save rules', () => {
   const opts = { shape: 'python' };
@@ -191,7 +245,7 @@ test('private layout: only check may save the cache, at most 3 jobs, lock extens
   assert.ok(rulesAfter((t) => t.replace('\n  ci-ok:\n', `${extra}\n  ci-ok:\n`), opts).includes('job-count'));
   assert.ok(rulesAfter(replaceOnce('      - name: install gh-actions-lock\n        run: gh extension install github/gh-actions-lock --pin v0.4.1\n', ''), opts).includes('lock-extension'));
   assert.ok(rulesAfter(replaceOnce('mise run check:stack', 'mise run lint'), opts).includes('gate-map-parity'));
-  assert.ok(rulesAfter(replaceOnce("    name: check\n    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n", '    name: check\n'), opts).includes('ci-ok'));
+  assert.ok(rulesAfter(replaceOnce('    name: check\n', "    name: check\n    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n"), opts).includes('ci-ok'));
 });
 
 test('sha mode rejects semver tags and any gh-actions-lock use', () => {

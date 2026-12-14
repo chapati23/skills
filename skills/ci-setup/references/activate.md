@@ -7,7 +7,7 @@ When `<state>/discovery.json`, `<state>/plan.json` or `<report>` is missing,
 build `<state>` again first:
 
 1. Run the phase 1 commands, with `git switch --detach origin/<default>` in
-   place of `git switch -c`. For an empty repo, or a repo built with a
+   place of `git switch --no-track -c`. For an empty repo, or a repo built with a
    Declared stack of `docs`, pass `--declared` with `declared_stack` from
    `.github/ci-setup.json`.
 2. Run the four phase 2 commands. Make no other change.
@@ -23,7 +23,9 @@ Then:
    passed. A `workflow_dispatch` or `pull_request` run never counts. Exit 3:
    that push run is missing, still runs, or failed. Wait for the push run and
    call it again. When the head moved, read the SHA again. Private repos on
-   Free have no ruleset: report "nothing can be required on this plan".
+   Free have no ruleset: report "nothing can be required on this plan". When
+   `activate` runs there anyway, GitHub answers 403 for rulesets, and
+   `activate` exits 3 with that line; it writes nothing.
 3. Blocking test (repos with an active ruleset, as in step 2): open a second
    Canary PR from the default branch with a failing case, then check
    `mergeStateStatus`.
@@ -34,7 +36,14 @@ Then:
    node <skill>/scripts/canary.mjs cleanup --canary <n> --repo <o/r> --state <state>/canary.json
    ```
    The expected value is `BLOCKED`. When `start` reports case `b` as not run,
-   the blocking test is not run (unproven).
+   the blocking test is not run (unproven). This is always so for a dormant
+   stack (`dormant_stack: true`): no canary case that runs there fails (`a`,
+   `e` and `f` pass; `b` and `d` need the `code` flag). Report the block as
+   unproven until the stack is active, and run this step again after the first
+   `package.json` or `pyproject.toml` lands on the default branch. Before you
+   run it again, delete `<report>` and rebuild `<state>` as the top of this
+   file says. `start` reads the forced-off flags from `<report>`, and the old
+   report still lists `code` as forced off, so case `b` would not run.
 4. Nightly proof (when `.github/workflows/nightly.yml` exists): start one run
    on the default branch, then read it.
    ```
@@ -68,10 +77,16 @@ Then:
    ```
    After a 422, or when the state still reads `not-configured`, report the
    step as a manual step for later, with the message that GitHub returned.
+   On a private repo on Free the plan marks the CodeQL step unavailable, and
+   the GET answers 403 ("Code scanning is not enabled for this repository"):
+   report "not available on this plan" and send no PATCH.
 6. Run `settings.mjs readback --plan <state>/plan.json` again. It accepts the
    ruleset with `enforcement` `disabled` or `active`; `activate` checks the
-   enforcement. A `pending` row (open Agent account invitation, or CodeQL
-   `not-configured`) stays in the report as unproven.
+   enforcement. A `pending` row (an open Agent account invitation, or CodeQL
+   `not-configured` after phase 7 sent the PATCH) stays in the report as
+   unproven. When phase 7 deferred CodeQL default setup (a repo with no
+   commits), or the plan marks it unavailable (a private repo on Free), readback
+   has no CodeQL row: only the GET of step 5 shows the state.
 7. List open PRs without a `ci-ok` check:
    `gh pr list --json number,headRefName,mergeStateStatus`. Do not push to
    them. Their next push runs the new CI.

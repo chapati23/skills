@@ -6,12 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JOBS, LAYOUTS } from './lib/constants.mjs';
-import { TEXT_EDIT_CHECK } from './lib/render-workflows.mjs';
-import { makeGh } from './lib/gh.mjs';
-import { buildCase, caseIds, caseIdsFor, compareBuckets, OUT_OF_SLICE } from './lib/canary-cases.mjs';
+import { GhError, makeGh } from './lib/gh.mjs';
+import { buildCase, caseIds, caseIdsFor, compareBuckets, compareSteps, OUT_OF_SLICE } from './lib/canary-cases.mjs';
 import {
-  assertCase, checksFromRenderReport, cleanup, CANARY_TITLE, BODY_FILE, DEFAULT_TIMEOUT_SEC, makeGit, NO_RUN_TIMEOUT_SEC,
-  PreconditionError, saveState, loadState, startCase, waitCase,
+  assertCase, caseRuns, checksFromRenderReport, cleanup, CANARY_TITLE, BODY_FILE, DEFAULT_TIMEOUT_SEC, makeGit, NO_RUN_TIMEOUT_SEC,
+  PreconditionError, READ_FAILURE_LIMIT_SEC, saveState, loadState, startCase, waitCase,
 } from './canary.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -366,7 +365,7 @@ test('the CLI rejects an unknown option with a usage error', (t) => {
   assert.equal(fake.calls().length, 0);
 });
 
-test('start skips the code cases while code is forced off and expects forced-off jobs to skip', (t) => {
+test('start skips the code cases b and d while code is forced off and expects forced-off jobs to skip', (t) => {
   const dir = tmp(t);
   const { env, origin, work } = makeRepos(dir);
   fs.writeFileSync(path.join(work, '.git/hooks/pre-push'), '#!/bin/sh\nexit 0\n');
@@ -379,7 +378,7 @@ test('start skips the code cases while code is forced off and expects forced-off
     '--shape', 'typescript', '--layout', LAYOUTS.PUBLIC, '--tests', 'vitest',
     '--render-report', renderReport(dir, { forced: ['code', 'deps', 'e2e'], unproven: ['test', 'e2e'] })];
   const e = { ...env, ...fake.env };
-  for (const id of ['b', 'd', 'f']) {
+  for (const id of ['b', 'd']) {
     const r = cli([...base, '--case', id, '--owner-session'], e);
     assert.equal(r.code, 0, JSON.stringify(r.out));
     assert.equal(r.out.not_run, true);
@@ -503,7 +502,33 @@ test('waitCase stops at the deadline', (t) => {
   const gh = makeGh({ run: () => { polls++; return { status: 0, ...runsJson('a'.repeat(40), 'in_progress'), stderr: '' }; } });
   const r = waitCase({ gh, statePath: state, timeoutSec: 60, intervalSec: 15, clock: () => now, sleep: (ms) => { now += ms; } });
   assert.equal(r.code, 3);
-  assert.equal(polls, 5);
+  // Reads at 0, 15, 30 and 45 s; the sleep from 45 s ends at the deadline, so no read starts there.
+  assert.equal(polls, 4);
+  assert.equal(now, 60_000);
+});
+
+test('waitCase never runs past --timeout: each read gets the time left, and none starts after the deadline', (t) => {
+  // gh hangs until its timeout on every read (a GitHub outage). Before this rule, a read that
+  // started with little time left still got 60 s, and a call with --timeout 100 ended at 135 s.
+  const dir = tmp(t);
+  const state = writeState(dir);
+  let now = 5_000;
+  const reads = [];
+  const gh = makeGh({ run: (args, input, { timeoutMs }) => {
+    reads.push({ at: now, timeoutMs });
+    now += timeoutMs;
+    throw new GhError(`gh ${args.slice(0, 2).join(' ')} timed out after ${timeoutMs} ms`, { args, timedOut: true });
+  } });
+  const r = waitCase({ gh, statePath: state, timeoutSec: 100, intervalSec: 15, clock: () => now, sleep: (ms) => { now += ms; } });
+  assert.equal(r.code, 3, JSON.stringify(r));
+  assert.match(r.read_error, /timed out/);
+  assert.ok(now <= 105_000, `wait ended at ${now - 5_000} ms, after its 100 s timeout`);
+  assert.deepEqual(reads, [{ at: 5_000, timeoutMs: 60_000 }, { at: 80_000, timeoutMs: 25_000 }]);
+  // --timeout 0 reads once, with the normal gh timeout.
+  reads.length = 0;
+  const once = waitCase({ gh, statePath: state, timeoutSec: 0, intervalSec: 15, clock: () => now, sleep: () => { throw new Error('no sleep'); } });
+  assert.equal(once.code, 3);
+  assert.deepEqual(reads.map((x) => x.timeoutMs), [60_000]);
 });
 
 test('wait exits 1 with no_run when no pull_request run can start or none came by the deadline', (t) => {
@@ -619,6 +644,119 @@ test('wait --timeout 0 on a fresh case returns no_run only 600 s after the first
   assert.match(late.no_run, /no run within 600 s of the first wait/);
 });
 
+test('a failed read of the runs is not no_run: wait reads again, returns 3, and ends with 1 after 600 s of failed reads', (t) => {
+  const sha = 'a'.repeat(40);
+  const dir = tmp(t);
+  const state = writeState(dir, { sha });
+  let failing = 2;
+  const gh = makeGh({ run: (args) => {
+    const s = args.slice(0, 2).join(' ');
+    if (s === 'run list') {
+      if (failing > 0) { failing--; return { status: 1, stdout: '', stderr: 'proxyconnect tcp: i/o timeout' }; }
+      return { status: 0, ...runsJson(sha, 'completed', 'success'), stderr: '' };
+    }
+    if (s === 'run view') return { status: 0, stdout: JSON.stringify({ jobs: [] }), stderr: '' };
+    throw new Error('unexpected ' + args.join(' '));
+  } });
+  let now = 0;
+  const step = { clock: () => now, sleep: (ms) => { now += ms; } };
+  // Two failed reads inside one call: the call reads again and ends with the finished run.
+  const ok = waitCase({ gh, statePath: state, timeoutSec: 60, intervalSec: 15, ...step });
+  assert.equal(ok.code, 0, JSON.stringify(ok));
+  assert.equal(loadState(state).canaries[0].cases[0].read_failing_since_ms, undefined);
+
+  // Reads that keep failing: each call returns 3 (call again), never no_run, until 600 s of failed reads.
+  const dir2 = tmp(t);
+  const state2 = writeState(dir2, { sha });
+  const down = makeGh({ run: () => ({ status: 1, stdout: '', stderr: 'proxyconnect tcp: i/o timeout' }) });
+  now = 0;
+  const first = waitCase({ gh: down, statePath: state2, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step });
+  assert.equal(first.code, 3, JSON.stringify(first));
+  assert.match(first.read_error, /gh run list failed: proxyconnect/);
+  assert.equal(first.no_run, undefined);
+  assert.notEqual(loadState(state2).canaries[0].cases[0].state, 'no-run');
+  const second = waitCase({ gh: down, statePath: state2, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step });
+  assert.equal(second.code, 1, JSON.stringify(second));
+  assert.match(second.read_error, /failed for 600 s/);
+  assert.equal(now, READ_FAILURE_LIMIT_SEC * 1000);
+  assert.equal(second.no_run, undefined);
+
+  // The CLI: a failed gh run list exits 3, not 1.
+  const fake = fakeGhSetup(dir, [{ match: ['run', 'list'], code: 1, stderr: 'gh: connection reset' }]);
+  const c = cli(['wait', '--state', writeState(tmp(t), { sha }), '--timeout', '0'], { ...gitEnv(dir), ...fake.env });
+  assert.equal(c.code, 3, JSON.stringify(c));
+  assert.match(c.out.read_error, /connection reset/);
+});
+
+test('a failed read that uses the whole --timeout counts: the 600 s limit fires', (t) => {
+  const sha = 'a'.repeat(40);
+  const state = writeState(tmp(t), { sha });
+  let now = 0;
+  // Each read waits until its deadline, then fails (a GitHub timeout).
+  const slow = makeGh({ run: (args, input, { timeoutMs }) => { now += timeoutMs; return { status: 1, stdout: '', stderr: 'proxyconnect tcp: i/o timeout' }; } });
+  const step = { clock: () => now, sleep: (ms) => { now += ms; } };
+  const codes = [];
+  for (let i = 0; i < 12 && codes.at(-1) !== 1; i++) {
+    const r = waitCase({ gh: slow, statePath: state, timeoutSec: 60, intervalSec: 15, ...step });
+    codes.push(r.code);
+    if (r.code === 1) assert.match(r.read_error, /failed for 600 s/);
+  }
+  assert.deepEqual(codes, [...Array(9).fill(3), 1]);
+  assert.equal(now, READ_FAILURE_LIMIT_SEC * 1000);
+});
+
+test('failed reads count only inside wait calls: a stamp from an earlier call and the time between calls do not end the run', (t) => {
+  const sha = 'a'.repeat(40);
+  const down = makeGh({ run: () => ({ status: 1, stdout: '', stderr: 'proxyconnect tcp: i/o timeout' }) });
+  let now = 0;
+  const step = { clock: () => now, sleep: (ms) => { now += ms; } };
+  // An older state file: a stamp that an earlier call left an hour ago. One failed read now is
+  // not 600 s of failed reads.
+  const dir = tmp(t);
+  const state = writeState(dir, { sha });
+  const s = loadState(state);
+  s.canaries[0].cases[0].read_failing_since_ms = 0;
+  saveState(state, s);
+  now = 3_600_000;
+  const one = waitCase({ gh: down, statePath: state, timeoutSec: 0, intervalSec: 15, ...step });
+  assert.equal(one.code, 3, JSON.stringify(one));
+  assert.equal(loadState(state).canaries[0].cases[0].read_failing_since_ms, undefined);
+
+  // A call that failed for 540 s, an hour without a call, then one failed read: 540 s counted.
+  const state2 = writeState(tmp(t), { sha });
+  now = 0;
+  assert.equal(waitCase({ gh: down, statePath: state2, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step }).code, 3);
+  assert.equal(loadState(state2).canaries[0].cases[0].read_failing_ms, DEFAULT_TIMEOUT_SEC * 1000);
+  now += 3_600_000;
+  assert.equal(waitCase({ gh: down, statePath: state2, timeoutSec: 0, intervalSec: 15, ...step }).code, 3);
+  // The next call reaches 600 s of failed reads inside calls and ends the run.
+  const start = now;
+  const end = waitCase({ gh: down, statePath: state2, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step });
+  assert.equal(end.code, 1, JSON.stringify(end));
+  assert.match(end.read_error, /failed for 600 s/);
+  assert.equal(now - start, (READ_FAILURE_LIMIT_SEC - DEFAULT_TIMEOUT_SEC) * 1000);
+});
+
+test('a gh pr view that throws while no run exists is not a failure: wait returns 3, then no_run at the deadline', (t) => {
+  const sha = 'a'.repeat(40);
+  const dir = tmp(t);
+  const state = writeState(dir, { sha });
+  const gh = makeGh({ run: (args) => {
+    const s = args.slice(0, 2).join(' ');
+    if (s === 'run list') return { status: 0, stdout: '[]', stderr: '' };
+    if (s === 'pr view') throw new GhError('gh pr view 7 --repo o/r timed out after 60000 ms', { args, timedOut: true });
+    throw new Error('unexpected ' + args.join(' '));
+  } });
+  let now = 0;
+  const step = { clock: () => now, sleep: (ms) => { now += ms; } };
+  const first = waitCase({ gh, statePath: state, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step });
+  assert.equal(first.code, 3, JSON.stringify(first));
+  assert.equal(first.no_run, undefined);
+  const second = waitCase({ gh, statePath: state, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step });
+  assert.equal(second.code, 1);
+  assert.match(second.no_run, /no run within 600 s/);
+});
+
 // A fake gh that answers pr view, run list and pr checks for an assert call.
 // `jobs` answers `gh run view`; by default every expected step has its expected conclusion.
 function jobsFor(built, override = {}) {
@@ -692,15 +830,20 @@ for (const shape of ['typescript', 'docs-repo', 'python']) {
   }
 }
 
-test('assert accepts a skip for a skippable job, but not for a job the case must run', (t) => {
+test('assert accepts no skip where the case expects pass', (t) => {
   const dir = tmp(t);
   const sha = 'd'.repeat(40);
   const clean = buildCase('a', { shape: 'typescript', layout: LAYOUTS.PUBLIC });
   const s1 = writeState(dir, { caseId: 'a', sha });
-  const skipped = { ...clean.expect, e2e: 'skipping', workflows: 'skipping' };
-  assert.equal(assertCase({ gh: assertGh({ sha, checks: checksFrom(skipped), runs: okRuns(sha) }), statePath: s1, caseId: 'a', pr: 7 }).code, 0);
-  const lintSkipped = { ...clean.expect, lint: 'skipping' };
-  assert.equal(assertCase({ gh: assertGh({ sha, checks: checksFrom(lintSkipped), runs: okRuns(sha) }), statePath: s1, caseId: 'a', pr: 7 }).code, 1);
+  const assertA = (buckets) => assertCase({ gh: assertGh({ sha, checks: checksFrom(buckets), runs: okRuns(sha) }), statePath: s1, caseId: 'a', pr: 7 });
+  // A source change sets no workflows flag: the Classifier skips the workflows job.
+  assert.equal(clean.expect.workflows, 'skipping');
+  assert.equal(assertA(clean.expect).code, 0);
+  const e2eSkipped = assertA({ ...clean.expect, e2e: 'skipping' });
+  assert.equal(e2eSkipped.code, 1);
+  assert.deepEqual(e2eSkipped.results.filter((x) => !x.ok).map((x) => x.job), ['e2e']);
+  assert.equal(assertA({ ...clean.expect, workflows: 'pass' }).code, 1, 'a workflows run on a source change is a Classifier fault');
+  assert.equal(assertA({ ...clean.expect, lint: 'skipping' }).code, 1);
 
   const touch = buildCase('f', { shape: 'typescript', layout: LAYOUTS.PUBLIC });
   const s2 = writeState(dir, { caseId: 'f', sha });
@@ -751,47 +894,90 @@ test('assert reports a missing check, a pending check and a moved head', (t) => 
   assert.throws(() => assertCase({ gh: assertGh({ sha, checks: checksFrom(built.expect), runs: running }), statePath: state, caseId: 'b', pr: 7 }), PreconditionError);
 });
 
-// A title or body edit of the Canary PR after the case push: a newer run (12) on the same head
-// whose ci-ok reports under TEXT_EDIT_CHECK and whose other jobs skip under their own names.
-// In gh pr checks, its skipped checks replace the case run's per-job results.
+// A title or body edit of the Canary PR during the case run: the edit starts a full run (12) on
+// the same head, which cancels the case run (9). The cancelled run's ci-ok (if: always())
+// reports a failure, and gh pr checks can still show that row.
 function editedCase(id) {
   const sha = 'c'.repeat(40);
   const built = buildCase(id, { shape: 'typescript', layout: LAYOUTS.PUBLIC, testRunner: 'vitest' });
-  const real = { databaseId: 9, status: 'completed', conclusion: 'failure', event: 'pull_request', workflowName: 'CI', headSha: sha };
-  const edit = { ...real, databaseId: 12, conclusion: 'success' };
   const conclusion = { pass: 'success', fail: 'failure', skipping: 'skipped' };
+  const verdict = built.expect['ci-ok'] === 'pass' ? 'success' : 'failure';
+  const cancelled = { databaseId: 9, status: 'completed', conclusion: 'cancelled', event: 'pull_request', workflowName: 'CI', headSha: sha };
+  const full = { ...cancelled, databaseId: 12, conclusion: verdict };
   const steps = jobsFor(built);
-  const realJobs = built.jobs.map((name) => ({ name, conclusion: conclusion[built.expect[name]], steps: steps.find((j) => j.name === name)?.steps ?? [] }));
-  const editJobs = [
-    ...realJobs.filter((j) => j.name !== 'ci-ok').map((j) => ({ ...j, conclusion: 'skipped', steps: j.steps.map((s) => ({ ...s, conclusion: 'skipped' })) })),
-    { name: TEXT_EDIT_CHECK, conclusion: 'success', steps: [] },
-  ];
+  const fullJobs = built.jobs.map((name) => ({ name, conclusion: conclusion[built.expect[name]], steps: steps.find((j) => j.name === name)?.steps ?? [] }));
+  const cancelledJobs = fullJobs.map((j) => ({ ...j, conclusion: j.name === 'ci-ok' ? 'failure' : 'cancelled', steps: [] }));
   const link = (run) => `https://github.com/o/r/actions/runs/${run}/job/1`;
   const checks = [
-    ...built.jobs.filter((j) => j !== 'ci-ok').map((name) => ({ name, bucket: 'skipping', state: 'SKIPPED', workflow: 'CI', link: link(12) })),
-    { name: 'ci-ok', bucket: built.expect['ci-ok'], state: 'X', workflow: 'CI', link: link(9) },
-    { name: TEXT_EDIT_CHECK, bucket: 'pass', state: 'SUCCESS', workflow: 'CI', link: link(12) },
+    ...built.jobs.filter((j) => j !== 'ci-ok').map((name) => ({ name, bucket: built.expect[name], state: 'X', workflow: 'CI', link: link(12) })),
+    { name: 'ci-ok', bucket: 'fail', state: 'FAILURE', workflow: 'CI', link: link(9) },
   ];
-  // gh run list answers newest first, so the edit run comes first.
-  return { sha, built, runs: [edit, real], checks, realJobs, editJobs, jobsOf: (run) => (run === 12 ? editJobs : realJobs) };
+  // gh run list answers newest first, so the full run comes first.
+  return { sha, built, runs: [full, cancelled], checks, fullJobs, cancelledJobs, jobsOf: (run) => (run === 12 ? fullJobs : cancelledJobs) };
 }
 
-test('wait and assert take no title-or-body-edit run as evidence', (t) => {
+test('wait and assert take no cancelled run as evidence when a full run of the head ended', (t) => {
+  const dir = tmp(t);
+  const e = editedCase('a');
+  const state = writeState(dir, { caseId: 'a', sha: e.sha });
+  const w = waitCase({ gh: assertGh(e), statePath: state, timeoutSec: 0, sleep: () => { throw new Error('no sleep'); } });
+  assert.equal(w.code, 0, JSON.stringify(w));
+  assert.deepEqual(loadState(state).canaries[0].cases[0].run_ids, [12]);
+  // The failed ci-ok row of the cancelled run does not decide: the full run's ci-ok passed.
+  const r = assertCase({ gh: assertGh(e), statePath: state, caseId: 'a', pr: 7 });
+  assert.equal(r.code, 0, JSON.stringify(r));
+  assert.deepEqual(r.run_ids, [12]);
+  // The full run still decides: a ci-ok that failed there fails the assertion.
+  const failed = e.fullJobs.map((j) => (j.name === 'ci-ok' ? { ...j, conclusion: 'failure' } : j));
+  const bad = assertCase({ gh: assertGh({ ...e, jobsOf: (run) => (run === 12 ? failed : e.cancelledJobs) }), statePath: state, caseId: 'a', pr: 7 });
+  assert.equal(bad.code, 1, JSON.stringify(bad));
+  assert.deepEqual(bad.results.filter((x) => !x.ok).map((x) => x.job), ['ci-ok']);
+});
+
+test('assert reads the planted step from the full run after an edit cancelled the case run', (t) => {
   const dir = tmp(t);
   const e = editedCase('b');
   assert.ok(e.built.expectSteps.length > 0);
   const state = writeState(dir, { caseId: 'b', sha: e.sha });
-  const w = waitCase({ gh: assertGh(e), statePath: state, timeoutSec: 0, sleep: () => { throw new Error('no sleep'); } });
-  assert.equal(w.code, 0, JSON.stringify(w));
-  assert.deepEqual(loadState(state).canaries[0].cases[0].run_ids, [9]);
   const r = assertCase({ gh: assertGh(e), statePath: state, caseId: 'b', pr: 7 });
   assert.equal(r.code, 0, JSON.stringify(r));
-  assert.deepEqual(r.run_ids, [9]);
-  // The case run still decides: a lint job that passed there fails the assertion.
-  const passed = e.realJobs.map((j) => (j.name === 'lint' ? { ...j, conclusion: 'success', steps: j.steps.map((s) => ({ ...s, conclusion: 'success' })) } : j));
-  const bad = assertCase({ gh: assertGh({ ...e, jobsOf: (run) => (run === 12 ? e.editJobs : passed) }), statePath: state, caseId: 'b', pr: 7 });
-  assert.equal(bad.code, 1, JSON.stringify(bad));
-  assert.deepEqual(bad.results.filter((x) => !x.ok).map((x) => x.job), ['lint']);
+  assert.deepEqual(r.run_ids, [12]);
+});
+
+// The newest run decides. Here a case run passed (12) and a later run on the same head (15) was
+// cancelled with no newer run after it: the older pass must not stand in for it.
+test('a cancelled run decides when it is the newest run of its workflow: wait returns it, assert fails the case', (t) => {
+  const dir = tmp(t);
+  const e = editedCase('a');
+  const [full] = e.runs;
+  const cancelled = { ...full, databaseId: 15, conclusion: 'cancelled' };
+  const link = (run) => `https://github.com/o/r/actions/runs/${run}/job/1`;
+  const checks = e.checks.map((x) => (x.name === 'ci-ok' ? { ...x, link: link(15) } : x));
+  const g = { ...e, runs: [cancelled, full], checks, jobsOf: (run) => (run === 12 ? e.fullJobs : e.cancelledJobs) };
+  const state = writeState(dir, { caseId: 'a', sha: e.sha });
+  const w = waitCase({ gh: assertGh(g), statePath: state, timeoutSec: 0, sleep: () => { throw new Error('no sleep'); } });
+  assert.equal(w.code, 0, JSON.stringify(w));
+  assert.deepEqual(loadState(state).canaries[0].cases[0].run_ids, [15]);
+  const r = assertCase({ gh: assertGh(g), statePath: state, caseId: 'a', pr: 7 });
+  assert.equal(r.code, 1, JSON.stringify(r));
+  assert.deepEqual(r.run_ids, [15]);
+  assert.ok(r.results.some((x) => x.job === 'ci-ok' && !x.ok), JSON.stringify(r.results));
+});
+
+test('caseRuns: only the newest run of each workflow is evidence, a cancelled one too, in any list order', () => {
+  const run = (id, conclusion, workflowName = 'CI') => ({ databaseId: id, status: 'completed', conclusion, event: 'pull_request', workflowName });
+  const ids = (runs) => caseRuns(runs).map((r) => r.databaseId).sort((a, b) => a - b);
+  for (const order of [(x) => x, (x) => [...x].reverse()]) {
+    assert.deepEqual(ids(order([run(9, 'cancelled'), run(12, 'success')])), [12]);
+    assert.deepEqual(ids(order([run(12, 'success'), run(15, 'cancelled')])), [15]);
+    assert.deepEqual(ids(order([run(9, 'cancelled'), run(12, 'failure'), run(15, 'cancelled')])), [15]);
+    // Each workflow has its own newest run.
+    assert.deepEqual(ids(order([run(12, 'success'), run(15, 'cancelled'), run(13, 'success', 'Other')])), [13, 15]);
+    assert.deepEqual(ids(order([run(9, 'cancelled')])), [9]);
+    // Only the newest run decides: an older failed run does not fail a case whose newest run passed.
+    assert.deepEqual(ids(order([run(9, 'startup_failure'), run(12, 'success')])), [12]);
+    assert.deepEqual(ids(order([run(9, 'failure'), run(10, 'cancelled'), run(12, 'success'), run(11, 'failure', 'Other')])), [11, 12]);
+  }
 });
 
 test('assert CLI exits 1 on a mismatch', (t) => {
@@ -972,9 +1158,28 @@ test('cases: slice-1 ids, shapes and expectations per layout', () => {
   const unknownD = buildCase('d', { shape: 'typescript', layout: LAYOUTS.PUBLIC });
   assert.match(unknownD.notRun, /no known test runner/);
   assert.deepEqual(unknownD.changes, []);
-  for (const id of ['b', 'd', 'f']) {
+  for (const id of ['b', 'd']) {
     assert.match(buildCase(id, { shape: 'typescript', layout: LAYOUTS.PRIVATE, testRunner: 'vitest', forcedOffFlags: ['code'] }).notRun, /code flag off/);
   }
+  // Case a: a source change skips the workflows job in every shape.
+  for (const shape of ['typescript', 'docs-repo', 'python']) assert.equal(buildCase('a', { shape, layout: LAYOUTS.PUBLIC }).expect.workflows, 'skipping', shape);
+  // Case f proves the workflows job in a dormant stack too: the code jobs skip, and the step
+  // that needs the code flag must conclude skipped.
+  const steps = (b) => b.expectSteps.map((s) => `${s.job}/${s.step}/${s.conclusion}`);
+  const dormant = { forcedOffFlags: ['code', 'e2e', 'deps'] };
+  const fPub = buildCase('f', { shape: 'python', layout: LAYOUTS.PUBLIC, ...dormant });
+  assert.equal(fPub.notRun, null);
+  assert.deepEqual(fPub.expect, { classify: 'pass', lint: 'pass', test: 'skipping', workflows: 'pass', 'ci-ok': 'pass' });
+  assert.deepEqual(steps(fPub), ['workflows/workflow lint/success']);
+  const fPriv = buildCase('f', { shape: 'typescript', layout: LAYOUTS.PRIVATE, ...dormant });
+  assert.equal(fPriv.notRun, null);
+  assert.deepEqual(fPriv.expect, { check: 'pass', e2e: 'skipping', 'ci-ok': 'pass' });
+  assert.deepEqual(steps(fPriv), ['check/check:base/success', 'check/check:stack/skipped']);
+  // A code guard that regressed: check:stack ran and passed, and the case fails.
+  const ran = [{ name: 'check', steps: [{ name: 'check:base (secrets)', conclusion: 'success' }, { name: 'check:stack (install, lint)', conclusion: 'success' }] }];
+  assert.deepEqual(compareSteps(fPriv, ran), ['step "check:stack (install, lint)" of job check: expected skipped, got success']);
+  assert.deepEqual(compareSteps(fPriv, [{ ...ran[0], steps: [ran[0].steps[0], { ...ran[0].steps[1], conclusion: 'skipped' }] }]), []);
+  assert.deepEqual(steps(buildCase('f', { shape: 'typescript', layout: LAYOUTS.PRIVATE })), ['check/check:base/success', 'check/check:stack/success']);
   assert.equal(buildCase('b', { shape: 'docs-repo', layout: LAYOUTS.PUBLIC, forcedOffFlags: ['code'] }).notRun !== null, true);
   const noE2e = buildCase('f', { shape: 'typescript', layout: LAYOUTS.PUBLIC, jobs: ['classify', 'lint', 'test', 'workflows', 'ci-ok'] });
   assert.ok(!('e2e' in noE2e.expect));

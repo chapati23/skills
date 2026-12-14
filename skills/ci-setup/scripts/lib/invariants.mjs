@@ -6,9 +6,7 @@ import {
   CI_OK_JOB, GATE_MAP, LAYOUTS, LOCK_EXTENSION, LOCK_EXTENSION_SHA256, MANAGED_HEADER, OWNED_WORKFLOWS,
 } from './constants.mjs';
 import { readWorkflow } from './yaml-lite.mjs';
-import {
-  PM_EXEC as EXEC_PREFIX, PR_TEXT_EDIT, TEXT_EDIT_CHECK, aggregateTasks, effectiveShape,
-} from './render-workflows.mjs';
+import { PM_EXEC as EXEC_PREFIX, aggregateTasks, effectiveShape } from './render-workflows.mjs';
 
 const CI_PATH = '.github/workflows/ci.yml';
 const SCHEDULE_ALLOWED = ['nightly.yml', 'live.yml', 'evals.yml', 'scorecard.yml'];
@@ -18,16 +16,18 @@ const ALLOWED_RUNNERS = [
   'windows-2025', 'windows-2022', 'windows-11-arm', 'macos-15', 'macos-26', 'macos-15-intel',
   'macos-26-intel',
 ];
-// A title or body edit (PR_TEXT_EDIT) gets its own group and cancels nothing; every other PR
-// event, a base change included, shares the PR's group and cancels its older run.
+// Every pull_request event, a title or body edit included, shares the PR's group and cancels its
+// older run; a push to the default branch gets its own group.
 const CI_CONCURRENCY = {
-  group: `\${{ github.workflow }}-\${{ github.event_name == 'pull_request' && !${PR_TEXT_EDIT} && format('pr-{0}', github.event.pull_request.number) || github.run_id }}`,
-  cancel: `\${{ github.event_name == 'pull_request' && !${PR_TEXT_EDIT} }}`,
+  group: "${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}",
+  cancel: "${{ github.event_name == 'pull_request' }}",
 };
-// On a title or body edit the flags job skips, the evaluate step skips, and ci-ok reports under
-// another name, so the edit adds no result for the required check.
-const NOT_TEXT_EDIT_IF = `\${{ !${PR_TEXT_EDIT} }}`;
-const CI_OK_NAME = `\${{ ${PR_TEXT_EDIT} && '${TEXT_EDIT_CHECK}' || '${CI_OK_JOB}' }}`;
+// GitHub evaluates a required check only in the newest check suite of the workflow on the head
+// commit, and every pull_request event, an edit included, starts a new suite. So ci-ok runs
+// under its literal name on every event and always evaluates, and nothing in ci.yml depends on
+// the action of the event (references/general.md, "Title and body edits").
+const CI_OK_NAME = CI_OK_JOB;
+const EVENT_ACTION = /github\.event(\.action\b|\[\s*['"]action['"]\s*\])/;
 // The pull_request types of ci.yml. "edited" is there for a base change, which sends only
 // "edited"; a bare `pull_request:` key gets GitHub's default types, which lack it.
 const CI_PR_TYPES = ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'];
@@ -43,6 +43,20 @@ const NODE_TOOLS = ['biome', 'tsc', 'vitest', 'playwright', 'knip', 'publint', '
 const PYTHON_TOOLS = ['ruff', 'mypy', 'pytest', 'pyright', 'basedpyright', 'pyrefly', 'ty', 'pip-audit'];
 const SEMVER_TAG = /^v\d+\.\d+\.\d+$/;
 const TRUSTED_IF = "github.event_name == 'pull_request'";
+// The secret scan bases: the flags step passes the push's previous head in this env entry and
+// checks it before it uses it. A pull request's base goes out as `base` (SCAN_BASE), a push's as
+// `push_base` (SCAN_PUSH_BASE). A push leaves SCAN_BASE empty: a secrets task that an earlier
+// ci-setup wrote, which a re-run keeps, reads only SCAN_BASE and then scans the whole tree. An
+// owned workflow must stay correct with such a task. The public layout scans in the lint job,
+// which reads the classify job's outputs; the private layout scans in the check job, which holds
+// the flags step. A source that the job lacks resolves to an empty value, and the scan of the
+// range is silently dropped.
+const PUSH_BEFORE_ENV = '${{ github.event.before }}';
+const SCAN_ENV_SOURCE = {
+  private: { SCAN_BASE: '${{ steps.flags.outputs.base }}', SCAN_PUSH_BASE: '${{ steps.flags.outputs.push_base }}' },
+  public: { SCAN_BASE: '${{ needs.classify.outputs.base }}', SCAN_PUSH_BASE: '${{ needs.classify.outputs.push_base }}' },
+};
+const CLASSIFY_OUTPUTS = { base: '${{ steps.flags.outputs.base }}', push_base: '${{ steps.flags.outputs.push_base }}' };
 
 function isWorkflowPath(p) {
   return /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p);
@@ -104,7 +118,7 @@ function parseFlagMap(run) {
 function checkCiOk(file, jobs, flagsJob, err) {
   const job = jobs[CI_OK_JOB];
   if (!job) { err('ci-ok', file, 'ci.yml has no ci-ok job'); return; }
-  if (job.name !== CI_OK_NAME) err('ci-ok', file, `ci-ok name must be exactly ${CI_OK_NAME}, got ${JSON.stringify(job.name)}`);
+  if (job.name !== CI_OK_NAME) err('ci-ok', file, `ci-ok name must be the literal ${CI_OK_NAME}, got ${JSON.stringify(job.name)}`);
   if (job.if !== 'always()') err('ci-ok', file, 'ci-ok must have "if: always()"');
   if (job['runs-on'] !== 'ubuntu-latest') err('ci-ok', file, 'ci-ok must run on ubuntu-latest');
   if (job['timeout-minutes'] === undefined) err('ci-ok', file, 'ci-ok needs timeout-minutes');
@@ -123,8 +137,8 @@ function checkCiOk(file, jobs, flagsJob, err) {
   if (trusted >= 0 && steps[trusted].if !== TRUSTED_IF) {
     err('ci-ok', file, `the trusted-author step must have exactly "if: ${TRUSTED_IF}"`);
   }
-  if (evaluate >= 0 && steps[evaluate]?.if !== NOT_TEXT_EDIT_IF) err('ci-ok', file, `the evaluate step must have exactly "if: ${NOT_TEXT_EDIT_IF}"`);
-  if (jobs[flagsJob]?.if !== NOT_TEXT_EDIT_IF) err('ci-ok', file, `job "${flagsJob}" must have exactly "if: ${NOT_TEXT_EDIT_IF}"`);
+  if (evaluate >= 0 && steps[evaluate]?.if !== undefined) err('ci-ok', file, 'the evaluate step must have no if: it evaluates on every event');
+  if (jobs[flagsJob] && jobs[flagsJob].if !== undefined) err('ci-ok', file, `job "${flagsJob}" must have no if: it runs on every event`);
   if (Object.hasOwn(job, 'continue-on-error')) err('ci-ok', file, 'ci-ok must not set continue-on-error');
   steps.forEach((s, n) => {
     if (s && Object.hasOwn(s, 'continue-on-error')) err('ci-ok', file, `ci-ok step ${n + 1} must not set continue-on-error`);
@@ -183,6 +197,10 @@ function checkJobs(file, doc, ctx, err) {
       if (image && !/@sha256:[0-9a-f]{64}$/.test(image)) err('pinning', file, `${where} image "${image}" is not pinned by @sha256`);
     }
     if (/toJSON\(secrets\)/.test(JSON.stringify(job)) || job.secrets === 'inherit') err('secrets', file, `${where} passes every secret`);
+    if (EVENT_ACTION.test(String(job.if ?? ''))) err('event-action', file, `${where} has an if: on github.event.action`);
+    for (const [n, s] of asList(job.steps).entries()) {
+      if (EVENT_ACTION.test(String(s?.if ?? ''))) err('event-action', file, `${where} step ${n + 1} has an if: on github.event.action`);
+    }
     checkSteps(file, id, job, ctx, err);
   }
 }
@@ -224,6 +242,12 @@ function checkSteps(file, id, job, ctx, err) {
     if (uses.startsWith('./')) checkLocalAction(file, label, uses, ctx, err);
     const tasks = miseTasks(run);
     for (const t of tasks) ctx.tasks.add(t);
+    if (step?.id === 'flags' && /classify\.mjs --stdin/.test(run)) checkScanBase(file, label, step, err);
+    if (tasks.some((t) => ctx.secretTasks.has(t))) {
+      for (const [name, source] of Object.entries(ctx.scanEnv)) {
+        if (step?.env?.[name] !== source) err('secret-scan', file, `${label} runs the secret scan without ${name}: ${source}`);
+      }
+    }
     if (tasks.some((t) => t === 'install' || t === 'check:stack')) {
       // Every toolchain-install step needs a guard on a flag that the Classifier's
       // `requires` rule forces false while the stack has no files: `code`, or `e2e`
@@ -243,6 +267,36 @@ function checkSteps(file, id, job, ctx, err) {
     if (pm && pm[1] !== ctx.pmExec) {
       err('pnpm-exec', file, `${label} runs "${pm[1]}", but this repo's package manager runs tools through "${ctx.pmExec}"`);
     }
+  }
+}
+
+// On a push the flags step must give the scan the push's previous head as push_base, and only
+// when it is a commit of the checkout (a push that creates the branch sends all zeros). It must
+// never give it as base (SCAN_BASE): an earlier secrets task would then scan the range only.
+function checkScanBase(file, label, step, err) {
+  const run = String(step.run ?? '');
+  if (step.env?.PUSH_BEFORE !== PUSH_BEFORE_ENV) err('secret-scan', file, `${label} must set env PUSH_BEFORE to ${PUSH_BEFORE_ENV}`);
+  if (!run.includes('git cat-file -e "$PUSH_BEFORE^{commit}"') || !run.includes('push_base="$PUSH_BEFORE"')
+    || !run.includes('echo "push_base=$push_base"')) {
+    err('secret-scan', file, `${label} must give PUSH_BEFORE as the push_base output on a push, after git cat-file -e proves it is a commit`);
+  }
+  if (/(^|[^\w])base="\$PUSH_BEFORE"/m.test(run)) {
+    err('secret-scan', file, `${label} must not give PUSH_BEFORE as base: a secrets task that reads only SCAN_BASE then skips its tree scan on a push`);
+  }
+}
+
+// The secrets task scans the range from SCAN_BASE, else from SCAN_PUSH_BASE, stops when the range
+// scan fails, and scans the whole tree when SCAN_BASE is empty: on a push, a secret that already
+// sits in an unchanged file is outside the pushed range.
+const SECRETS_FROM = 'from="${SCAN_BASE:-${SCAN_PUSH_BASE:-}}";';
+const SECRETS_TREE = 'if [ -z "${SCAN_BASE:-}" ]; then gitleaks dir ';
+
+function checkSecretsTask(text, err) {
+  const m = text.match(/\n\[tasks\.secrets\]\n([\s\S]*?)(?=\n\[|$)/);
+  if (!m) return;
+  const run = m[1].split('\n').find((l) => /^run\s*=/.test(l)) ?? '';
+  if (!run.includes(SECRETS_FROM) || !run.includes('|| exit; fi;') || !run.includes(SECRETS_TREE)) {
+    err('secret-scan', 'mise.toml', `the secrets task must scan the range from ${SECRETS_FROM}, stop when that scan fails, and then run "${SECRETS_TREE}..."`);
   }
 }
 
@@ -340,6 +394,9 @@ export function checkInvariants({ files, discovery, options = {} }) {
   const ctx = {
     files, saves: [], extInstalls: [], extVerifies: [], tasks: new Set(), ciTasks: new Set(),
     saveJob: layout === LAYOUTS.PRIVATE ? 'check' : 'lint',
+    scanEnv: layout === LAYOUTS.PRIVATE ? SCAN_ENV_SOURCE.private : SCAN_ENV_SOURCE.public,
+    // The mise tasks that run the secret scan: secrets, and each aggregate that includes it.
+    secretTasks: new Set(['secrets', ...(stack ? Object.entries(aggregateTasks(stack)).filter(([, ts]) => ts.includes('secrets')).map(([t]) => t) : [])]),
     pmExec: EXEC_PREFIX[discovery?.facts?.package_manager] ?? EXEC_PREFIX.pnpm,
   };
   const ciOkFiles = [];
@@ -388,6 +445,12 @@ export function checkInvariants({ files, discovery, options = {} }) {
     if (file === CI_PATH) {
       ctx.ciTasks = ctx.tasks;
       checkCiOk(file, doc.jobs, layout === LAYOUTS.PRIVATE ? 'check' : 'classify', err);
+      // The lint job reads the scan bases from the classify job's outputs.
+      if (layout !== LAYOUTS.PRIVATE && doc.jobs.classify) {
+        for (const [name, source] of Object.entries(CLASSIFY_OUTPUTS)) {
+          if (doc.jobs.classify.outputs?.[name] !== source) err('secret-scan', file, `job "classify" must give output ${name}: ${source}`);
+        }
+      }
       const max = layout === LAYOUTS.PRIVATE ? 3 : 6;
       const count = Object.keys(doc.jobs).length;
       if (count > max) err('job-count', file, `ci.yml has ${count} jobs; the ${layout} layout allows at most ${max}`);
@@ -416,6 +479,7 @@ export function checkInvariants({ files, discovery, options = {} }) {
   }
   if (stack && files.has(CI_PATH)) checkGateParity(stack, ctx, err);
   if (files.has('mise.toml')) checkMiseToml(files.get('mise.toml'), err, discovery?.facts?.package_manager);
+  if (files.has('mise.toml')) checkSecretsTask(files.get('mise.toml'), err);
   if (stack === 'python' && files.has('mise.toml')) checkPythonMise(files.get('mise.toml'), err);
   return { errors, warnings };
 }

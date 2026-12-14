@@ -1,6 +1,5 @@
 check:
   name: check
-  if: ${{ !__PR_TEXT_EDIT__ }}
   runs-on: __RUNNER_HEAVY__
   timeout-minutes: __TIMEOUT_CHECK__
   permissions:
@@ -21,6 +20,7 @@ check:
     - name: check:base (secrets, docs lint, workflow lint)
       env:
         SCAN_BASE: ${{ steps.flags.outputs.base }}
+        SCAN_PUSH_BASE: ${{ steps.flags.outputs.push_base }}
       run: mise run check:base
     - name: check:stack (install, ruff, typecheck, unit, integration, test baseline)
       if: ${{ !cancelled() && steps.flags.outputs.code == 'true' }}

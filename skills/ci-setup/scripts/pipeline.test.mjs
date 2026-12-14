@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { CI_OK_JOB, EXIT, GATE_MAP, JOBS, MANIFEST_PATH, MANIFEST_SCHEMA, OWNED_WORKFLOWS, PROTECTED_PATHS } from './lib/constants.mjs';
+import { CI_ALWAYS_GATE_FLAGGED, CI_OK_JOB, EXIT, GATE_MAP, JOBS, MANIFEST_PATH, MANIFEST_SCHEMA, OWNED_WORKFLOWS, PROTECTED_PATHS } from './lib/constants.mjs';
 import { checkInvariants } from './lib/invariants.mjs';
 import { findTokens, isCopiedAsset } from './lib/render-files.mjs';
 import { aggregateTasks } from './lib/render-workflows.mjs';
@@ -188,7 +188,7 @@ const SUPPORTED = [
   { id: 'ts-npm-public', fixture: 'ts-npm-lib', facts: 'public-free', stack: 'typescript', layout: 'public-parallel', src: 'src/ci-setup-probe.ts' },
   { id: 'docs-public', fixture: 'docs-repo', facts: 'public-free', stack: 'docs-repo', layout: 'public-parallel', src: 'scripts/ci-setup-probe.sh' },
   { id: 'empty-declared-ts', fixture: 'empty-readme', facts: 'public-free', declared: 'typescript', stack: 'typescript', layout: 'public-parallel', src: null },
-  // No commits: GitHub reports default_branch null; the bootstrap commit creates "main".
+  // No commits, and GitHub reports default_branch null (the fallback); the bootstrap commit creates "main".
   { id: 'no-commits-declared-ts', fixture: 'empty-repo', facts: 'no-commits', declared: 'typescript', stack: 'typescript', layout: 'public-parallel', src: null },
   { id: 'ts-pnpm-private', fixture: 'ts-pnpm-app', facts: 'private-free', stack: 'typescript', layout: 'private-compact', src: 'src/ci-setup-probe.ts' },
   { id: 'docs-private', fixture: 'docs-repo', facts: 'private-free', stack: 'docs-repo', layout: 'private-compact', src: 'scripts/ci-setup-probe.sh' },
@@ -284,6 +284,33 @@ for (const c of SUPPORTED) {
       assert.match(mise, /\[tasks\.check\]\s*\n[^[]*run = "node \.github\/ci\/gate\.mjs"/);
     });
 
+    // The local Gate runs each task under the same condition as CI: `always` for a CI step that no
+    // Change flag guards, else under the flag that guards the step or its job. One stated
+    // difference (CI_ALWAYS_GATE_FLAGGED): a private check job runs check:base, workflow lint
+    // included, on every change, and the Gate runs workflow lint only under the workflows flag.
+    test('Gate parity per flag: classify.json runs each task under the condition that ci.yml runs it', () => {
+      const guards = (text) => [...String(text ?? '').matchAll(/outputs\.([a-z0-9_]+) == 'true'/g)].map((m) => m[1]);
+      const agg = aggregateTasks(c.stack);
+      const ciWhen = {};
+      for (const job of Object.values(ci.jobs)) {
+        for (const s of [job.steps ?? []].flat()) {
+          const flag = [...guards(job.if), ...guards(s?.if)][0] ?? 'always';
+          for (const m of String(s?.run ?? '').matchAll(/mise run ([A-Za-z0-9:_-]+)/g)) {
+            for (const t of agg[m[1]] ?? [m[1]]) (ciWhen[t] ??= new Set()).add(flag);
+          }
+        }
+      }
+      const gate = JSON.parse(p.files.get('.github/ci/classify.json')).gate;
+      const gateWhen = {};
+      for (const [flag, tasks] of Object.entries(gate)) for (const t of tasks) (gateWhen[t] ??= new Set()).add(flag);
+      for (const t of CI_ALWAYS_GATE_FLAGGED[c.layout] ?? []) {
+        assert.ok(gateWhen[t] && !gateWhen[t].has('always'), `the Gate runs ${t} under its flag only`);
+        gateWhen[t] = new Set(['always']);
+      }
+      const show = (o) => Object.fromEntries(Object.entries(o).map(([t, s]) => [t, [...s].sort()]).sort());
+      assert.deepEqual(show(gateWhen), show(ciWhen));
+    });
+
     test('the seeded test baseline loads in the rendered test-baseline.mjs', () => {
       const b = readBaseline(join(p.outDir, '.github', 'ci', 'test-baseline.json'));
       assert.equal(b.min_tests, 0);
@@ -333,6 +360,7 @@ for (const c of SUPPORTED) {
       const g = gateDryRun(repo);
       assert.equal(g.flags.code, false);
       assert.deepEqual(g.run, expectedTasks(c.stack, g.flags));
+      // No workflow lint in either layout: the private CI runs it on every change, the Gate does not.
       assert.deepEqual(g.run, GATE_MAP[c.stack].always);
     });
 

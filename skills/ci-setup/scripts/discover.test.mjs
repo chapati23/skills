@@ -293,6 +293,33 @@ test('python: stops without a root pyproject.toml, without uv.lock, or on anothe
   }
 });
 
+test('python: integration_tests is true when a test file applies the pytest marker integration', (t) => {
+  const base = { 'pyproject.toml': '[project]\nname = "x"\n[tool.pytest.ini_options]\nmarkers = ["integration: slow tests"]\n',
+    'uv.lock': '', 'src/x/__init__.py': '' };
+  const integration = (extra) => discover({ repoDir: tree(t, { ...base, ...extra }), facts: facts('public-free'), now: NOW }).facts.integration_tests;
+  assert.equal(integration({ 'tests/test_core.py': 'def test_a():\n    assert True\n' }), false, 'the config registers the marker, no test uses it');
+  assert.equal(integration({ 'tests/test_files.py': '@pytest.mark.integration\ndef test_b():\n    pass\n' }), true);
+  assert.equal(integration({ 'tests/files_test.py': 'from pytest import mark\n\npytestmark = mark.integration\n' }), true);
+  assert.equal(integration({ 'tests/conftest.py': 'import pytest\n\ndef pytest_collection_modifyitems(items):\n    for i in items:\n        i.add_marker(pytest.mark.integration)\n' }), true);
+  assert.equal(integration({ 'tests/test_y.py': 'from pytest import mark\n\nclass TestY:\n    @mark.integration\n    def test_e(self):\n        pass\n' }), true);
+  assert.equal(integration({ 'tests/test_z.py': 'import pytest\n\npytestmark = [\n    pytest.mark.slow,\n    pytest.mark.integration,\n]\n' }), true);
+  assert.equal(integration({ 'tests/conftest.py': 'def pytest_collection_modifyitems(items):\n    for i in items:\n        i.add_marker("integration")\n' }), true);
+  // A mention in a comment, a registration help text or a docstring applies no marker.
+  assert.equal(integration({ 'tests/conftest.py': [
+    '"""Fixtures. Slow tests use @pytest.mark.integration."""',
+    '# Mark slow tests with @pytest.mark.integration',
+    '#   pytestmark = pytest.mark.integration',
+    'def pytest_configure(config):',
+    '    config.addinivalue_line("markers", "integration: mark a test with pytest.mark.integration")',
+    "    config.addinivalue_line('markers', 'slow: add_marker(pytest.mark.integration) is not used here')",
+    'pytestmark = []  # pytest.mark.integration later',
+    '',
+  ].join('\n') }), false);
+  // Another marker name does not count, and a module that is not a test file is not read.
+  assert.equal(integration({ 'tests/test_x.py': '@pytest.mark.integration_slow\ndef test_d():\n    pass\n',
+    'src/x/helpers.py': 'pytest.mark.integration\n' }), false);
+});
+
 test('python: a configured type checker is kept, mypy first when several are configured', (t) => {
   const base = { 'pyproject.toml': '[project]\nname = "x"\n', 'uv.lock': '', 'app.py': '' };
   const run1 = (extra) => discover({ repoDir: tree(t, { ...base, ...extra }), facts: facts('public-free'), now: NOW });

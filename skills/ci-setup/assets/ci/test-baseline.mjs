@@ -7,8 +7,13 @@
 // Usage: test-baseline.mjs [REPORTS_DIR] [--baseline FILE] [--seed [--require-reports] | --update]
 //                          [--json]
 //
-//   REPORTS_DIR  Directory with JUnit XML reports (default: reports). Every *.xml file below
-//                it counts. An absent directory counts as zero tests.
+//   REPORTS_DIR  Directory with JUnit XML reports (default: reports). Only the reports that the
+//                test tasks write count: junit-unit.xml and junit-integration.xml (REPORT_FILES).
+//                Another file there does not count. An absent directory counts as zero tests.
+//                A report file of REPORT_FILES that git tracks fails the check: a committed
+//                report could raise the count and hide deleted tests. Other tracked files
+//                in REPORTS_DIR do not count and do not fail the check. Git tracks nothing in a
+//                REPORTS_DIR outside the work tree (an absolute temporary path, or ../out).
 //   --baseline   Baseline file (default: .github/ci/test-baseline.json):
 //                {"schema": 1, "min_tests": N, "max_skipped": M, "reports_expected": B}
 //                reports_expected is optional (default false).
@@ -22,9 +27,10 @@
 //                after the update.
 //   --json       Print the counts and the verdict as JSON on stdout.
 //
-// Exit codes: 0 pass, 1 executed < min_tests, skipped > max_skipped, no report file while
-// reports_expected is true, or no report file for --seed --require-reports; 2 bad usage or an
-// unreadable baseline.
+// Exit codes: 0 pass, 1 executed < min_tests, skipped > max_skipped, executed tests while
+// min_tests is 0 (seed the baseline in the pull request that adds the first tests), no report
+// file while reports_expected is true, no report file for --seed --require-reports, or a tracked report
+// file; 2 bad usage, an unreadable baseline, or a failed git ls-files.
 //
 // JUnit reader limits: this is a regex reader, not an XML parser. It removes comments and
 // CDATA sections, then counts <testcase> elements. A testcase that holds a <skipped> element
@@ -34,11 +40,15 @@
 // nested in another testcase. Quarantined tests count as skipped when the reporter marks them
 // skipped.
 
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const EXIT = { OK: 0, FAIL: 1, INCOMPLETE: 2 };
+// The JUnit reports that the test tasks write into the reports directory (mise.toml: the tasks
+// test and test-integration of every shape with tests).
+export const REPORT_FILES = ['junit-unit.xml', 'junit-integration.xml'];
 
 // Cut every section from `open` to the next `close`, as the lazy regex /open[\s\S]*?close/g
 // did: an unclosed section stays. A scan, not a regex replace: CodeQL reads a `<!--` replace as
@@ -73,21 +83,9 @@ export function countJUnit(xml) {
   return counts;
 }
 
-function xmlFiles(dir) {
-  const out = [];
-  for (const name of readdirSync(dir).sort()) {
-    const p = join(dir, name);
-    const st = statSync(p);
-    if (st.isDirectory()) out.push(...xmlFiles(p));
-    else if (name.endsWith('.xml')) out.push(p);
-  }
-  return out;
-}
-
 export function countReports(dir) {
   const total = { files: 0, total: 0, executed: 0, skipped: 0, failures: 0, errors: 0 };
-  if (!existsSync(dir)) return total;
-  for (const f of xmlFiles(dir)) {
+  for (const f of REPORT_FILES.map((name) => join(dir, name)).filter((p) => existsSync(p))) {
     const c = countJUnit(readFileSync(f, 'utf8'));
     total.files += 1;
     for (const k of ['total', 'executed', 'skipped', 'failures', 'errors']) total[k] += c[k];
@@ -107,8 +105,27 @@ export function readBaseline(file) {
   return b;
 }
 
-export function judge(counts, baseline) {
+const DEFAULT_BASELINE = '.github/ci/test-baseline.json';
+
+// One shell word: a value with a character outside [A-Za-z0-9_./:@%+=,-] goes in single quotes.
+function shellWord(s) {
+  return /^[\w./:@%+=,-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`;
+}
+
+// The seed command that the zero-baseline message names: the reports directory and the baseline
+// file of the check that failed, so that the command seeds the baseline that the check reads.
+export function seedCommand(reportsDir = 'reports', baselinePath = DEFAULT_BASELINE) {
+  const baselineArgs = baselinePath === DEFAULT_BASELINE ? [] : ['--baseline', baselinePath];
+  return ['node', '.github/ci/test-baseline.mjs', reportsDir, ...baselineArgs, '--seed', '--require-reports'].map(shellWord).join(' ');
+}
+
+export function judge(counts, baseline, { baselinePath = DEFAULT_BASELINE, reportsDir = 'reports' } = {}) {
   const problems = [];
+  // A baseline of 0 holds only while the repo has no tests (a dormant stack, or the owner's answer
+  // "no tests yet"). Once tests run, a 0 baseline would let them all be deleted unnoticed.
+  if (baseline.min_tests === 0 && counts.executed > 0) {
+    problems.push(`${counts.executed} tests executed, but the baseline has min_tests 0: seed it after the test tasks with ${seedCommand(reportsDir, baselinePath)}, and commit ${baselinePath} in the same pull request as the first tests`);
+  }
   if (baseline.reports_expected === true && counts.files === 0) {
     problems.push('no JUnit report files found, but the baseline expects reports (reports_expected true)');
   }
@@ -122,7 +139,7 @@ export function judge(counts, baseline) {
 }
 
 function parseArgs(argv) {
-  const o = { dir: 'reports', baseline: '.github/ci/test-baseline.json' };
+  const o = { dir: 'reports', baseline: DEFAULT_BASELINE };
   let dirSet = false;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -147,6 +164,31 @@ export function seedBaseline(baseline, counts) {
   return { ...baseline, min_tests: counts.executed, max_skipped: counts.skipped, reports_expected: counts.files > 0 };
 }
 
+// The real path of p; a part that does not exist yet keeps its name below its real parent.
+function realPath(p) {
+  try { return realpathSync(p); } catch {
+    const parent = dirname(p);
+    return parent === p ? p : join(realPath(parent), basename(p));
+  }
+}
+
+// The report files (REPORT_FILES in dir) that git tracks. Outside a git work tree nothing is
+// tracked, and nothing is tracked in a dir outside the work tree (an absolute temporary path, or
+// ../out), where git ls-files would fail. Only these files count, so another tracked file in dir
+// cannot raise the count.
+function trackedReports(dir) {
+  const git = (args) => spawnSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const top = git(['rev-parse', '--show-toplevel']);
+  if (top.status === 0) {
+    const rel = relative(realPath(top.stdout.trim()), realPath(resolve(dir)));
+    if (isAbsolute(rel) || rel.split(sep)[0] === '..') return { files: [] };
+  }
+  const ls = git(['ls-files', '-z', '--', ...REPORT_FILES.map((name) => join(dir, name))]);
+  if (ls.status === 0) return { files: ls.stdout.split('\0').filter(Boolean) };
+  if (!ls.error && git(['rev-parse', '--is-inside-work-tree']).status !== 0) return { files: [] };
+  return { error: ls.error ? ls.error.message : (ls.stderr.trim() || `git exited ${ls.status}`) };
+}
+
 // The header comment block, without the shebang line.
 function helpText() {
   const lines = readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1);
@@ -163,6 +205,15 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
   try { baseline = readBaseline(baselineFile); } catch (e) {
     io.stderr.write(`test-baseline: cannot read ${baselineFile}: ${e.message}\n`);
     return EXIT.INCOMPLETE;
+  }
+  const tracked = trackedReports(o.dir);
+  if (tracked.error) {
+    io.stderr.write(`test-baseline: cannot list the tracked files in ${o.dir}: ${tracked.error}\n`);
+    return EXIT.INCOMPLETE;
+  }
+  if (tracked.files.length) {
+    io.stderr.write(`test-baseline: FAIL git tracks report files in ${o.dir}: ${tracked.files.join(', ')}. A committed report can raise the test count and hide deleted tests; remove each with git rm --cached\n`);
+    return EXIT.FAIL;
   }
   let counts;
   try { counts = countReports(resolve(o.dir)); } catch (e) {
@@ -192,7 +243,7 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
       return EXIT.INCOMPLETE;
     }
   }
-  const problems = judge(counts, baseline);
+  const problems = judge(counts, baseline, { baselinePath: o.baseline, reportsDir: o.dir });
   io.stderr.write(`test-baseline: ${counts.executed} executed, ${counts.skipped} skipped in ${counts.files} report files (min_tests ${baseline.min_tests}, max_skipped ${baseline.max_skipped})\n`);
   if (updated && o.seed) io.stderr.write(`test-baseline: seeded min_tests ${baseline.min_tests}, max_skipped ${baseline.max_skipped}, reports_expected ${baseline.reports_expected} in ${o.baseline}\n`);
   else if (updated) io.stderr.write(`test-baseline: raised min_tests to ${baseline.min_tests} in ${o.baseline}\n`);

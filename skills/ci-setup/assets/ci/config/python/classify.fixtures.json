@@ -28,8 +28,11 @@
   ],
   "rows": [
     {"id": "ignored-test-output", "name": "test and coverage output sets no flag",
-     "paths": ["reports/junit-unit.xml", "test-results/run/trace.zip", "coverage/lcov.info"],
+     "paths": ["test-results/run/trace.zip", "coverage/lcov.info"],
      "expect": {"code": false, "e2e": false, "docs": false, "workflows": false, "deps": false}},
+    {"id": "tracked-report", "name": "a committed file under reports/ is an unknown path and fails open, so test-baseline runs and fails on it",
+     "paths": ["reports/junit-unit.xml"],
+     "expect": {"code": true, "e2e": false, "docs": true, "workflows": true, "deps": true}},
     {"id": "bytecode", "name": "committed Python bytecode sets code: Python can import it",
      "paths": ["src/demo/__pycache__/core.cpython-312.pyc", "tools/stray.pyc"],
      "expect": {"code": true, "e2e": false, "docs": false, "workflows": false, "deps": false}},

@@ -248,10 +248,23 @@ test('typescript config: the e2e set covers UI paths beyond src/ (section 4.1)',
 test('ignore: generated test and coverage output sets no flag in every shape', () => {
   for (const shape of SHAPES) {
     const config = readJson(cfgPath(shape));
-    for (const g of ['reports/**', 'test-results/**', 'playwright-report/**', 'coverage/**']) assert.ok(config.ignore.includes(g), `${shape}: ${g}`);
-    const { flags, reason } = classifyPaths(['reports/junit.xml', 'coverage/lcov.info'], config, readJson(fixPath(shape)).tracked);
+    for (const g of ['test-results/**', 'playwright-report/**', 'coverage/**']) assert.ok(config.ignore.includes(g), `${shape}: ${g}`);
+    const { flags, reason } = classifyPaths(['test-results/run/trace.zip', 'coverage/lcov.info'], config, readJson(fixPath(shape)).tracked);
     assert.equal(reason, null, shape);
     assert.ok(Object.values(flags).every((v) => v === false), shape);
+  }
+});
+
+// test-baseline counts the JUnit reports under reports/. A change that commits a file there
+// must not skip the test job: the path is unknown, so the Classifier fails open, test-baseline
+// runs, and it fails on the tracked file.
+test('a committed file under reports/ fails open in every shape', () => {
+  for (const shape of SHAPES) {
+    const config = readJson(cfgPath(shape));
+    assert.ok(!config.ignore.some((g) => g.startsWith('reports')), shape);
+    const { flags, reason } = classifyPaths(['reports/junit-unit.xml'], config, readJson(fixPath(shape)).tracked);
+    assert.equal(reason, 'unknown path: reports/junit-unit.xml', shape);
+    assert.equal(flags.code, true, shape);
   }
 });
 
@@ -380,6 +393,34 @@ test('CLI CI mode (--stdin --base): removing pyproject.toml of an active stack k
   const noBase = runClassify(['--config', cfgPath('python'), '--stdin'], { cwd: root, input });
   assert.deepEqual(JSON.parse(noBase.stdout), { code: false, e2e: false, docs: true, workflows: true, deps: false });
   assert.doesNotMatch(noBase.stderr, /::warning/);
+});
+
+test('CLI CI mode (--stdin --base): a branch name works like its SHA', (t) => {
+  // A local run with a branch name printed "cannot compute the merge base", because only a SHA
+  // passed the check; requires then lost the base and forced code and deps off.
+  const root = initRepo(t, ['pyproject.toml', 'uv.lock', 'README.md', 'src/demo/__init__.py', 'tests/test_demo.py']);
+  const base = git(root, 'rev-parse', 'HEAD');
+  git(root, 'branch', 'stack-base');
+  git(root, 'rm', '-q', 'pyproject.toml', 'uv.lock');
+  git(root, 'commit', '-q', '-m', 'drop the manifest');
+  const input = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames', `${base}...HEAD`], { cwd: root, env: GIT_ENV, encoding: 'utf8' });
+  const bySha = runClassify(['--config', cfgPath('python'), '--stdin', '--base', base, '--format', 'github-output'], { cwd: root, input });
+  for (const ref of ['stack-base', 'refs/heads/stack-base']) {
+    const byName = runClassify(['--config', cfgPath('python'), '--stdin', '--base', ref, '--format', 'github-output'], { cwd: root, input });
+    assert.equal(byName.status, 0, byName.stderr);
+    assert.doesNotMatch(byName.stderr, /cannot compute the merge base|cannot list the files/, ref);
+    assert.equal(byName.stdout, bySha.stdout, ref);
+    assert.match(byName.stdout, new RegExp(`^code=true$[\\s\\S]*^base=${base}$`, 'm'), ref);
+  }
+  // The diff mode takes names too.
+  const diff = runClassify(['--config', cfgPath('python'), '--base', 'stack-base', '--head', 'HEAD'], { cwd: root });
+  assert.equal(JSON.parse(diff.stdout).code, true, diff.stderr);
+  assert.doesNotMatch(diff.stderr, /invalid (base|head) SHA/);
+  assert.match(diff.stderr, /the code flag stays on: pyproject\.toml exists on the base/);
+  // A name that is no commit keeps the old path: a note, and requires reads the head only.
+  const bad = runClassify(['--config', cfgPath('python'), '--stdin', '--base', 'no-such-branch'], { cwd: root, input });
+  assert.equal(bad.status, 0, bad.stderr);
+  assert.match(bad.stderr, /cannot compute the merge base of no-such-branch and HEAD/);
 });
 
 test('CLI CI mode (--stdin --base): a stack that is dormant on the base too stays off, with no warning', (t) => {
