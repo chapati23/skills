@@ -35,6 +35,12 @@ const NIGHTLY_CONCURRENCY = { group: '${{ github.workflow }}-${{ github.run_id }
 const UNTRUSTED_IN_RUN = [/\$\{\{\s*github\.event\b/, /github\.head_ref/, /workflow_run\.head_branch/];
 const DEFAULT_PUSH_COND = /github\.event_name == 'push' && github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/;
 const NODE_TOOLS = ['biome', 'tsc', 'vitest', 'playwright', 'knip', 'publint', 'attw', 'eslint', 'prettier', 'jest'];
+// Python tools that run inside the project environment: uv run --locked runs them from uv.lock
+// and fails when uv.lock is out of date. uvx and uv tool run resolve a tool and its
+// dependencies at run time, outside uv.lock, so a task line with either one is refused.
+// One exception stays: the PyPI pyright package is a wrapper that downloads the checker at run
+// time; render records it as the needs_review decision pyright_download.
+const PYTHON_TOOLS = ['ruff', 'mypy', 'pytest', 'pyright', 'basedpyright', 'pyrefly', 'ty', 'pip-audit'];
 const SEMVER_TAG = /^v\d+\.\d+\.\d+$/;
 const TRUSTED_IF = "github.event_name == 'pull_request'";
 
@@ -202,6 +208,11 @@ function checkSteps(file, id, job, ctx, err) {
       if (id !== ctx.saveJob) err('cache', file, `${label} saves a cache, but only job "${ctx.saveJob}" may save`);
       ctx.saves.push(`${file}#${id}`);
     }
+    if (/\buv cache prune\b/.test(run)) {
+      // The prune shapes the cache that the save step writes, so it follows the save rules.
+      if (!DEFAULT_PUSH_COND.test(String(step.if ?? ''))) err('cache', file, `${label} prunes the uv cache without the default-branch push condition`);
+      if (id !== ctx.saveJob) err('cache', file, `${label} prunes the uv cache, but only job "${ctx.saveJob}" saves it`);
+    }
     if (uses.startsWith('jdx/mise-action@')) {
       if (step.with?.cache !== false) err('cache', file, `${label} must set cache: false`);
       if (!step.with?.version) err('mise', file, `${label} must set an explicit version:`);
@@ -278,6 +289,42 @@ function checkMiseToml(text, err, packageManager) {
           err('pnpm-exec', file, `${file}:${n + 1}: Node tool "${tool}" must run through ${prefix}`);
         }
       }
+    }
+  });
+}
+
+// The flags of the first `uv sync` in a run line other than --locked: the extras, groups and
+// workspace members that the install task syncs. null when no run line calls uv sync; then the
+// rule does not compare the flags.
+function syncSelection(text) {
+  const m = text.split('\n').filter((l) => /^\s*run\s*=/.test(l)).join('\n').match(/\buv sync\b([^"';&|\n]*)/);
+  return m ? m[1].trim().split(/\s+/).filter((f) => f && f !== '--locked').sort().join(' ') : null;
+}
+
+// Each Python tool in a run line must follow "uv run --locked" with the same selection flags as
+// the install task's uv sync: uv run alone syncs only the default groups, so a task that runs
+// before install would miss a tool in another group. uv sync must pass --locked.
+function checkPythonMise(text, err) {
+  const file = 'mise.toml';
+  const selection = syncSelection(text);
+  text.split('\n').forEach((line, n) => {
+    if (!/^\s*run\s*=/.test(line)) return;
+    for (const tool of PYTHON_TOOLS) {
+      const re = new RegExp(`(^|[\\s"'\\[,;&|])${tool}(\\s|$|["'])`, 'g');
+      for (const m of line.matchAll(re)) {
+        const run = /uv run --locked((?:\s+--[a-z][a-z-]*)*)\s+$/.exec(line.slice(0, m.index + m[1].length));
+        if (!run) {
+          err('uv-locked', file, `${file}:${n + 1}: Python tool "${tool}" must run through uv run --locked`);
+        } else if (selection !== null && run[1].trim().split(/\s+/).filter(Boolean).sort().join(' ') !== selection) {
+          err('uv-locked', file, `${file}:${n + 1}: uv run of "${tool}" must pass the same flags as the install task's uv sync (${selection || 'none'})`);
+        }
+      }
+    }
+    for (const m of line.matchAll(/\buv sync\b[^"';&|]*/g)) {
+      if (!/\s--locked\b/.test(m[0])) err('uv-locked', file, `${file}:${n + 1}: uv sync must pass --locked`);
+    }
+    if (/(^|[\s"'[,;&|(])(uvx|uv\s+tool\s+run)(\s|$|["'])/.test(line)) {
+      err('uv-locked', file, `${file}:${n + 1}: uvx and uv tool run fetch a tool outside uv.lock; add the tool to a dependency group and run it with uv run --locked`);
     }
   });
 }
@@ -369,5 +416,6 @@ export function checkInvariants({ files, discovery, options = {} }) {
   }
   if (stack && files.has(CI_PATH)) checkGateParity(stack, ctx, err);
   if (files.has('mise.toml')) checkMiseToml(files.get('mise.toml'), err, discovery?.facts?.package_manager);
+  if (stack === 'python' && files.has('mise.toml')) checkPythonMise(files.get('mise.toml'), err);
   return { errors, warnings };
 }

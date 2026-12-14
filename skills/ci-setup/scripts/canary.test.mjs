@@ -412,6 +412,48 @@ test('start plants a Jest-globals test for a Jest repo found by discovery', (t) 
   assert.match(text, /^test\("ci-setup canary fails on purpose"/);
 });
 
+test('start plants a pytest test for a Python repo found by discovery, with no --tests', (t) => {
+  const dir = tmp(t);
+  const { env, origin, work } = makeRepos(dir);
+  fs.writeFileSync(path.join(work, '.git/hooks/pre-push'), '#!/bin/sh\nexit 0\n');
+  const fake = fakeGhSetup(dir, [
+    { match: ['pr', 'create'], stdout: 'https://github.com/o/r/pull/7\n' },
+    { match: ['pr', 'view'], stdout: '{}' },
+  ]);
+  const discovery = path.join(dir, 'discovery.json');
+  fs.writeFileSync(discovery, JSON.stringify({ shape: 'empty', declared_stack: ['python'], layout: LAYOUTS.PUBLIC, facts: { tests: 'pytest' } }));
+  const r = cli(['start', '--repo', REPO, '--base', 'main', '--state', path.join(dir, 's.json'), '--repo-dir', work,
+    '--discovery', discovery, '--render-report', renderReport(dir, { shape: 'python' }), '--case', 'd'], { ...env, ...fake.env });
+  assert.equal(r.code, 0, r.stderr + JSON.stringify(r.out));
+  assert.equal(r.out.not_run ?? false, false, JSON.stringify(r.out));
+  const text = git(env, dir, ['--git-dir', origin, 'show', `${r.out.sha}:tests/test_ci_setup_canary.py`]);
+  assert.match(text, /^    pytest\.fail\("ci-setup canary: this test fails on purpose"\)$/m);
+});
+
+test('the Python case files that must pass lint pass ruff with every rule; case b fails it (skips without ruff)', (t) => {
+  const probe = spawnSync('ruff', ['--version'], { encoding: 'utf8' });
+  if (probe.error || probe.status !== 0) { t.skip('ruff not on PATH'); return; }
+  const dir = tmp(t);
+  const files = {};
+  for (const id of ['a', 'b', 'd']) {
+    for (const ch of buildCase(id, { shape: 'python', layout: LAYOUTS.PUBLIC, testRunner: 'pytest' }).changes) {
+      fs.mkdirSync(path.dirname(path.join(dir, ch.path)), { recursive: true });
+      fs.writeFileSync(path.join(dir, ch.path), ch.content);
+      files[id] = ch.path;
+    }
+  }
+  fs.writeFileSync(path.join(dir, 'pyproject.toml'), '[project]\nname = "canary"\nversion = "0.1.0"\nrequires-python = ">=3.12"\n');
+  const ruff = (...args) => spawnSync('ruff', [...args, '--no-cache'], { cwd: dir, encoding: 'utf8' });
+  // D203/D213 conflict with D211/D212; CPY001 asks for a copyright header.
+  const strict = ['--select', 'ALL', '--ignore', 'D203,D213,CPY001'];
+  for (const id of ['a', 'd']) {
+    const lint = ruff('check', ...strict, files[id]);
+    assert.equal(lint.status, 0, `${id}: ${lint.stdout}`);
+    assert.equal(ruff('format', '--check', files[id]).status, 0, id);
+  }
+  assert.notEqual(ruff('check', files.b).status, 0, 'case b must fail lint');
+});
+
 test('start refuses a branch without a canary prefix', (t) => {
   const dir = tmp(t);
   const fake = fakeGhSetup(dir, []);
@@ -610,17 +652,18 @@ const checksFrom = (buckets) => [
   { name: 'Analyze (actions)', bucket: 'fail', state: 'FAILURE', workflow: 'CodeQL' },
 ];
 
-for (const shape of ['typescript', 'docs-repo']) {
+for (const shape of ['typescript', 'docs-repo', 'python']) {
+  const testRunner = shape === 'python' ? 'pytest' : 'vitest';
   for (const layout of [LAYOUTS.PUBLIC, LAYOUTS.PRIVATE]) {
     for (const id of caseIdsFor(shape)) {
       test(`assert case ${id} on ${shape} ${layout}`, (t) => {
         const dir = tmp(t);
         const sha = 'c'.repeat(40);
-        const built = buildCase(id, { shape, layout, testRunner: 'vitest' });
+        const built = buildCase(id, { shape, layout, testRunner });
         const ciOkFails = built.expect['ci-ok'] === 'fail';
         const jobs = jobsFor(built);
 
-        const state = writeState(dir, { shape, layout, caseId: id, sha });
+        const state = writeState(dir, { shape, layout, caseId: id, sha, tests: testRunner });
         const good = assertCase({ gh: assertGh({ sha, checks: checksFrom(built.expect), runs: okRuns(sha), jobs }), statePath: state, caseId: id, pr: 7 });
         assert.equal(good.code, 0, JSON.stringify(good));
         assert.equal(loadState(state).canaries[0].cases[0].state, 'asserted');
@@ -892,12 +935,13 @@ test('cases: slice-1 ids, shapes and expectations per layout', () => {
   assert.deepEqual(caseIds(), ['a', 'b', 'd', 'e', 'f']);
   assert.deepEqual(caseIdsFor('typescript'), ['a', 'b', 'd', 'e', 'f']);
   assert.deepEqual(caseIdsFor('docs-repo'), ['a', 'b', 'e']);
+  assert.deepEqual(caseIdsFor('python'), ['a', 'b', 'd', 'e', 'f']);
   for (const id of OUT_OF_SLICE) assert.throws(() => buildCase(id, { shape: 'typescript', layout: LAYOUTS.PUBLIC }), /out of slice 1/);
   assert.throws(() => buildCase('d', { shape: 'docs-repo', layout: LAYOUTS.PUBLIC }), /does not apply/);
-  for (const shape of ['typescript', 'docs-repo']) {
+  for (const shape of ['typescript', 'docs-repo', 'python']) {
     for (const layout of [LAYOUTS.PUBLIC, LAYOUTS.PRIVATE]) {
       for (const id of caseIdsFor(shape)) {
-        const b = buildCase(id, { shape, layout, testRunner: 'vitest' });
+        const b = buildCase(id, { shape, layout, testRunner: shape === 'python' ? 'pytest' : 'vitest' });
         assert.deepEqual(Object.keys(b.expect), JOBS[shape][layout]);
         assert.ok(b.changes.length > 0);
       }
@@ -909,6 +953,22 @@ test('cases: slice-1 ids, shapes and expectations per layout', () => {
   const jestD = buildCase('d', { shape: 'typescript', layout: LAYOUTS.PUBLIC, testRunner: 'jest' });
   assert.ok(!jestD.changes[0].content.includes('vitest'));
   assert.equal(jestD.notRun, null);
+  const pytestD = buildCase('d', { shape: 'python', layout: LAYOUTS.PUBLIC, testRunner: 'pytest' });
+  assert.equal(pytestD.changes[0].path, 'tests/test_ci_setup_canary.py');
+  assert.match(pytestD.changes[0].content, /^def test_ci_setup_canary_fails_on_purpose\(\) -> None:$/m);
+  // Strict rule sets: no comparison of constants or magic value (PLR0133, PLR2004), and a PEP 723
+  // block, which ruff's INP001 skips, in each Python file that must pass lint.
+  assert.doesNotMatch(pytestD.changes[0].content, /\bassert\b/);
+  for (const id of ['a', 'd']) {
+    const b = buildCase(id, { shape: 'python', layout: LAYOUTS.PUBLIC, testRunner: 'pytest' });
+    assert.match(b.changes[0].content, /^# \/\/\/ script\n# dependencies = \[\]\n# \/\/\/\n"""/, id);
+  }
+  assert.deepEqual(pytestD.expectSteps.map((s) => `${s.job}/${s.step}/${s.conclusion}`), ['test/install/success', 'test/unit/failure']);
+  // A runner that the shape has no test for: the case is not run, never pushed with no content.
+  assert.match(buildCase('d', { shape: 'python', layout: LAYOUTS.PUBLIC, testRunner: 'vitest' }).notRun, /plants no vitest test in a python repo/);
+  assert.match(buildCase('d', { shape: 'typescript', layout: LAYOUTS.PUBLIC, testRunner: 'pytest' }).notRun, /plants no pytest test in a typescript repo/);
+  const pyLint = buildCase('b', { shape: 'python', layout: LAYOUTS.PUBLIC });
+  assert.deepEqual(pyLint.expectSteps.map((s) => `${s.job}/${s.step}/${s.conclusion}`), ['lint/install/success', 'lint/ruff/failure']);
   const unknownD = buildCase('d', { shape: 'typescript', layout: LAYOUTS.PUBLIC });
   assert.match(unknownD.notRun, /no known test runner/);
   assert.deepEqual(unknownD.changes, []);

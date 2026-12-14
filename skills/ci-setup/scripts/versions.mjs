@@ -12,12 +12,22 @@
 //   ghrelease:<owner>/<repo>  GitHub releases of a tool; version is the tag as published.
 //   npm:<name>                https://registry.npmjs.org/<name>; versions with a hyphen suffix
 //                             and deprecated versions are skipped.
+//   pypi:<name>               the PyPI Simple API in JSON (PEP 691, upload times from PEP 700):
+//                             https://pypi.org/simple/<name>/. A version is published at the
+//                             upload time of its first file; a version whose files are all
+//                             yanked counts as deprecated. Only plain dotted versions count, so
+//                             a pre-release (1.0rc1), a post-release or a dev release is skipped.
+//                             The entry also lists python_candidates: for each distinct
+//                             requires-python value among the versions old enough, the newest
+//                             such version. Render picks the newest one that admits the
+//                             project's lower Python bound.
 //   mise:mise                 jdx/mise releases; the version drops the leading "v" (2026.11.6).
 //
 // CLI:
 //   node versions.mjs resolve --spec FILE [--now ISO] [--registry FILE] [--out FILE] [--json]
 // `--registry FILE` replaces every network source with an offline fixture:
-//   { "<key>": [{"version", "published", "sha"?, "prerelease"?, "draft"?, "deprecated"?}] }
+//   { "<key>": [{"version", "published", "sha"?, "prerelease"?, "draft"?, "deprecated"?,
+//                "requires_python"?}] }
 // Top-level keys that start with "_" (for example "_comment") are ignored.
 
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -27,6 +37,7 @@ import { makeGh, GhError } from './lib/gh.mjs';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const NPM_REGISTRY = 'https://registry.npmjs.org';
+const PYPI_SIMPLE = 'https://pypi.org/simple';
 const MISE_REPO = 'jdx/mise';
 const MAX_TAG_DEPTH = 5;
 
@@ -36,11 +47,12 @@ export class IncompleteError extends Error {
 }
 
 export function parseKey(key) {
-  const m = /^(action|ghrelease|npm|mise):(.+)$/.exec(String(key));
+  const m = /^(action|ghrelease|npm|pypi|mise):(.+)$/.exec(String(key));
   if (!m) return null;
   const [, kind, name] = m;
   if ((kind === 'action' || kind === 'ghrelease') && !/^[\w.-]+\/[\w.-]+$/.test(name)) return null;
   if (kind === 'mise' && name !== 'mise') return null;
+  if (kind === 'pypi' && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return null;
   return { kind, name };
 }
 
@@ -64,6 +76,7 @@ const ACCEPT = {
   action: (v) => /^v\d+\.\d+\.\d+$/.test(v),
   ghrelease: (v) => numericParts(v) !== null,
   npm: (v) => /^\d+\.\d+\.\d+$/.test(v),
+  pypi: (v) => numericParts(v) !== null && !v.startsWith('v'),
   mise: (v) => /^\d+\.\d+\.\d+$/.test(v),
 };
 
@@ -114,6 +127,16 @@ export async function resolveKey({ key, now, minAgeDays = MIN_AGE_DAYS, source }
   }
 
   const entry = { version: chosen.version, published: chosen.published };
+  if (parsed.kind === 'pypi' && candidates.some((c) => Object.hasOwn(c, 'requires_python'))) {
+    // Newest first, so the first version seen for a requires-python value is its newest one.
+    const newest = new Map();
+    for (const c of candidates) {
+      if (c.ms > cutoff) continue;
+      const spec = c.requires_python ?? null;
+      if (!newest.has(spec)) newest.set(spec, c.version);
+    }
+    entry.python_candidates = [...newest].map(([spec, version]) => ({ version, requires_python: spec }));
+  }
   if (parsed.kind === 'action') {
     let sha;
     try {
@@ -230,12 +253,59 @@ async function npmVersions(fetchImpl, name, env) {
   }));
 }
 
-// Network source: gh for GitHub releases and tags, fetch for npm.
+// The version in a distribution file name: the second dash-separated part of a wheel
+// (name-version-...-platform.whl), the part after the last dash of an sdist (name-version.tar.gz).
+export function pypiFileVersion(filename) {
+  const name = String(filename);
+  if (name.endsWith('.whl')) return name.split('-')[1] ?? null;
+  const m = /^(.+)-([^-]+)\.(tar\.gz|zip|tar\.bz2|tgz)$/.exec(name);
+  return m ? m[2] : null;
+}
+
+// Candidates from a PEP 691 JSON page: one per version in `versions`, published at the earliest
+// upload-time of its files. A version with no file, or with every file yanked, is skipped or
+// marked deprecated. requires_python is the requires-python value of its first file that is not
+// yanked and has one (PEP 691 gives it per file), else null.
+export function pypiCandidates(doc) {
+  const files = Array.isArray(doc && doc.files) ? doc.files : [];
+  const byVersion = new Map();
+  for (const f of files) {
+    const v = pypiFileVersion(f && f.filename);
+    if (!v) continue;
+    if (!byVersion.has(v)) byVersion.set(v, []);
+    byVersion.get(v).push(f);
+  }
+  const versions = Array.isArray(doc && doc.versions) ? doc.versions : [...byVersion.keys()];
+  return versions.filter((v) => byVersion.has(v)).map((v) => {
+    const list = byVersion.get(v);
+    const times = list.map((f) => f['upload-time']).filter(Boolean).sort();
+    const rp = list.find((f) => !f.yanked && typeof f['requires-python'] === 'string' && f['requires-python'].trim());
+    return {
+      version: v, published: times[0], deprecated: list.every((f) => Boolean(f.yanked)),
+      requires_python: rp ? rp['requires-python'].trim() : null,
+    };
+  });
+}
+
+async function pypiVersions(fetchImpl, name, env) {
+  const url = `${PYPI_SIMPLE}/${encodeURIComponent(name.toLowerCase())}/`;
+  let res;
+  try {
+    res = await fetchImpl(url, { headers: { accept: 'application/vnd.pypi.simple.v1+json' } });
+  } catch (err) {
+    throw new IncompleteError(`cannot reach ${url}: ${err.message}.${proxyHint(env)}`);
+  }
+  if (!res.ok) throw new Error(`${url} returned ${res.status}`);
+  return pypiCandidates(await res.json());
+}
+
+// Network source: gh for GitHub releases and tags, fetch for npm and PyPI.
 export function makeNetworkSource({ gh = makeGh(), fetchImpl = globalThis.fetch, env = process.env } = {}) {
   return {
     list(key) {
       const { kind, name } = parseKey(key);
       if (kind === 'npm') return npmVersions(fetchImpl, name, env);
+      if (kind === 'pypi') return pypiVersions(fetchImpl, name, env);
       return releases(gh, kind === 'mise' ? MISE_REPO : name);
     },
     sha(key, version) {

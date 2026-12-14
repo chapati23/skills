@@ -45,7 +45,7 @@ function replaceOnce(from, to) {
 }
 
 test('a clean render has no errors in every shape, layout and pinning mode', () => {
-  for (const shape of ['typescript', 'docs-repo']) {
+  for (const shape of ['typescript', 'docs-repo', 'python']) {
     for (const layout of ['public-parallel', 'private-compact']) {
       for (const pinning of ['lockfile', 'sha']) {
         const { d, files } = setup({ shape, layout, pinning });
@@ -125,6 +125,49 @@ for (const [rule, edit] of MUTATIONS) {
     assert.ok(rulesAfter(edit).includes(rule));
   });
 }
+
+test('python: the uv cache prune follows the cache-save rules', () => {
+  const opts = { shape: 'python' };
+  const pushIf = "github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)";
+  assert.deepEqual(rulesAfter(replaceOnce(`        if: ${pushIf}\n        run: mise exec -- uv cache prune --ci`, '        run: mise exec -- uv cache prune --ci'), opts), ['cache']);
+  // A prune step in the test job, which never saves the cache.
+  const moved = (t) => t.replace('      - name: unit\n', `      - name: prune\n        if: ${pushIf}\n        run: mise exec -- uv cache prune --ci\n      - name: unit\n`);
+  assert.deepEqual(rulesAfter(moved, opts), ['cache']);
+});
+
+test('python: every Python tool in mise.toml runs through uv run --locked with the install selection, and uv sync passes --locked', () => {
+  const d = { ...discovery('python'), facts: {} };
+  const errorsFor = (mise) => checkInvariants({ files: new Map([['mise.toml', mise]]), discovery: d }).errors
+    .filter((e) => e.rule === 'uv-locked').map((e) => e.message);
+  const good = [
+    'run = "uv sync --locked --all-extras --all-groups"',
+    'run = ["uv run --locked --all-extras --all-groups ruff format --check", "uv run --locked --all-groups --all-extras ruff check"]',
+    'run = \'uv run --locked --all-extras --all-groups pytest -m "not integration" || [ $? -eq 5 ]\'',
+    'description = "pytest and mypy are named here, outside a run line"',
+  ].join('\n');
+  assert.deepEqual(errorsFor(good), []);
+  assert.equal(errorsFor('run = "ruff check"').length, 1);
+  assert.equal(errorsFor('run = "uv run mypy ."').length, 1);
+  assert.equal(errorsFor('run = ["uv run --locked ruff format --check", "uv run --frozen ruff check"]').length, 1);
+  assert.equal(errorsFor('run = "uv sync --all-extras"').length, 1);
+  assert.equal(errorsFor('run = "uv sync --locked && pytest"').length, 1);
+  // uv run alone syncs only the default groups: a tool in another group or a workspace member is
+  // missing until install runs. Each uv run passes the flags of the install task's uv sync.
+  const install = 'run = "uv sync --locked --all-extras --all-groups --all-packages"';
+  assert.equal(errorsFor(`${install}\nrun = "uv run --locked pytest"`).length, 1);
+  assert.equal(errorsFor(`${install}\nrun = "uv run --locked --all-extras --all-groups mypy ."`).length, 1);
+  assert.deepEqual(errorsFor(`${install}\nrun = "uv run --locked --all-packages --all-extras --all-groups mypy ."`), []);
+  // uvx and uv tool run fetch a tool at run time, outside uv.lock.
+  assert.equal(errorsFor('run = \'f=x; uvx pip-audit@2.10.1 --requirement "$f"\'').length, 1);
+  assert.equal(errorsFor('run = "uvx ruff@0.17.5 check"').length, 1);
+  assert.equal(errorsFor('run = "uv tool run --from foo bar"').length, 1);
+  assert.equal(errorsFor('run = "uv  tool  run ty check"').length, 2);
+  assert.deepEqual(errorsFor('run = \'uv export --frozen --quiet && uv run --locked pip-audit --requirement "$f"\''), []);
+  for (const tool of ['basedpyright', 'ty check', 'pip-audit -r x']) assert.equal(errorsFor(`run = "${tool}"`).length, 1, tool);
+  // The rule applies to the python stack only.
+  const ts = checkInvariants({ files: new Map([['mise.toml', 'run = "ruff check"']]), discovery: discovery('typescript') });
+  assert.deepEqual(ts.errors.filter((e) => e.rule === 'uv-locked'), []);
+});
 
 test('trusted-author step must come before the evaluate step', () => {
   const rules = rulesAfter((t) => {

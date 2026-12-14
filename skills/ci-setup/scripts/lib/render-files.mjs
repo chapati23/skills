@@ -45,6 +45,8 @@ export const TOOL_KEYS = {
   shellcheck: 'ghrelease:koalaman/shellcheck',
   shfmt: 'ghrelease:mvdan/sh',
   biome: 'npm:@biomejs/biome',
+  uv: 'ghrelease:astral-sh/uv',
+  pipAudit: 'pypi:pip-audit',
 };
 
 // Package managers the TypeScript stack supports. pnpm is the default for new repos (Q14);
@@ -82,6 +84,8 @@ const TOOL_CONFIG_PATHS = {
     'eslint.config.*', '.eslintrc*', 'jest.config.*', 'vite.config.*', ...MARKDOWN_CONFIG_PATHS,
     '.editorconfig'],
   'docs-repo': [...MARKDOWN_CONFIG_PATHS, '.shellcheckrc', '.editorconfig'],
+  python: ['ruff.toml', '.ruff.toml', 'mypy.ini', '.mypy.ini', 'pytest.ini', '.pytest.ini', 'pytest.toml',
+    '.pytest.toml', 'pyrightconfig.json', 'pyrefly.toml', 'ty.toml', 'setup.cfg', 'tox.ini', ...MARKDOWN_CONFIG_PATHS],
 };
 
 // Packages that the generated TypeScript tasks call. `devDependencies(ctx)` lists the ones the
@@ -92,6 +96,115 @@ const DEV_TOOLS = {
   vitest: { name: 'vitest', key: 'npm:vitest', reason: 'mise tasks test and test-integration run vitest' },
   jestJunit: { name: 'jest-junit', key: 'npm:jest-junit', reason: 'the Jest test tasks write JUnit XML for test-baseline' },
 };
+
+// Python tools that the generated tasks run with `uv run --locked`, so each one must be in the
+// project environment. `devDependencies(ctx)` lists the ones uv.lock does not hold; phase 4
+// adds them to the dev dependency group with `uv add --dev`, which also updates uv.lock.
+const PY_DEV_TOOLS = {
+  ruff: { name: 'ruff', key: 'pypi:ruff', reason: 'mise task lint runs ruff format --check and ruff check' },
+  mypy: { name: 'mypy', key: 'pypi:mypy', reason: 'mise task typecheck runs mypy' },
+  pyright: { name: 'pyright', key: 'pypi:pyright', reason: 'mise task typecheck runs pyright' },
+  basedpyright: { name: 'basedpyright', key: 'pypi:basedpyright', reason: 'mise task typecheck runs basedpyright' },
+  pyrefly: { name: 'pyrefly', key: 'pypi:pyrefly', reason: 'mise task typecheck runs pyrefly check' },
+  ty: { name: 'ty', key: 'pypi:ty', reason: 'mise task typecheck runs ty check' },
+  pytest: { name: 'pytest', key: 'pypi:pytest', reason: 'mise tasks test and test-integration run pytest' },
+  pipAudit: { name: 'pip-audit', key: TOOL_KEYS.pipAudit, reason: 'mise task audit runs pip-audit' },
+};
+
+// The one blocking type checker per Python repo: mypy by default, or the checker that the repo
+// configures (discover sets facts.typecheck). The basedpyright and ty commands are the ones that
+// their documentation gives.
+const PY_TYPECHECK = {
+  mypy: { cmd: 'mypy .', description: 'Type check (mypy)' },
+  pyright: { cmd: 'pyright', description: 'Type check (pyright)' },
+  basedpyright: { cmd: 'basedpyright', description: 'Type check (basedpyright)' },
+  pyrefly: { cmd: 'pyrefly check', description: 'Type check (pyrefly)' },
+  ty: { cmd: 'ty check', description: 'Type check (ty)' },
+};
+
+// The extras, dependency groups and workspace members that the install task syncs. Every
+// `uv run` in mise.toml passes the same flags: `uv run` alone syncs only the default groups, so
+// a task that runs before `install` (the phase 6 test tasks, the nightly audit) would miss
+// a tool that a non-default group or a workspace member holds. devDependencies counts such a
+// tool as present, because uv.lock lists it.
+function uvSelection(facts) {
+  return `--all-extras --all-groups${facts.workspace ? ' --all-packages' : ''}`;
+}
+
+// PEP 503 name normalization: lower case, every run of "-", "_" and "." becomes "-".
+const normalizePyName = (name) => String(name).toLowerCase().replace(/[-_.]+/g, '-');
+
+// The package names of a uv.lock text. The tool reads uv.lock, not pyproject.toml: uv writes
+// uv.lock (one [[package]] entry with a name line each), while a regex over pyproject.toml also
+// matches a description, a comment or a [tool.*] table. A package in uv.lock is installed by
+// each task that runs a Python tool: each one syncs every extra and group (uvSelection).
+export function uvLockPackages(text) {
+  const names = new Set();
+  for (const m of String(text ?? '').matchAll(/^\[\[package\]\]\r?\nname = "([^"]+)"/gm)) names.add(normalizePyName(m[1]));
+  return names;
+}
+
+// The lower bound of [project] requires-python as [major, minor, ...], or null when the value is
+// missing or has a form that this reader does not take. It takes one lower clause (>=X.Y,
+// ~=X.Y or ==X.Y.*), optionally with upper clauses (<V or <=V).
+export function requiresPythonFloor(pyproject) {
+  const text = String(pyproject ?? '');
+  // Horizontal space only before the header: \s would also take the blank line above it, and
+  // the header would then stay in the body and end the table at once.
+  const start = text.search(/^[ \t]*\[project\][ \t]*(#.*)?\r?$/m);
+  if (start < 0) return null;
+  const body = text.slice(start).split(/\r?\n/).slice(1);
+  const end = body.findIndex((l) => /^\s*\[/.test(l));
+  const table = (end < 0 ? body : body.slice(0, end)).join('\n');
+  const m = /^\s*requires-python\s*=\s*(["'])([^"'\n]*)\1/m.exec(table);
+  if (!m) return null;
+  let floor = null;
+  for (const raw of m[2].split(',')) {
+    const clause = raw.trim();
+    const lower = /^(?:>=|~=)\s*(\d+(?:\.\d+)+)$/.exec(clause) ?? /^==\s*(\d+(?:\.\d+)*)\.\*$/.exec(clause);
+    if (lower) {
+      if (floor) return null;
+      floor = lower[1].split('.').map(Number);
+    } else if (!/^<=?\s*\d+(?:\.\d+)*$/.test(clause)) {
+      return null;
+    }
+  }
+  return floor;
+}
+
+function cmpParts(a, b) {
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+// True when a PEP 440 specifier set (a release's requires-python) admits the version, false
+// when it does not, null when a clause has a form that this reader does not take.
+export function specifierAdmits(spec, version) {
+  if (spec == null || String(spec).trim() === '') return true;
+  for (const raw of String(spec).split(',')) {
+    const m = /^(~=|==|!=|<=|>=|<|>)\s*(\d+(?:\.\d+)*)(\.\*)?$/.exec(raw.trim());
+    if (!m) return null;
+    const [, op, v, star] = m;
+    const want = v.split('.').map(Number);
+    const prefix = cmpParts(version.slice(0, want.length), want) === 0;
+    const c = cmpParts(version, want);
+    let ok;
+    if (star) {
+      if (op !== '==' && op !== '!=') return null;
+      ok = op === '==' ? prefix : !prefix;
+    } else if (op === '~=') {
+      if (want.length < 2) return null;
+      ok = c >= 0 && cmpParts(version.slice(0, want.length - 1), want.slice(0, -1)) === 0;
+    } else {
+      ok = { '==': c === 0, '!=': c !== 0, '<=': c <= 0, '>=': c >= 0, '<': c < 0, '>': c > 0 }[op];
+    }
+    if (!ok) return false;
+  }
+  return true;
+}
 
 const VITEST_CONFIG_RE = /^vitest\.(config|workspace)\.[cm]?[jt]s$/;
 const VITE_CONFIG_RE = /^vite\.config\.[cm]?[jt]s$/;
@@ -148,12 +261,13 @@ export function biomeJson(value, depth = 0) {
 // The stack the renderer builds for: the shape, or for an empty repo its Declared stack.
 export function resolveStack(discovery, declared = discovery.declared_stack ?? []) {
   const shape = discovery.shape;
-  if (shape === 'typescript' || shape === 'docs-repo') return shape;
+  if (shape === 'typescript' || shape === 'docs-repo' || shape === 'python') return shape;
   if (shape === 'empty') {
-    if (declared.includes('python') || declared.includes('rust')) {
+    if (declared.includes('rust') || (declared.includes('python') && declared.includes('typescript'))) {
       throw new Error(`Declared stack ${declared.join(',')} is not supported in this version`);
     }
     if (declared.includes('typescript')) return 'typescript';
+    if (declared.includes('python')) return 'python';
     if (declared.includes('docs') || declared.includes('docs-repo')) return 'docs-repo';
     throw new Error('empty repo without a Declared stack: ask "What is this repo for, and which languages will it use?"');
   }
@@ -171,6 +285,8 @@ function normFacts(discovery) {
     node_version: f.node_version ?? null,
     frameworks: f.frameworks ?? [],
     renovate: f.renovate === true,
+    typecheck: f.typecheck ?? null,
+    workspace: f.workspace === true,
   };
 }
 
@@ -192,9 +308,40 @@ function context({ discovery, versions, options = {} }) {
       : 'Declared stack docs on a repo with files of no stack that this version builds: no job lints, type-checks or tests them';
     decisions.push({ key: 'unchecked_code', value, source: 'declared', needs_review: true });
   }
+  // discover kept the recorded docs-repo stack of a repo whose code this version can now check.
+  const migration = discovery.stack_migration;
+  if (stack === 'docs-repo' && migration?.detected) {
+    const to = migration.detected;
+    decisions.push({ key: 'stack_migration', value: `.github/ci-setup.json records the stack docs-repo, and the repo now holds ${to} code; no job checks that code, and this version does not switch an existing setup to another stack (issue 14 in chapati23/skills)`, source: 'detected', needs_review: true });
+  }
   let pmName = 'pnpm';
   let lint = null;
   let tests = null;
+  let typecheck = null;
+  if (stack === 'python') {
+    lint = 'ruff';
+    tests = 'pytest';
+    typecheck = PY_TYPECHECK[facts.typecheck] ? facts.typecheck : 'mypy';
+    decisions.push({ key: 'package_manager', value: 'uv (uv sync --locked)', source: 'settled' });
+    decisions.push({ key: 'lint', value: 'ruff (format check and lint)', source: 'settled' });
+    decisions.push(facts.typecheck && PY_TYPECHECK[facts.typecheck]
+      ? { key: 'typecheck', value: `${typecheck} kept: the repo configures it${typecheck === 'ty' ? ' (ty is in beta)' : ''}`, source: 'detected' }
+      : { key: 'typecheck', value: 'mypy . (the default blocking type checker); without a mypy config, mypy does not check the bodies of functions that have no annotations (set check_untyped_defs = true in a [tool.mypy] table to check them)', source: 'default' });
+    if (typecheck === 'pyright') {
+      decisions.push({ key: 'pyright_download', value: 'the PyPI package pyright is a wrapper: when it runs, it installs the pyright npm package (and Node when none is on PATH) at run time. uv.lock pins the wrapper only; the checker that runs is not in uv.lock or mise.lock and does not follow the 14-day rule, and the typecheck task fails when the npm registry is unreachable', source: 'detected', needs_review: true });
+    }
+    const linters = discovery.facts?.other_linters ?? [];
+    if (linters.length) {
+      decisions.push({ key: 'other_linters', value: `the lint task runs ruff, which does not read these configs: ${linters.map((l) => `${l.tool} (${l.config})`).join(', ')}. Move the settings that the repo needs to the ruff config, or the first Gate can fail on rules that the owner did not choose`, source: 'detected', needs_review: true });
+    }
+    const addopts = discovery.facts?.pytest_addopts_marker ?? [];
+    if (addopts.length) {
+      decisions.push({ key: 'pytest_addopts', value: `addopts in ${addopts.join(', ')} passes -m. The test tasks pass -m "not integration" and -m integration on the command line, and the last -m wins, so CI and the Gate replace the repo's marker expression and run the tests that it deselects. Edit the test tasks in mise.toml if those tests must stay out`, source: 'detected', needs_review: true });
+    }
+    if (discovery.facts?.llm === true) {
+      decisions.push({ key: 'llm_code', value: 'the repo uses an LLM or agent SDK; this version builds the core Python CI only: no network-blocked tests with dummy keys, no recorded-response checks, no live or eval workflow (references/python.md)', source: 'detected', needs_review: true });
+    }
+  }
   if (stack === 'typescript') {
     pmName = facts.package_manager ?? 'pnpm';
     if (!PACKAGE_MANAGERS[pmName]) {
@@ -214,7 +361,7 @@ function context({ discovery, versions, options = {} }) {
   }
   const existing = new Set(options.existing_paths ?? discovery.signals ?? []);
   return {
-    discovery, versions, options, stack, facts, pinning, decisions, existing, lint, tests,
+    discovery, versions, options, stack, facts, pinning, decisions, existing, lint, tests, typecheck,
     pmName, pm: PACKAGE_MANAGERS[pmName] ?? PACKAGE_MANAGERS.pnpm,
     layout: discovery.layout ?? LAYOUTS.PUBLIC,
     date: (options.now ?? new Date().toISOString()).slice(0, 10),
@@ -228,6 +375,9 @@ function toolKeyList(ctx) {
   if (ctx.stack === 'typescript') {
     if (ctx.pm.toolKey) keys.push(ctx.pm.toolKey);
     if (ctx.lint === 'biome') keys.push(TOOL_KEYS.biome);
+  } else if (ctx.stack === 'python') {
+    // pip-audit is a dev tool of the project (devToolList), so uv.lock pins it.
+    keys.push(TOOL_KEYS.uv);
   } else {
     keys.push(TOOL_KEYS.shellcheck, TOOL_KEYS.shfmt);
   }
@@ -236,6 +386,7 @@ function toolKeyList(ctx) {
 
 // The dev tools the stack's tasks call (DEV_TOOLS entries), whether or not the repo has them.
 function devToolList(ctx) {
+  if (ctx.stack === 'python') return [PY_DEV_TOOLS.ruff, PY_DEV_TOOLS[ctx.typecheck], PY_DEV_TOOLS.pytest, PY_DEV_TOOLS.pipAudit];
   if (ctx.stack !== 'typescript') return [];
   const list = [];
   if (ctx.lint === 'biome') list.push(DEV_TOOLS.biome);
@@ -259,16 +410,52 @@ function packageDeps(pkg) {
 // create one (an install of the dev tools would write package.json and a lockfile, which turn
 // those flags on in the Setup PR).
 export function isDormantStack(ctx) {
-  return ctx.stack === 'typescript' && ctx.discovery.shape === 'empty' && ctx.options.package_json == null;
+  if (ctx.discovery.shape !== 'empty') return false;
+  if (ctx.stack === 'python') return ctx.options.pyproject_toml == null;
+  return ctx.stack === 'typescript' && ctx.options.package_json == null;
 }
 
 // [{name, version, reason}] for every dev tool that the tasks call and package.json lacks.
 // A dormant stack lists none: the user adds package.json and the tools later.
 export function devDependencies(ctx) {
   if (isDormantStack(ctx)) return [];
+  if (ctx.stack === 'python') {
+    const locked = uvLockPackages(ctx.options.uv_lock);
+    const missing = devToolList(ctx).filter((t) => !locked.has(normalizePyName(t.name)));
+    return pythonDevVersions(ctx, missing);
+  }
   const deps = packageDeps(ctx.options.package_json);
   return devToolList(ctx).filter((t) => !Object.hasOwn(deps, t.name))
     .map((t) => ({ name: t.name, version: versionOf(ctx, t.key), reason: t.reason }));
+}
+
+// The version of each missing Python dev tool. uv locks for the whole requires-python range of
+// the project, so a release whose own requires-python excludes the project's lower bound cannot
+// be added. versions.json lists, per pypi key, the newest release that the age rule admits for
+// each distinct requires-python value (python_candidates); this picks the newest one that admits
+// the lower bound. When the bound is unreadable, or no release fits, the tool keeps the newest
+// version and a needs_review decision names it.
+function pythonDevVersions(ctx, tools) {
+  if (tools.length === 0) return [];
+  const floor = requiresPythonFloor(ctx.options.pyproject_toml);
+  const unchecked = [];
+  const out = tools.map((t) => {
+    const newest = versionOf(ctx, t.key);
+    const candidates = ctx.versions?.entries?.[t.key]?.python_candidates;
+    if (!floor || !Array.isArray(candidates)) { unchecked.push(t.name); return { name: t.name, version: newest, reason: t.reason }; }
+    const fit = candidates.filter((c) => specifierAdmits(c.requires_python, floor) === true)
+      .map((c) => String(c.version))
+      .sort((a, b) => cmpParts(b.split('.').map(Number), a.split('.').map(Number)))[0];
+    if (!fit) { unchecked.push(t.name); return { name: t.name, version: newest, reason: t.reason }; }
+    return { name: t.name, version: fit, reason: t.reason };
+  });
+  if (unchecked.length) {
+    const why = !floor
+      ? 'pyproject.toml has no [project] requires-python of a form that render reads (>=X.Y, ~=X.Y or ==X.Y.*, with optional <V clauses)'
+      : `no release that the age rule admits supports Python ${floor.join('.')}, the lower bound of requires-python, or versions.json lists no requires-python per release`;
+    ctx.decisions.push({ key: 'dev_dependency_python', value: `${unchecked.join(', ')}: ${why}; dev_dependencies lists the newest version, which uv add --dev may fail to lock for every Python that the project supports. Check each one before phase 4`, source: 'detected', needs_review: true });
+  }
+  return out;
 }
 
 // The Jest major version from the package.json range, or null when it is not readable.
@@ -375,6 +562,7 @@ function renderMise(ctx) {
   if (!ctx.facts.node_version) {
     ctx.decisions.push({ key: 'node', value: `node ${DEFAULT_NODE_VERSION} (LTS line); mise.lock pins the exact release`, source: 'default' });
   }
+  if (ctx.stack === 'python') return renderPythonMise(ctx, common);
   if (ctx.stack === 'docs-repo') {
     return fill(readTemplate('mise.docs-repo.toml'), {
       ...common,
@@ -398,6 +586,44 @@ function renderMise(ctx) {
     BUILD: ctx.pm.build(ctx.facts.scripts.includes('build')),
     AUDIT: ctx.pm.audit,
   }, 'mise.toml');
+}
+
+function renderPythonMise(ctx, common) {
+  const check = PY_TYPECHECK[ctx.typecheck];
+  const select = uvSelection(ctx.facts);
+  const uvRun = `uv run --locked ${select}`;
+  ctx.decisions.push({ key: 'tests_empty', value: 'both test tasks pass when pytest collects no test (exit code 5): a repo with no tests yet passes the Gate; once seeded, test-baseline min_tests fails when tests are deleted', source: 'judgment' });
+  ctx.decisions.push({ key: 'integration_marker', value: 'test-integration runs the tests marked integration (pytest -m integration) and test runs the rest; register the marker in the pytest config (markers = ["integration: ..."]) so that a strict-markers run accepts it', source: 'settled' });
+  if (!ctx.existing.has('.python-version')) {
+    ctx.decisions.push({ key: 'python_version', value: 'the repo has no .python-version: uv picks the newest managed Python that requires-python allows, so the Gate and CI can run different versions; commit one with uv python pin <version>', source: 'detected', needs_review: true });
+  }
+  if (ctx.facts.workspace) {
+    ctx.decisions.push({ key: 'uv_workspace', value: 'pyproject.toml declares a uv workspace: the install task and each uv run in the tasks sync every member (--all-packages)', source: 'detected' });
+  }
+  return fill(readTemplate('mise.python.toml'), {
+    ...common,
+    UV_VERSION: versionOf(ctx, TOOL_KEYS.uv),
+    // A workspace member that is not a dependency of the root project is still installed
+    // (install passes --all-packages), so the audit exports every member's dependencies too.
+    AUDIT_ALL_PACKAGES: ctx.facts.workspace ? ' --all-packages' : '',
+    // --all-groups: devDependencies counts a tool that any dependency group names, so install
+    // must sync every group, not only the default dev group.
+    INSTALL: `uv sync --locked ${select}`,
+    UV_RUN: uvRun,
+    TYPECHECK: `${uvRun} ${check.cmd}`,
+    TYPECHECK_DESCRIPTION: check.description,
+  }, 'mise.toml');
+}
+
+// ruff.toml, unless the repo already configures ruff in pyproject.toml: ruff reads ruff.toml
+// first, so a seeded file would replace the repo's [tool.ruff] settings.
+function ruffConfigDecision(ctx) {
+  if (/^\s*\[tool\.ruff[\].]/m.test(ctx.options.pyproject_toml ?? '')) {
+    ctx.decisions.push({ key: 'ruff_config', value: 'kept [tool.ruff] in pyproject.toml; no ruff.toml written. pyproject.toml is not a protected path, so a PR can change those rules without the owner', source: 'detected', needs_review: true });
+    return false;
+  }
+  ctx.decisions.push({ key: 'ruff_config', value: 'ruff.toml with the rule sets E, F, I, B, UP, ASYNC, S and RUF (E501 off; S101 off in tests)', source: 'settled' });
+  return true;
 }
 
 function renderBiome(ctx) {
@@ -459,6 +685,7 @@ function renderDependabot(ctx) {
   const values = { SKILL_VERSION: ctx.skillVersion, GENERATED_DATE: ctx.date };
   let out = fill(readTemplate('dependabot.yml'), values, 'dependabot.yml');
   if (ctx.stack === 'typescript') out += fill(readTemplate('dependabot-npm.yml'), values, 'dependabot.yml');
+  if (ctx.stack === 'python') out += fill(readTemplate('dependabot-uv.yml'), values, 'dependabot.yml');
   return out;
 }
 
@@ -542,6 +769,9 @@ export function renderRepoFiles({ discovery, versions, options = {} }) {
       files.set('vitest.config.ts', readTemplate('vitest.config.ts'));
     }
   }
+  if (ctx.stack === 'python' && ruffConfigDecision(ctx)) {
+    files.set('ruff.toml', fill(readTemplate('ruff.toml'), dated, 'ruff.toml'));
+  }
   if (ctx.facts.renovate) {
     ctx.decisions.push({ key: 'dependabot', value: 'no .github/dependabot.yml written: the repo has a Renovate config, and Dependabot version updates never run next to Renovate', source: 'detected', needs_review: true });
   } else {
@@ -558,11 +788,13 @@ export function renderRepoFiles({ discovery, versions, options = {} }) {
   copyClassifierAssets(ctx, files);
   const dormant = isDormantStack(ctx);
   if (dormant) {
-    ctx.decisions.push({ key: 'dormant_stack', value: 'no root package.json: dev_dependencies is empty and setup installs nothing; the code and deps jobs start when the user adds package.json and the dev tools', source: 'detected' });
+    const manifest = ctx.stack === 'python' ? 'pyproject.toml' : 'package.json';
+    ctx.decisions.push({ key: 'dormant_stack', value: `no root ${manifest}: dev_dependencies is empty and setup installs nothing; the code and deps jobs start when the user adds ${manifest} and the dev tools`, source: 'detected' });
   }
+  const devDeps = devDependencies(ctx);
   return {
     files, stack: ctx.stack, decisions: ctx.decisions, agents_section: renderAgentsSection(ctx),
-    dev_dependencies: devDependencies(ctx), dormant_stack: dormant,
+    dev_dependencies: devDeps, dormant_stack: dormant,
   };
 }
 

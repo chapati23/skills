@@ -4,14 +4,16 @@
 // It has no dependencies, so it runs with the runner image's Node before any install.
 //
 // Usage:
-//   classify.mjs [--config FILE] [--stdin | --base SHA --head SHA] [--all]
+//   classify.mjs [--config FILE] [--stdin [--base SHA] | --base SHA --head SHA] [--all]
 //                [--local [--base-ref REF]] [--languages] [--protected [--manifest FILE]]
 //                [--format json|github-output] [--test [FILE]] [--repo-dir DIR]
 //
 // Modes (pick one; the default classifies a diff):
 //   default      Read changed paths and print Change flags. Paths come from stdin, or from
 //                `git diff --name-only -z --no-renames BASE...HEAD` when --base and --head
-//                are given. A rename counts as a delete plus an add.
+//                are given. A rename counts as a delete plus an add. With --stdin, --base SHA
+//                names the base of the diff on stdin; `requires` then reads the files of the
+//                merge base of that SHA and HEAD too.
 //   --all        Print every flag true (push, schedule, workflow_dispatch).
 //   --local      Diff merge-base(REF, HEAD) against the working tree, plus untracked files.
 //                REF defaults to origin/HEAD, then origin/main. A missing REF acts like --all.
@@ -29,7 +31,15 @@
 //
 // Fail open: an unknown path, a missing or invalid base, an empty diff or a git error turns
 // every flag true. `requires` applies last, also after a fail-open result, whenever the tracked
-// file list is known: a flag is forced false when no tracked file matches its patterns.
+// file list is known: a flag is forced false when no tracked file matches its patterns. For a
+// flag that `requires_base` lists (the flags that guard the stack, such as code and deps), only
+// when the stack is dormant on the base too. The base is the commit that the three-dot diff
+// starts from: the merge base of --base and the head (--head, or HEAD with --stdin), or the
+// merge-base in --local mode. When git cannot compute the merge base, the --base commit counts.
+// When a file of the base matches the patterns, the change removed the stack's required
+// files: the flag stays true, so its jobs still run (the install fails), and the Classifier
+// prints one ::warning per such flag on stderr that names the files. With no readable base
+// (--all, a fail-open result, stdin without --base), only the tracked files count.
 // A flag that the config does not list under `flags` is always false (the shape has no job).
 //
 // Exit codes: 0 ok, 1 a fixture row failed, 2 bad usage or an invalid config.
@@ -150,6 +160,10 @@ export function validateConfig(config) {
     config.ignore || [],
     ...Object.values(config.requires || {}),
   ];
+  const keep = config.requires_base ?? [];
+  if (!Array.isArray(keep) || keep.some((f) => !Object.hasOwn(config.requires || {}, f))) {
+    throw new Error('"requires_base" must be an array of flags that "requires" lists');
+  }
   for (const list of lists) {
     if (!Array.isArray(list)) throw new Error('every pattern list must be an array');
     list.forEach(globToRegExp);
@@ -176,8 +190,10 @@ export function allFlags(config, value) {
 }
 
 // paths: changed repo-relative paths. tracked: every tracked path, or null when unknown.
-// Returns { flags, reason } where reason explains a fail-open result.
-export function classifyPaths(paths, config, tracked, { all = false } = {}) {
+// baseTracked: every path of the base commit, or null when no base can be read.
+// Returns { flags, reason, kept } where reason explains a fail-open result, and kept lists
+// { flag, files } for each `requires_base` flag that stays true because the base had the files.
+export function classifyPaths(paths, config, tracked, { all = false, baseTracked = null } = {}) {
   let flags = allFlags(config, false);
   let reason = null;
   if (all) {
@@ -198,14 +214,29 @@ export function classifyPaths(paths, config, tracked, { all = false } = {}) {
       for (const f of hit) flags[f] = true;
     }
   }
+  const kept = [];
   if (tracked) {
     for (const [flag, pats] of Object.entries(config.requires || {})) {
       if (!flags[flag]) continue;
       const m = compileGlobs(pats);
-      if (!tracked.some(m)) flags[flag] = false;
+      if (tracked.some(m)) continue;
+      // The stack is active on the base and the change removes its required files: keep the
+      // flag, so the install step fails loudly instead of ci-ok passing with no check.
+      const removed = baseTracked && (config.requires_base || []).includes(flag) ? baseTracked.filter(m) : [];
+      if (removed.length) kept.push({ flag, files: removed });
+      else flags[flag] = false;
     }
   }
-  return { flags, reason };
+  return { flags, reason, kept };
+}
+
+// One ::warning line per flag that `requires` kept true (classifyPaths().kept).
+export function requiresWarnings(kept) {
+  return (kept || []).map(({ flag, files }) => {
+    const shown = files.slice(0, 3).join(', ') + (files.length > 3 ? ` and ${files.length - 3} more` : '');
+    return workflowCommand('warning', { title: 'ci-setup' },
+      `the ${flag} flag stays on: ${shown} exists on the base but not at the head, so the ${flag} jobs still run`);
+  });
 }
 
 const SHA_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -279,6 +310,20 @@ export function trackedFiles(root) {
   } catch { return null; }
 }
 
+// The merge base of a base commit and a head (a SHA or HEAD), or null when git cannot compute it.
+export function mergeBase(root, base, head) {
+  const b = validBase(base);
+  if (!b || (head !== 'HEAD' && !validBase(head))) return null;
+  try { return validBase(git(root, ['merge-base', b, head]).trim()); } catch { return null; }
+}
+
+// Every path of a base commit, or null when git cannot read it.
+export function baseFiles(root, base) {
+  const b = validBase(base);
+  if (!b) return null;
+  try { return splitPaths(git(root, ['ls-tree', '-r', '-z', '--name-only', `${b}^{commit}`])); } catch { return null; }
+}
+
 // Returns { paths, base, error }.
 export function diffPaths(root, base, head) {
   const b = validBase(base);
@@ -338,7 +383,13 @@ export function runFixtures(config, fixtures) {
       for (const n of notices) if (/[\r\n]/.test(n)) problems.push(`unsafe notice line ${JSON.stringify(n)}`);
     } else {
       const known = mode === 'git-error' ? null : tracked;
-      const { flags } = classifyPaths(row.paths || [], config, known, { all: mode === 'all' });
+      const { flags, kept } = classifyPaths(row.paths || [], config, known,
+        { all: mode === 'all', baseTracked: row.base_tracked || null });
+      if (row.expect_kept) {
+        const got = kept.map((k) => k.flag).sort();
+        const want = [...row.expect_kept].sort();
+        if (JSON.stringify(got) !== JSON.stringify(want)) problems.push(`kept ${JSON.stringify(got)} != ${JSON.stringify(want)}`);
+      }
       if (row.expect) {
         for (const f of FLAGS) {
           const want = Boolean(row.expect[f]);
@@ -476,9 +527,24 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
     result = { flags: allFlags(config, true), reason: 'git ls-files failed' };
     base = '';
   } else {
-    result = classifyPaths(paths, config, tracked, { all: Boolean(o.all) });
+    // The base of the diff: its files tell a removed stack from a dormant one (`requires`).
+    // A three-dot diff starts at the merge base of the base and the head, so the files come
+    // from that commit too. --local already gives the merge-base.
+    let filesBase = base;
+    if (root && base && !o.all && !o.local) {
+      const head = o.head && !o.stdin ? o.head : 'HEAD';
+      filesBase = mergeBase(root, base, head);
+      if (!filesBase) {
+        io.stderr.write(`classify: cannot compute the merge base of ${escapeData(base)} and ${escapeData(head)}; requires reads the files of base ${escapeData(base)}\n`);
+        filesBase = base;
+      }
+    }
+    const baseTracked = root && base && !o.all ? baseFiles(root, filesBase) : null;
+    if (root && base && !o.all && !baseTracked) io.stderr.write(`classify: cannot list the files of base ${escapeData(filesBase)}; requires reads the head only\n`);
+    result = classifyPaths(paths, config, tracked, { all: Boolean(o.all), baseTracked });
   }
   if (result.reason && result.reason !== 'all') io.stderr.write(`classify: fail open (${escapeData(result.reason)})\n`);
+  for (const line of requiresWarnings(result.kept)) io.stderr.write(`${line}\n`);
   io.stdout.write(formatFlags(result.flags, o.format, base));
   return EXIT.OK;
 }

@@ -20,8 +20,9 @@
     "biome.json*", "tsconfig*.json", "vitest.config.*", "playwright.config.*",
     "eslint.config.*", ".eslintrc*", "jest.config.*", "vite.config.*",
     ".markdownlint*", ".markdownlint-cli2.*", ".shellcheckrc", ".editorconfig",
-    "ruff.toml", "pytest.ini", "mypy.ini", "clippy.toml", "rustfmt.toml", "deny.toml",
-    "rust-toolchain.toml"
+    "ruff.toml", "pytest.ini", "mypy.ini", ".ruff.toml", ".mypy.ini", "pytest.toml", ".pytest.toml",
+    ".pytest.ini", "pyrightconfig.json", "pyrefly.toml", "ty.toml", "setup.cfg", "tox.ini", "clippy.toml",
+    "rustfmt.toml", "deny.toml", "rust-toolchain.toml"
   ],
   "rows": [
     {"id": "ignored-test-output", "name": "test and coverage output under reports/, test-results/, playwright-report/ and coverage/ sets no flag",
@@ -65,6 +66,12 @@
      "mode": "all",
      "tracked": ["README.md", ".github/workflows/ci.yml", "mise.toml"],
      "expect": {"code": false, "docs": true, "workflows": true}},
+    {"id": "removed-shell-files", "name": "a change that removes the last shell script turns code off: docs-repo has no requires_base",
+     "paths": ["scripts/run.sh"],
+     "tracked": ["README.md", ".github/workflows/ci.yml", "mise.toml"],
+     "base_tracked": ["README.md", ".github/workflows/ci.yml", "mise.toml", "scripts/run.sh"],
+     "expect": {"code": false, "docs": false, "workflows": false},
+     "expect_kept": []},
     {"id": "drift-cargo", "name": "Cargo.toml in a repo with no Rust job: drift warning, exit 0",
      "mode": "languages",
      "tracked": ["README.md", "Cargo.toml"],

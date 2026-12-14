@@ -16,7 +16,7 @@ import {
   renderRepoFiles, requiredKeys, TOOL_KEYS,
 } from './lib/render-files.mjs';
 import { isPrompt } from './discover.mjs';
-import { actionsUsed, GITIGNORE_ENTRIES, main, missingGitignoreEntries, missingMiseTasks, REPORT_PATH } from './render.mjs';
+import { actionsUsed, GITIGNORE_ENTRIES, gitignoreEntries, main, missingGitignoreEntries, missingMiseTasks, REPORT_PATH } from './render.mjs';
 
 const roots = [];
 after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
@@ -44,6 +44,16 @@ const VERSIONS = {
     'npm:typescript': { version: '6.0.3', published: '2026-10-14T00:00:00Z' },
     'npm:vitest': { version: '4.2.0', published: '2026-10-30T00:00:00Z' },
     'npm:jest-junit': { version: '16.0.0', published: '2026-06-01T00:00:00Z' },
+    'ghrelease:astral-sh/uv': { version: '0.13.9', published: '2026-11-01T00:00:00Z' },
+    // python_candidates: the newest old-enough release per requires-python value (versions.mjs).
+    'pypi:pip-audit': { version: '2.10.1', published: '2026-06-10T00:00:00Z', python_candidates: [{ version: '2.10.1', requires_python: '>=3.9' }] },
+    'pypi:ruff': { version: '0.17.5', published: '2026-11-05T00:00:00Z', python_candidates: [{ version: '0.17.5', requires_python: '>=3.7' }] },
+    'pypi:mypy': { version: '2.4.1', published: '2026-10-28T00:00:00Z', python_candidates: [{ version: '2.4.1', requires_python: '>=3.10' }, { version: '1.19.1', requires_python: '>=3.9' }] },
+    'pypi:pyright': { version: '1.1.414', published: '2026-09-10T00:00:00Z', python_candidates: [{ version: '1.1.414', requires_python: '>=3.7' }] },
+    'pypi:basedpyright': { version: '1.40.0', published: '2026-10-01T00:00:00Z', python_candidates: [{ version: '1.40.0', requires_python: '>=3.9' }] },
+    'pypi:pyrefly': { version: '1.5.0', published: '2026-11-01T00:00:00Z', python_candidates: [{ version: '1.5.0', requires_python: '>=3.9' }] },
+    'pypi:ty': { version: '0.2.0', published: '2026-10-20T00:00:00Z', python_candidates: [{ version: '0.2.0', requires_python: '>=3.8' }] },
+    'pypi:pytest': { version: '9.2.0', published: '2026-10-27T00:00:00Z', python_candidates: [{ version: '9.2.0', requires_python: '>=3.10' }, { version: '8.4.2', requires_python: '>=3.9' }] },
   },
   too_new: { 'ghext:github/gh-actions-lock': { latest: 'v0.5.1', published: '2026-11-20T00:00:00Z' } },
   unresolved: [],
@@ -55,7 +65,11 @@ function discovery({ shape = 'typescript', visibility = 'public', facts = {}, de
     e2e: 'playwright', ui: true, languages: ['typescript'], llm: false, scripts: ['build', 'test'],
     node_version: '24', frameworks: ['react'], has_shell: false,
   };
-  const base = shape === 'typescript' ? tsFacts : { languages: ['markdown'], has_shell: shape === 'docs-repo' };
+  const pyFacts = {
+    package_manager: null, lockfile: null, python_manager: 'uv', python_lockfile: 'uv.lock', typecheck: null,
+    lint: 'ruff', tests: 'pytest', e2e: null, ui: false, languages: ['markdown', 'python'], llm: false, workspace: false,
+  };
+  const base = shape === 'typescript' ? tsFacts : shape === 'python' ? pyFacts : { languages: ['markdown'], has_shell: shape === 'docs-repo' };
   return {
     schema: 1,
     repo: {
@@ -66,7 +80,7 @@ function discovery({ shape = 'typescript', visibility = 'public', facts = {}, de
     layout: visibility === 'public' ? LAYOUTS.PUBLIC : LAYOUTS.PRIVATE,
     workflows: { existing: [], owned: [], unowned: [], edited_owned: [] },
     stop: null,
-    signals: signals ?? (shape === 'typescript' ? ['package.json', 'pnpm-lock.yaml'] : []),
+    signals: signals ?? (shape === 'typescript' ? ['package.json', 'pnpm-lock.yaml'] : shape === 'python' ? ['pyproject.toml', 'uv.lock'] : []),
     facts: { ...base, ...facts },
     shape,
     supported: true,
@@ -82,7 +96,7 @@ function fakeAssets() {
   for (const f of ['classify.mjs', 'gate.mjs', 'test-baseline.mjs', 'lint-skills.mjs']) {
     writeFileSync(join(dir, f), `// fake ${f}\nconst __dirname_like = '__NOT_A_TOKEN_IN_COPIED_ASSET__';\n`);
   }
-  for (const shape of ['typescript', 'docs-repo']) {
+  for (const shape of ['typescript', 'docs-repo', 'python']) {
     mkdirSync(join(dir, 'config', shape), { recursive: true });
     writeFileSync(join(dir, 'config', shape, 'classify.json'), JSON.stringify({ shape, gate: GATE_MAP[shape] }));
     writeFileSync(join(dir, 'config', shape, 'classify.fixtures.json'), JSON.stringify({ shape, rows: [] }));
@@ -372,9 +386,198 @@ describe('render: empty repo', async () => {
     assert.deepEqual(r.manifest.unproven_jobs, ['test']);
     assert.deepEqual(r.report.unproven, ['test']);
   });
-  test('a Declared stack with python is a precondition failure', async () => {
-    const p = await run(discovery({ shape: 'empty' }), ['--declared', 'python']);
-    assert.equal(p.code, 3);
+  test('a Declared stack with rust, or with typescript and python, is a precondition failure', async () => {
+    for (const declared of ['rust', 'typescript,python']) {
+      const p = await run(discovery({ shape: 'empty' }), ['--declared', declared]);
+      assert.equal(p.code, 3, declared);
+    }
+  });
+  test('--declared python with no pyproject.toml is a dormant Python stack', async () => {
+    const p = await run(discovery({ shape: 'empty', signals: ['README.md'] }), ['--declared', 'python']);
+    assert.equal(p.code, 0, p.stderr);
+    assert.equal(p.manifest.stack, 'python');
+    assert.equal(p.report.dormant_stack, true);
+    assert.deepEqual(p.report.dev_dependencies, []);
+    assert.ok(p.report.decisions.some((x) => x.key === 'dormant_stack' && /no root pyproject\.toml/.test(x.value)));
+    assert.match(p.read('mise.toml'), /uv sync --locked/);
+  });
+});
+
+// A uv.lock text with one [[package]] entry per name, as uv writes it.
+const uvLock = (...names) => `version = 1\nrevision = 3\nrequires-python = ">=3.12"\n${names.map((n) => `\n[[package]]\nname = "${n}"\nversion = "1.0.0"\nsource = { registry = "https://pypi.org/simple" }\n`).join('')}`;
+
+describe('render: python', async () => {
+  const pyproject = '[project]\nname = "demo"\nversion = "0.1.0"\nrequires-python = ">=3.12"\n\n[dependency-groups]\ndev = ["pytest>=9"]\n';
+  const r = await run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': pyproject, 'uv.lock': uvLock('demo', 'pytest') } });
+  test('mise.toml installs with uv sync --locked and runs every Python tool through uv run --locked', () => {
+    assert.equal(r.code, 0, r.stderr);
+    assertNoTokens(r.outDir);
+    const mise = r.read('mise.toml');
+    assert.match(mise, /^uv = "0\.13\.9"$/m);
+    assert.match(mise, /run = "uv sync --locked --all-extras --all-groups"/);
+    assert.match(mise, /^\[env\]\n(#.*\n)*UV_PYTHON_PREFERENCE = "only-managed"$/m);
+    assert.match(mise, /"uv run --locked --all-extras --all-groups ruff format --check", "uv run --locked --all-extras --all-groups ruff check"/);
+    assert.match(mise, /run = "uv run --locked --all-extras --all-groups mypy \."/);
+    assert.match(mise, /uv run --locked --all-extras --all-groups pytest -m "not integration" --junitxml=reports\/junit-unit\.xml \|\| \[ \$\? -eq 5 \]/);
+    assert.match(mise, /uv run --locked --all-extras --all-groups pytest -m integration --junitxml=reports\/junit-integration\.xml \|\| \[ \$\? -eq 5 \]/);
+    assert.match(mise, /uv run --locked --all-extras --all-groups pip-audit --requirement "\$f" --require-hashes --disable-pip --progress-spinner off'''/);
+    assert.match(mise, /uv export --frozen --format requirements\.txt --no-default-groups --all-extras --no-emit-workspace --no-emit-local/);
+    assert.doesNotMatch(mise, /^run = .*(uvx|--strict|--no-dev)/m);
+    assert.doesNotMatch(mise, /pnpm|npm exec|biome|vitest/);
+    assert.deepEqual(missingMiseTasks(mise, [...new Set(Object.values(GATE_MAP.python).flat())]), []);
+  });
+  test('the dev tools that uv.lock lacks are listed with exact versions, pip-audit among them', () => {
+    assert.deepEqual(r.report.dev_dependencies.map((x) => `${x.name}==${x.version}`), ['ruff==0.17.5', 'mypy==2.4.1', 'pip-audit==2.10.1']);
+    assert.equal(r.report.dormant_stack, false);
+    assert.ok(!r.report.decisions.some((x) => x.key === 'dev_dependency_python'));
+  });
+  test('ruff.toml, the uv Dependabot entry and the Python protected paths are seeded', () => {
+    assert.match(r.read('ruff.toml'), /select = \["E", "F", "I", "B", "UP", "ASYNC", "S", "RUF"\]/);
+    const dependabot = r.read('.github/dependabot.yml');
+    assert.match(dependabot, /package-ecosystem: uv/);
+    // Dependabot takes dependency-type in a group for some ecosystems only, and uv is not one.
+    const uvEntry = dependabot.slice(dependabot.indexOf('package-ecosystem: uv')).split('  - package-ecosystem:')[0];
+    assert.match(uvEntry, /groups:\n\s+uv:\n\s+patterns:\n\s+- "\*"/);
+    assert.doesNotMatch(uvEntry, /dependency-type/);
+    assert.doesNotMatch(dependabot, /package-ecosystem: npm/);
+    for (const p of ['ruff.toml', '.ruff.toml', 'mypy.ini', '.mypy.ini', 'pytest.toml', 'pyrightconfig.json', 'ty.toml', 'setup.cfg', 'tox.ini']) {
+      assert.ok(r.manifest.protected_paths.includes(p), p);
+    }
+    assert.ok(!r.manifest.protected_paths.includes('biome.json*'));
+    assert.ok(!r.manifest.protected_paths.some((p) => /pyproject|uv\.lock/.test(p)));
+    assert.equal(r.read('biome.json'), null);
+    assert.equal(r.read('vitest.config.ts'), null);
+  });
+  test('a dev tool in a dependency group other than dev is not listed, and every task syncs every group', async () => {
+    // A tool that devDependencies skips is installed only when the task syncs its group. Phase 6
+    // runs the test tasks before install, and the nightly audit never runs install, so each
+    // uv run passes the same selection as the install task's uv sync (workspace: every member).
+    const grouped = '[project]\nname = "demo"\nversion = "0.1.0"\nrequires-python = ">=3.12"\n\n[dependency-groups]\ndev = ["ruff"]\ntest = ["pytest>=9"]\ntypes = ["mypy"]\naudit = ["pip-audit"]\n';
+    for (const workspace of [false, true]) {
+      const p = await run(discovery({ shape: 'python', facts: { workspace } }), [], { repoFiles: { 'pyproject.toml': grouped, 'uv.lock': uvLock('demo', 'ruff', 'pytest', 'mypy', 'pip-audit') } });
+      assert.equal(p.code, 0, p.stderr);
+      assert.deepEqual(p.report.dev_dependencies, []);
+      const mise = p.read('mise.toml');
+      const install = /^uv sync --locked (.*)$/.exec(miseTaskRun(mise, 'install')[0])?.[1];
+      assert.equal(install, `--all-extras --all-groups${workspace ? ' --all-packages' : ''}`);
+      const runs = ['lint', 'typecheck', 'test', 'test-integration', 'audit'].flatMap((t) => miseTaskRun(mise, t))
+        .flatMap((line) => [...line.matchAll(/uv run --locked ((?:--[a-z-]+ )*)(\S+)/g)]);
+      assert.deepEqual(runs.map((m) => m[2]), ['ruff', 'ruff', 'mypy', 'pytest', 'pytest', 'pip-audit']);
+      for (const m of runs) assert.equal(m[1].trim(), install, `${m[2]} (workspace ${workspace})`);
+    }
+  });
+  test('no .python-version is a needs_review decision; a committed one is not', async () => {
+    assert.ok(r.report.decisions.some((x) => x.key === 'python_version' && x.needs_review && /uv python pin/.test(x.value)));
+    const p = await run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': pyproject, '.python-version': '3.13\n' } });
+    assert.equal(p.code, 0, p.stderr);
+    assert.ok(!p.report.decisions.some((x) => x.key === 'python_version'));
+  });
+  test('[tool.ruff] in pyproject.toml keeps the repo rules: no ruff.toml', async () => {
+    const p = await run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': `${pyproject}\n[tool.ruff.lint]\nselect = ["F"]\n` } });
+    assert.equal(p.code, 0, p.stderr);
+    assert.equal(p.read('ruff.toml'), null);
+    assert.ok(p.report.decisions.some((x) => x.key === 'ruff_config' && x.needs_review && /kept \[tool\.ruff\]/.test(x.value)));
+  });
+  test('an existing .ruff.toml is kept: ruff.toml is not written', async () => {
+    const p = await run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': pyproject, '.ruff.toml': '[lint]\n' } });
+    assert.equal(p.code, 0, p.stderr);
+    assert.equal(p.read('ruff.toml'), null);
+    assert.ok(p.report.skipped_existing.includes('ruff.toml'));
+  });
+  test('a configured pyright is kept; a uv workspace syncs every member; LLM code needs review', async () => {
+    const p = await run(discovery({ shape: 'python', facts: { typecheck: 'pyright', workspace: true, llm: true } }), [], { repoFiles: { 'pyproject.toml': pyproject } });
+    assert.equal(p.code, 0, p.stderr);
+    const mise = p.read('mise.toml');
+    assert.match(mise, /run = "uv run --locked --all-extras --all-groups --all-packages pyright"/);
+    assert.doesNotMatch(mise, /mypy/);
+    assert.match(mise, /run = "uv sync --locked --all-extras --all-groups --all-packages"/);
+    // The audit exports every member's dependencies, as install syncs every member.
+    assert.match(mise, /uv export --frozen --format requirements\.txt --no-default-groups --all-extras --all-packages --no-emit-workspace/);
+    assert.deepEqual(p.report.dev_dependencies.map((x) => x.name), ['ruff', 'pyright', 'pytest', 'pip-audit']);
+    assert.ok(p.report.decisions.some((x) => x.key === 'llm_code' && x.needs_review));
+    // The PyPI pyright package downloads the checker at run time, outside uv.lock.
+    const dl = p.report.decisions.find((x) => x.key === 'pyright_download');
+    assert.ok(dl?.needs_review && /npm package/.test(dl.value) && /not in uv\.lock/.test(dl.value), JSON.stringify(dl));
+    assert.ok(!r.report.decisions.some((x) => x.key === 'pyright_download'), 'mypy needs no such decision');
+    assert.doesNotMatch(r.read('mise.toml'), /--all-packages/, 'no workspace, no --all-packages');
+  });
+  test('the default mypy decision says that unannotated function bodies are not checked', () => {
+    const d = r.report.decisions.find((x) => x.key === 'typecheck');
+    assert.equal(d.source, 'default');
+    assert.match(d.value, /mypy does not check the bodies of functions that have no annotations/);
+    assert.match(d.value, /check_untyped_defs/);
+  });
+  test('basedpyright and ty are kept with their documented commands; mypy is not added', async () => {
+    for (const [tool, cmd] of [['basedpyright', 'uv run --locked --all-extras --all-groups basedpyright'], ['ty', 'uv run --locked --all-extras --all-groups ty check']]) {
+      const p = await run(discovery({ shape: 'python', facts: { typecheck: tool } }), [], { repoFiles: { 'pyproject.toml': pyproject, 'uv.lock': uvLock('demo', 'pytest') } });
+      assert.equal(p.code, 0, p.stderr);
+      const mise = p.read('mise.toml');
+      assert.ok(miseTaskRun(mise, 'typecheck').includes(cmd), tool);
+      assert.doesNotMatch(mise, /mypy/, tool);
+      assert.deepEqual(p.report.dev_dependencies.map((x) => x.name), ['ruff', tool, 'pip-audit']);
+    }
+  });
+  test('linter configs that ruff does not read and a -m in pytest addopts need review', async () => {
+    const facts = {
+      other_linters: [{ tool: 'flake8', config: '.flake8' }, { tool: 'black', config: '[tool.black] in pyproject.toml' }],
+      pytest_addopts_marker: ['[tool.pytest.ini_options] in pyproject.toml'],
+    };
+    const p = await run(discovery({ shape: 'python', facts }), [], { repoFiles: { 'pyproject.toml': pyproject, 'uv.lock': uvLock('demo', 'pytest') } });
+    assert.equal(p.code, 0, p.stderr);
+    const lint = p.report.decisions.find((x) => x.key === 'other_linters');
+    assert.ok(lint?.needs_review);
+    assert.match(lint.value, /flake8 \(\.flake8\), black \(\[tool\.black\] in pyproject\.toml\)/);
+    const addopts = p.report.decisions.find((x) => x.key === 'pytest_addopts');
+    assert.ok(addopts?.needs_review);
+    assert.match(addopts.value, /\[tool\.pytest\.ini_options\] in pyproject\.toml passes -m/);
+    assert.ok(!r.report.decisions.some((x) => ['other_linters', 'pytest_addopts'].includes(x.key)));
+  });
+});
+
+test('requiresPythonFloor reads [project] below a blank line, another table and CRLF line ends', async () => {
+  const { requiresPythonFloor } = await import('./lib/render-files.mjs');
+  const body = 'name = "demo"\nrequires-python = ">=3.9"\n';
+  assert.deepEqual(requiresPythonFloor(`[project]\n${body}`), [3, 9]);
+  assert.deepEqual(requiresPythonFloor(`[build-system]\nrequires = ["hatchling"]\n\n[project]\n${body}`), [3, 9]);
+  assert.deepEqual(requiresPythonFloor(`\n\n  [project]  # the package\n${body}`), [3, 9]);
+  assert.deepEqual(requiresPythonFloor(`[build-system]\r\nrequires = []\r\n\r\n[project]\r\n${body.replaceAll('\n', '\r\n')}`), [3, 9]);
+  // A requires-python of another table does not count.
+  assert.equal(requiresPythonFloor('[project]\nname = "demo"\n\n[tool.x]\nrequires-python = ">=3.9"\n'), null);
+});
+
+describe('render: python dev tools come from uv.lock and fit requires-python', async () => {
+  const project = (rp) => `[project]\nname = "demo"\nversion = "0.1.0"\n${rp === undefined ? '' : `requires-python = "${rp}"\n`}description = "uses pytest, ruff and mypy"\n# pip-audit runs in CI\n`;
+  const render = (rp, lock = uvLock('demo')) => run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': project(rp), 'uv.lock': lock } });
+  test('a tool named only in a description or a comment is listed; a tool in uv.lock is not', async () => {
+    const p = await render('>=3.12');
+    assert.deepEqual(p.report.dev_dependencies.map((x) => x.name), ['ruff', 'mypy', 'pytest', 'pip-audit']);
+    // uv.lock names are normalized (PEP 503), so Pip_Audit is pip-audit.
+    const locked = await render('>=3.12', uvLock('demo', 'ruff', 'Pip_Audit'));
+    assert.deepEqual(locked.report.dev_dependencies.map((x) => x.name), ['mypy', 'pytest']);
+  });
+  test('each tool gets the newest release whose requires-python admits the lower bound', async () => {
+    for (const rp of ['>=3.9', '>=3.9,<4', '~=3.9', '==3.9.*']) {
+      const p = await render(rp);
+      assert.equal(p.code, 0, p.stderr);
+      assert.deepEqual(p.report.dev_dependencies.map((x) => `${x.name}==${x.version}`), ['ruff==0.17.5', 'mypy==1.19.1', 'pytest==8.4.2', 'pip-audit==2.10.1'], rp);
+      assert.ok(!p.report.decisions.some((x) => x.key === 'dev_dependency_python'), rp);
+    }
+    const newer = await render('~=3.10');
+    assert.deepEqual(newer.report.dev_dependencies.map((x) => x.version), ['0.17.5', '2.4.1', '9.2.0', '2.10.1']);
+  });
+  test('an unreadable bound, or a bound that no release admits, needs review and names the tools', async () => {
+    for (const rp of [undefined, '>=3.9,!=3.9.1', '>3.9', '>=3']) {
+      const p = await render(rp);
+      const d = p.report.decisions.find((x) => x.key === 'dev_dependency_python');
+      assert.ok(d?.needs_review, String(rp));
+      assert.match(d.value, /^ruff, mypy, pytest, pip-audit: pyproject\.toml has no \[project\] requires-python/, String(rp));
+      assert.equal(p.report.dev_dependencies.find((x) => x.name === 'pytest').version, '9.2.0', String(rp));
+    }
+    const old = await render('>=3.8');
+    const d = old.report.decisions.find((x) => x.key === 'dev_dependency_python');
+    assert.ok(d?.needs_review);
+    assert.match(d.value, /^mypy, pytest, pip-audit: no release that the age rule admits supports Python 3\.8/);
+    assert.equal(old.report.dev_dependencies.find((x) => x.name === 'ruff').version, '0.17.5');
   });
 });
 
@@ -488,6 +691,11 @@ describe('render spec', () => {
     assert.ok(spec.keys.includes('mise:mise'));
     assert.deepEqual(spec.keys, [...spec.keys].sort());
   });
+  test('python keys include uv, pip-audit and the Python dev tools, not pnpm or shellcheck', () => {
+    const keys = requiredKeys({ discovery: discovery({ shape: 'python' }) });
+    for (const k of [TOOL_KEYS.uv, TOOL_KEYS.pipAudit, 'pypi:ruff', 'pypi:mypy', 'pypi:pytest']) assert.ok(keys.includes(k), k);
+    for (const k of [TOOL_KEYS.pnpm, TOOL_KEYS.shellcheck, TOOL_KEYS.biome, 'pypi:pyright']) assert.ok(!keys.includes(k), k);
+  });
   test('docs-repo keys include shellcheck and shfmt, not pnpm', () => {
     const keys = requiredKeys({ discovery: discovery({ shape: 'docs-repo' }) });
     assert.ok(keys.includes(TOOL_KEYS.shellcheck) && keys.includes(TOOL_KEYS.shfmt));
@@ -502,7 +710,7 @@ describe('render-files helpers', () => {
     assert.throws(() => fill('a __X__', { X: '__Z__' }), /unreplaced placeholder __Z__/);
   });
   test('every template token is filled for both stacks and both pinning modes', () => {
-    for (const shape of ['typescript', 'docs-repo']) {
+    for (const shape of ['typescript', 'docs-repo', 'python']) {
       for (const pinning of ['lockfile', 'sha']) {
         const { files } = renderRepoFiles({ discovery: discovery({ shape }), versions: VERSIONS, options: { now: NOW, pinning, assets_dir: fakeAssets() } });
         for (const [p, text] of files) {
@@ -973,9 +1181,39 @@ describe('render: an existing .gitignore that lacks the test-output entries (F43
     const none = await run(discovery());
     assert.equal(none.report.decisions.some((x) => x.key === '.gitignore'), false);
   });
-  test('the bootstrap .gitignore lists every entry', () => {
+  test('the bootstrap .gitignore lists every entry, the Python ones too', () => {
     const boot = JSON.parse(readFileSync(new URL('../assets/api/bootstrap.json', import.meta.url), 'utf8'));
-    assert.deepEqual(missingGitignoreEntries(boot.files['.gitignore']), []);
+    assert.deepEqual(missingGitignoreEntries(boot.files['.gitignore'], gitignoreEntries('python')), []);
+  });
+  test('python: bytecode, egg-info and coverage data are asked for; *.py[cod] covers *.pyc', async () => {
+    const files = { 'pyproject.toml': '[project]\nname = "demo"\nrequires-python = ">=3.12"\n', 'uv.lock': uvLock('demo') };
+    const lacking = await run(discovery({ shape: 'python' }), [], { repoFiles: { ...files, '.gitignore': `${GITIGNORE_ENTRIES.join('\n')}\n` } });
+    const d = lacking.report.decisions.find((x) => x.key === '.gitignore');
+    assert.equal(d?.needs_review, true);
+    assert.match(d.value, /lacks __pycache__\/, \*\.pyc, \*\.egg-info\/, \.coverage, htmlcov\//);
+    const github = ['__pycache__/', '*.py[cod]', '*.egg-info/', '.coverage', 'htmlcov/'];
+    const full = await run(discovery({ shape: 'python' }), [], { repoFiles: { ...files, '.gitignore': `${[...GITIGNORE_ENTRIES, ...github].join('\n')}\n` } });
+    assert.equal(full.report.decisions.some((x) => x.key === '.gitignore'), false);
+    // The TypeScript shape does not ask for them.
+    assert.deepEqual(gitignoreEntries('typescript'), GITIGNORE_ENTRIES);
+  });
+});
+
+describe('render: a re-run on a repo whose recorded stack differs (stack_migration)', async () => {
+  const pyFiles = { 'pyproject.toml': '[project]\nname = "demo"\nrequires-python = ">=3.12"\n', 'uv.lock': uvLock('demo') };
+  test('discover kept docs-repo for python code: the decision says that no job checks it and that nothing switches', async () => {
+    const disc = { ...discovery({ shape: 'docs-repo', declared: ['docs'], facts: { weak_languages: ['python'] } }), detected_shape: 'python',
+      recorded_stack: 'docs-repo', stack_migration: { recorded: 'docs-repo', detected: 'python' } };
+    const p = await run(disc, [], { repoFiles: pyFiles });
+    assert.equal(p.code, 0, p.stderr);
+    assert.equal(p.manifest.stack, 'docs-repo');
+    assert.doesNotMatch(p.read('.github/workflows/ci.yml'), /\n {2}test:/);
+    assert.ok(p.report.decisions.some((x) => x.key === 'unchecked_code' && x.needs_review && /python/.test(x.value)));
+    const d = p.report.decisions.find((x) => x.key === 'stack_migration');
+    assert.ok(d?.needs_review);
+    assert.match(d.value, /records the stack docs-repo, and the repo now holds python code; no job checks that code/);
+    assert.match(d.value, /does not switch an existing setup to another stack \(issue 14/);
+    assert.doesNotMatch(d.value, /delete|--declared/i);
   });
 });
 
@@ -1173,6 +1411,59 @@ describe('render: lint-shell leaves a submodule out, as CI does', async () => {
   });
 });
 
+describe('render: the Python audit task leaves out requirements that pip-audit cannot check by hash', async () => {
+  const p = await run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': '[project]\nname = "demo"\nrequires-python = ">=3.12"\n', 'uv.lock': uvLock('demo') } });
+  // A uv export with a registry package, a git source, a direct URL, a marker and a hash-less pin.
+  const exported = [
+    '# This file was autogenerated by uv via the following command:',
+    '#    uv export --frozen --format requirements.txt',
+    'anyio==4.4.0 \\',
+    '    --hash=sha256:aaa \\',
+    '    --hash=sha256:bbb',
+    '    # via demo',
+    'six @ git+https://github.com/example/six@0123456789abcdef0123456789abcdef01234567',
+    '    # via demo',
+    'bar @ https://example.invalid/bar-1.0.tar.gz \\',
+    '    --hash=sha256:ccc',
+    "tomli==2.0.1 ; python_full_version < '3.11' \\",
+    '    --hash=sha256:ddd',
+    'plain==1.0',
+    '',
+  ].join('\n');
+  // A fake uv: `uv export` writes the text above; `uv run` prints its arguments and the
+  // requirements file that pip-audit would read.
+  const fakeUv = [
+    '#!/bin/sh',
+    'if [ "$1" = export ]; then',
+    '  while [ $# -gt 0 ]; do [ "$1" = --output-file ] && out=$2; shift; done',
+    '  cat "$EXPORT_TEXT" > "$out"; exit 0',
+    'fi',
+    'echo "ARGS: $*"; prev=""',
+    'for a in "$@"; do [ "$prev" = --requirement ] && sed "s/^/AUDITED: /" "$a"; prev=$a; done',
+    'exit "${PIP_AUDIT_EXIT:-0}"',
+    '',
+  ].join('\n');
+  test('hashed == pins reach pip-audit; each other requirement is printed as not audited; the exit status is pip-audit\'s', () => {
+    assert.equal(p.code, 0, p.stderr);
+    const dir = tempDir();
+    mkdirSync(join(dir, 'bin'));
+    writeFileSync(join(dir, 'bin', 'uv'), fakeUv, { mode: 0o755 });
+    writeFileSync(join(dir, 'export.txt'), exported);
+    const env = { PATH: `${join(dir, 'bin')}:${process.env.PATH}`, EXPORT_TEXT: join(dir, 'export.txt'), TMPDIR: dir };
+    const r = runTask(miseTaskRun(p.read('mise.toml'), 'audit'), dir, env);
+    assert.equal(r.status, 0, r.output);
+    const audited = r.output.split('\n').filter((l) => l.startsWith('AUDITED: ')).map((l) => l.slice(9).split(' ')[0]);
+    assert.deepEqual(audited, ['anyio==4.4.0', 'tomli==2.0.1']);
+    for (const name of ['six', 'bar', 'plain']) {
+      assert.match(r.output, new RegExp(`^::warning title=audit::not audited: ${name} has no hash or no == pin`, 'm'), name);
+    }
+    const args = r.output.split('\n').find((l) => l.startsWith('ARGS: '));
+    assert.match(args, /^ARGS: run --locked --all-extras --all-groups pip-audit --requirement \S+ --require-hashes --disable-pip --progress-spinner off$/);
+    // A vulnerability still fails the task.
+    assert.equal(runTask(miseTaskRun(p.read('mise.toml'), 'audit'), dir, { ...env, PIP_AUDIT_EXIT: '1' }).status, 1);
+  });
+});
+
 describe('render: the secrets task scans what a merge commit adds', async () => {
   const shapes = {
     typescript: await run(discovery()),
@@ -1292,6 +1583,7 @@ describe('render: lint-docs lints the Markdown files that git lists, each once',
   const r = await run(discovery({ shape: 'docs-repo' }));
   const commands = miseTaskRun(r.read('mise.toml') ?? '', 'lint-docs');
   const ts = await run(discovery());
+  const py = await run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': '[project]\nname = "demo"\nversion = "0.1.0"\n', 'uv.lock': 'version = 1\n' } });
   const config = r.read('.markdownlint-cli2.yaml');
   const BAD = '# Bad\n\n#Bad heading\n';
   const tool = markdownlintBin();
@@ -1315,6 +1607,7 @@ describe('render: lint-docs lints the Markdown files that git lists, each once',
     assert.match(commands[0], /^git rev-parse --is-inside-work-tree >\/dev\/null && git ls-files -z --cached --others --exclude-standard -- '\*\.md' \| xargs -0 -r sh -c /);
     assert.doesNotMatch(commands[0], /\*\*\/\*\.md/);
     assert.deepEqual(miseTaskRun(ts.read('mise.toml') ?? '', 'lint-docs'), commands, 'both stacks run the same task');
+    assert.deepEqual(miseTaskRun(py.read('mise.toml') ?? '', 'lint-docs'), commands, 'the Python stack runs the same task');
   });
 
   test('no Markdown file left, or only a symlink, passes without running the tool', () => {

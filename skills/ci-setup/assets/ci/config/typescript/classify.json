@@ -14,6 +14,7 @@
     "e2e": ["playwright.config.*"],
     "deps": ["pnpm-lock.yaml"]
   },
+  "requires_base": ["code", "deps"],
   "ignore": ["LICENSE", "LICENSE.*", ".gitignore", "reports/**", "test-results/**", "playwright-report/**", "coverage/**"],
   "warn_languages": {
     "python": ["**/*.py", "pyproject.toml", "uv.lock", "requirements*.txt"],

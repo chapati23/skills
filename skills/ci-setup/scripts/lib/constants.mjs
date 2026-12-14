@@ -27,10 +27,10 @@ export const LOCK_PATH = '.github/workflows/actions.lock';
 
 export const LAYOUTS = { PUBLIC: 'public-parallel', PRIVATE: 'private-compact' };
 
-// Repo shapes. Python and Rust are in the v1 scope but ship in follow-up changes:
-// discover reports them as unsupported and the skill stops with a report.
+// Repo shapes. Rust is in the v1 scope but ships in a follow-up change: discover reports it
+// as unsupported and the skill stops with a report. So does a polyglot repo.
 export const SHAPES = ['typescript', 'docs-repo', 'python', 'rust', 'polyglot', 'empty'];
-export const SUPPORTED_SHAPES = ['typescript', 'docs-repo', 'empty'];
+export const SUPPORTED_SHAPES = ['typescript', 'docs-repo', 'python', 'empty'];
 
 // Job ids per shape and layout. ci-ok is always last and needs every other job.
 export const JOBS = {
@@ -40,6 +40,10 @@ export const JOBS = {
   },
   'docs-repo': {
     [LAYOUTS.PUBLIC]: ['classify', 'lint', 'workflows', CI_OK_JOB],
+    [LAYOUTS.PRIVATE]: ['check', CI_OK_JOB],
+  },
+  python: {
+    [LAYOUTS.PUBLIC]: ['classify', 'lint', 'test', 'workflows', CI_OK_JOB],
     [LAYOUTS.PRIVATE]: ['check', CI_OK_JOB],
   },
 };
@@ -72,6 +76,12 @@ export const GATE_MAP = {
     workflows: ['lint-workflows'],
     code: ['lint-shell', 'lint-skills'],
   },
+  python: {
+    always: ['secrets', 'lint-docs'],
+    workflows: ['lint-workflows'],
+    code: ['install', 'lint', 'typecheck', 'test', 'test-integration', 'test-baseline'],
+    deps: ['audit'],
+  },
 };
 
 // Change flags produced by the Classifier.
@@ -83,7 +93,9 @@ export const FLAGS = ['code', 'e2e', 'docs', 'workflows', 'deps'];
 // files that the `secrets` task reads, and .gitignore, which Biome and markdownlint-cli2 read
 // (vcs.useIgnoreFile, gitignore: true). The tool configs that a kept ESLint, Jest or Vite setup
 // reads, the markdownlint configs, .shellcheckrc and .editorconfig (shfmt reads it) are
-// unanchored: each tool also reads a nested copy.
+// unanchored: each tool also reads a nested copy. So are the Python tool configs that ruff,
+// mypy, pytest, pyright, pyrefly and ty read before a [tool.*] table in pyproject.toml, and
+// setup.cfg and tox.ini, where mypy ([mypy]) and pytest ([tool:pytest], [pytest]) read settings.
 export const PROTECTED_PATHS = [
   '/.github/', '/mise.toml', '/mise.lock', '/AGENTS.md', '/CLAUDE.md', '/.claude/', '/.codex/',
   '/mise.*.toml', '/.mise.toml', '/.mise.*.toml', '/mise.*.lock', '/.mise/', '/mise/',
@@ -92,8 +104,9 @@ export const PROTECTED_PATHS = [
   'biome.json*', 'tsconfig*.json', 'vitest.config.*', 'playwright.config.*',
   'eslint.config.*', '.eslintrc*', 'jest.config.*', 'vite.config.*',
   '.markdownlint*', '.markdownlint-cli2.*', '.shellcheckrc', '.editorconfig',
-  'ruff.toml', 'pytest.ini', 'mypy.ini', 'clippy.toml', 'rustfmt.toml', 'deny.toml',
-  'rust-toolchain.toml',
+  'ruff.toml', 'pytest.ini', 'mypy.ini', '.ruff.toml', '.mypy.ini', 'pytest.toml', '.pytest.toml',
+  '.pytest.ini', 'pyrightconfig.json', 'pyrefly.toml', 'ty.toml', 'setup.cfg', 'tox.ini', 'clippy.toml',
+  'rustfmt.toml', 'deny.toml', 'rust-toolchain.toml',
 ];
 
 // Exit codes follow scripts/check.sh: 0 ok, 1 failed, 2 incomplete (missing tool or bad usage),

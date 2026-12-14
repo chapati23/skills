@@ -52,7 +52,7 @@ Cache: CI caches `~/.local/share/mise` plus the store of the package manager: `~
 ## e2e rules
 
 - Own job, gated by the `e2e` Change flag, skipped on draft PRs, full on main and nightly.
-- e2e is proven only for Playwright. Any other e2e tool (for example Cypress) or no tool puts `e2e` in `jobs.forced_off_flags` and the `e2e` job in `jobs.unproven`. The Classifier's `requires` rule (`playwright.config.*`) keeps the flag false at run time.
+- e2e is proven only for Playwright. Any other e2e tool (for example Cypress) or no tool puts `e2e` in `jobs.forced_off_flags` and the `e2e` job in `jobs.unproven`. The Classifier's `requires` rule (`playwright.config.*`) keeps the flag false at run time. A pull request that removes the last `playwright.config.*` turns `e2e` off, because `requires_base` lists only `code` and `deps`. A pull request that removes `package.json` or the lockfile keeps `code` or `deps` on, because the base has the file (references/general.md, "Change flags and the Classifier").
 - Never run Playwright on `ubuntu-slim`.
 - Upload the report with `retention-days: 3`. On public repos never upload traces or videos of authenticated sessions.
 - Target: Playwright `webServer` against a local build. Preview deployments are out of v1.

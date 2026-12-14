@@ -198,9 +198,15 @@ const SUPPORTED = [
   { id: 'docs-links', fixture: 'docs-repo-links', facts: 'public-free', stack: 'docs-repo', layout: 'public-parallel', src: 'scripts/ci-setup-probe.sh', links: true },
   // One write collaborator besides the owner: discovery names it as the Agent account.
   { id: 'ts-pnpm-agent', fixture: 'ts-pnpm-app', facts: 'with-agent', stack: 'typescript', layout: 'public-parallel', src: 'src/ci-setup-probe.ts' },
+  // Python: uv with a committed uv.lock.
+  { id: 'python-public', fixture: 'python-uv', facts: 'public-free', stack: 'python', layout: 'public-parallel', src: 'src/python_uv/ci_setup_probe.py' },
+  { id: 'python-public-sha', fixture: 'python-uv', facts: 'public-free', stack: 'python', layout: 'public-parallel', pinning: 'sha', src: 'src/python_uv/ci_setup_probe.py' },
+  { id: 'python-private', fixture: 'python-uv', facts: 'private-free', stack: 'python', layout: 'private-compact', src: 'src/python_uv/ci_setup_probe.py' },
+  { id: 'empty-declared-python', fixture: 'empty-readme', facts: 'public-free', declared: 'python', stack: 'python', layout: 'public-parallel', src: null },
 ].map((c) => ({ pinning: 'lockfile', ...c }));
 
-const PROBE = { ts: 'export const probe = 1;\n', sh: '#!/usr/bin/env bash\necho probe\n' };
+const PROBE = { ts: 'export const probe = 1;\n', sh: '#!/usr/bin/env bash\necho probe\n', py: 'PROBE = 1\n' };
+const probeFor = (path) => PROBE[path.slice(path.lastIndexOf('.') + 1)];
 
 for (const c of SUPPORTED) {
   describe(`pipeline: ${c.id}`, () => {
@@ -289,10 +295,11 @@ for (const c of SUPPORTED) {
       assert.equal(r.status, EXIT.OK, `${r.stdout}${r.stderr}`);
     });
 
-    if (c.stack === 'typescript' && !c.declared) {
+    if (c.stack !== 'docs-repo' && !c.declared) {
       test('the rendered Classifier sets deps for the repo lockfile, on a full run and on a lockfile change', () => {
         const cfg = JSON.parse(p.files.get('.github/ci/classify.json'));
-        const lockfile = p.discovery.facts.package_manager === 'npm' ? 'package-lock.json' : 'pnpm-lock.yaml';
+        const lockfile = c.stack === 'python' ? 'uv.lock'
+          : p.discovery.facts.package_manager === 'npm' ? 'package-lock.json' : 'pnpm-lock.yaml';
         const tracked = [...listTree(fixtureRepo(c.fixture)), ...p.files.keys()];
         assert.ok(tracked.includes(lockfile), `fixture lacks ${lockfile}`);
         assert.equal(classifyPaths([], cfg, tracked, { all: true }).flags.deps, true);
@@ -331,7 +338,7 @@ for (const c of SUPPORTED) {
 
     if (c.src) {
       test('the Gate lists the tasks for a source change', () => {
-        const repo = gitRepo(c, p.outDir, 'src', { [c.src]: c.src.endsWith('.sh') ? PROBE.sh : PROBE.ts });
+        const repo = gitRepo(c, p.outDir, 'src', { [c.src]: probeFor(c.src) });
         const g = gateDryRun(repo);
         assert.equal(g.flags.code, true);
         assert.deepEqual(g.run, expectedTasks(c.stack, g.flags));
@@ -353,7 +360,8 @@ for (const c of SUPPORTED) {
       // An empty repo with a Declared stack and no package.json is dormant: setup installs no
       // dev tool, so it creates no package.json or lockfile that turns code and deps on (X1).
       const emptyDeclared = Boolean(c.declared) && p.discovery.shape === 'empty';
-      const dormant = emptyDeclared && c.stack === 'typescript' && !existsSync(join(FIXTURES, 'repos', c.fixture, 'package.json'));
+      const manifestFile = c.stack === 'python' ? 'pyproject.toml' : 'package.json';
+      const dormant = emptyDeclared && c.stack !== 'docs-repo' && !existsSync(join(FIXTURES, 'repos', c.fixture, manifestFile));
       assert.equal(p.report.dormant_stack, dormant);
       if (p.report.dormant_stack) {
         assert.deepEqual(p.report.dev_dependencies, []);
@@ -361,6 +369,11 @@ for (const c of SUPPORTED) {
         for (const tool of ['@biomejs/biome', 'typescript', 'vitest']) {
           if (!Object.hasOwn(has, tool)) assert.ok(p.report.dev_dependencies.some((d) => d.name === tool), `${tool} missing`);
         }
+      } else if (c.stack === 'python') {
+        // The fixture's uv.lock holds no dev tool, so every tool that a task runs is listed, with
+        // the newest version that admits the fixture's requires-python (>=3.12).
+        assert.deepEqual(p.report.dev_dependencies.map((d) => `${d.name}==${d.version}`), ['ruff==0.17.5', 'mypy==2.4.1', 'pytest==9.2.0', 'pip-audit==2.10.1']);
+        assert.ok(!p.report.decisions.some((d) => d.key === 'dev_dependency_python'));
       } else {
         assert.deepEqual(p.report.dev_dependencies, []);
       }
@@ -471,7 +484,6 @@ test('pipeline: a re-render into the same --out leaves no file of the earlier ru
 });
 
 const UNSUPPORTED = [
-  { id: 'python-uv', fixture: 'python-uv', code: 'unsupported' },
   { id: 'rust-cli', fixture: 'rust-cli', code: 'unsupported' },
   { id: 'polyglot', fixture: 'polyglot-ts-python', code: 'unsupported' },
   { id: 'existing-ci', fixture: 'existing-ci', code: 'existing-ci' },

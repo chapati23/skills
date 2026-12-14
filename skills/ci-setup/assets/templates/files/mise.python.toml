@@ -1,0 +1,106 @@
+# Seeded by ci-setup __SKILL_VERSION__ on __GENERATED_DATE__. This file now belongs to the repo.
+# `mise run check` is the Gate: it runs the same tasks as CI. See "Build and test commands" in AGENTS.md.
+# mise.lock pins the exact version and checksum of every tool in [tools]. After a version change,
+# run `mise lock --platform linux-x64,<your platform>` and commit mise.lock and the npm tool
+# sidecars under .mise/locks/ with mise.toml: `mise install --locked` in CI needs all three.
+# uv installs Python and the project dependencies from uv.lock. The Python tools (ruff, the type
+# checker, pytest, pip-audit) are in a dependency group of pyproject.toml, so uv.lock pins them too.
+# Each task runs a tool with uv run and the same extras, groups and workspace members as install,
+# so the task works from a clean checkout, also before install and whichever group holds the tool.
+# Exception: the pyright package is a wrapper that downloads the checker from npm when it runs.
+min_version = "__MISE_VERSION__"
+
+[settings]
+# Read and write mise.lock, so CI and the local Gate install the same tool releases.
+lockfile = true
+
+[env]
+# uv uses only the Python builds that it manages, never a Python on PATH. So the Gate and CI run
+# the version that .python-version names, not whatever Python the machine or runner image has.
+UV_PYTHON_PREFERENCE = "only-managed"
+
+[tools]
+# node runs markdownlint-cli2.
+node = "__NODE_VERSION__"
+uv = "__UV_VERSION__"
+gitleaks = "__GITLEAKS_VERSION__"
+"npm:markdownlint-cli2" = "__MARKDOWNLINT_VERSION__"
+actionlint = "__ACTIONLINT_VERSION__"
+zizmor = "__ZIZMOR_VERSION__"
+
+[tasks.install]
+description = "Install the project, every extra and every dependency group from uv.lock (fails when uv.lock is out of date)"
+run = "__INSTALL__"
+
+[tasks.secrets]
+description = "Secret scan: the diff from SCAN_BASE when it is set, else the whole tree"
+# --remerge-diff gives each merge commit a patch of the changes its author made beyond the
+# automatic merge, so a secret that only a conflict resolution adds is scanned too.
+# The git log probe runs first: when git log fails (a git older than 2.36, or a SCAN_BASE that
+# does not exist), gitleaks reports "0 commits scanned" and exits 0 (gitleaks 8.30.1).
+run = 'if [ -n "${SCAN_BASE:-}" ]; then git log -n 0 --remerge-diff "${SCAN_BASE}..HEAD" >/dev/null && gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff ${SCAN_BASE}..HEAD"; else gitleaks dir --redact --exit-code 1 .; fi'
+
+[tasks.lint]
+description = "ruff: format check, then lint"
+run = ["__UV_RUN__ ruff format --check", "__UV_RUN__ ruff check"]
+
+[tasks.lint-docs]
+description = "Markdown lint of the Markdown files that git lists (tracked, or untracked and not ignored), each once, no symlink"
+# git lists a symlink as one entry and no file below a symlinked directory, so the loop skips the
+# symlinks and every file is linted once, through its real path. ":" before a path makes
+# markdownlint-cli2 read it as a literal path, not a glob. With no file left the task exits 0,
+# because markdownlint-cli2 without a path prints its help and exits 2. The probe fails the task
+# when git cannot run: a pipeline hides that.
+run = '''git rev-parse --is-inside-work-tree >/dev/null && git ls-files -z --cached --others --exclude-standard -- '*.md' | xargs -0 -r sh -c 'n=$#; while [ "$n" -gt 0 ]; do f=$1; shift; n=$((n - 1)); case "/$f" in */node_modules/*) continue ;; esac; if [ -f "$f" ] && [ ! -L "$f" ]; then set -- "$@" ":$f"; fi; done; if [ "$#" -gt 0 ]; then exec markdownlint-cli2 "$@"; fi' sh'''
+
+[tasks.typecheck]
+description = "__TYPECHECK_DESCRIPTION__"
+run = "__TYPECHECK__"
+
+# pytest exits 5 when it collects no test, for example while a repo has no integration test.
+# Both test tasks accept that exit code; test-baseline catches deleted tests once it is seeded.
+[tasks.test]
+description = "Unit tests: every test without the integration marker"
+run = '__UV_RUN__ pytest -m "not integration" --junitxml=reports/junit-unit.xml || [ $? -eq 5 ]'
+
+[tasks.test-integration]
+description = "Integration tests: the tests with the integration marker"
+run = '__UV_RUN__ pytest -m integration --junitxml=reports/junit-integration.xml || [ $? -eq 5 ]'
+
+[tasks.test-baseline]
+description = "Compare the JUnit reports with .github/ci/test-baseline.json"
+run = "node .github/ci/test-baseline.mjs reports/"
+
+[tasks.audit]
+description = "Dependency audit: pip-audit over the locked runtime dependencies (hashes required)"
+# uv export writes the locked runtime dependencies with their hashes: every extra, no default
+# dependency group (--no-default-groups), and not the project, its workspace members or local
+# path dependencies, which have no hash. awk keeps each requirement that is pinned with == and
+# has a hash. It prints a warning for each other one (a git or direct-URL source) and leaves it
+# out, because pip-audit --require-hashes stops at a requirement without a hash. Without --strict,
+# pip-audit lists a package that is not on PyPI under "Skip Reason" and does not fail. pip-audit
+# skips a requirement whose environment marker does not match the Python it runs on.
+# pip-audit has no severity threshold: any advisory fails the task. To accept one advisory, add
+# --ignore-vuln <ID> to the pip-audit command below. mktemp gets a template, because macOS mktemp
+# without one ignores TMPDIR.
+run = '''f="$(mktemp "${TMPDIR:-/tmp}/ci-setup-audit.XXXXXX")"; trap 'rm -f "$f" "$f.all"' EXIT; uv export --frozen --format requirements.txt --no-default-groups --all-extras__AUDIT_ALL_PACKAGES__ --no-emit-workspace --no-emit-local --quiet --output-file "$f.all" && awk '{ sub(/\r$/, "") } /\\$/ { sub(/\\$/, ""); req = req $0; next } { req = req $0; sub(/^[ \t]+/, "", req); if (req != "" && req !~ /^#/) { if (req ~ /^[^ ;@=<>!~]+==[^ ;]/ && req ~ / --hash=/) print req; else { n = req; sub(/[ ;@=<>!~].*/, "", n); sub(/\[.*/, "", n); print "::warning title=audit::not audited: " n " has no hash or no == pin (a git or direct-URL source)" | "cat 1>&2" } } req = "" }' "$f.all" > "$f" && __UV_RUN__ pip-audit --requirement "$f" --require-hashes --disable-pip --progress-spinner off'''
+
+[tasks.lint-workflows]
+description = "Workflow lint: actionlint and zizmor__LOCK_VERIFY_DESCRIPTION__"
+run = __LINT_WORKFLOWS_RUN__
+
+[tasks."check:base"]
+description = "Checks that run in every repo, also before any stack files exist"
+run = __CHECK_BASE_RUN__
+
+[tasks."check:stack"]
+description = "Checks that need the stack's files"
+run = __CHECK_STACK_RUN__
+
+[tasks."check:fast"]
+description = "check:base, then check:stack"
+run = ["mise run check:base", "mise run check:stack"]
+
+[tasks.check]
+description = "The Gate: the same checks as CI, skipped where the change does not need them"
+run = "node .github/ci/gate.mjs"

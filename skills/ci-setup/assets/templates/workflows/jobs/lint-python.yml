@@ -1,0 +1,31 @@
+lint:
+  name: lint
+  needs: classify
+  runs-on: __RUNNER_HEAVY__
+  timeout-minutes: __TIMEOUT_LINT__
+  permissions:
+    contents: read
+  steps:
+    __STEP_CHECKOUT_FULL__
+    __STEP_CACHE_RESTORE__
+    __STEP_MISE__
+    - name: secret scan
+      env:
+        SCAN_BASE: ${{ needs.classify.outputs.base }}
+      run: mise run secrets
+    - name: docs lint
+      if: ${{ !cancelled() }}
+      run: mise run lint-docs
+    - name: install
+      if: ${{ !cancelled() && needs.classify.outputs.code == 'true' }}
+      run: mise run install
+    - name: ruff (format and lint)
+      if: ${{ !cancelled() && needs.classify.outputs.code == 'true' }}
+      run: mise run lint
+    - name: typecheck
+      if: ${{ !cancelled() && needs.classify.outputs.code == 'true' }}
+      run: mise run typecheck
+    - name: dependency audit
+      if: ${{ !cancelled() && needs.classify.outputs.deps == 'true' }}
+      run: mise run audit
+    __STEP_CACHE_SAVE__

@@ -2,7 +2,7 @@
 
 This file holds the steps of SKILL.md phase 6 ("6. Baseline Gate").
 
-TypeScript repo (the report has no `dormant_stack`):
+TypeScript or Python repo (the report has no `dormant_stack`):
 
 ```
 mise run test
@@ -11,7 +11,7 @@ node .github/ci/test-baseline.mjs reports --seed --require-reports
 mise run check
 ```
 
-Always run the seed with `--require-reports` in a TypeScript repo. Do not pick
+Always run the seed with `--require-reports` in a TypeScript or Python repo. Do not pick
 the flag from file names: a file name cannot tell a Vitest `*.spec.ts` suite
 from a Playwright spec. The flag makes `--seed` exit 1 in two cases. Read the
 stderr line to tell them apart:
@@ -24,8 +24,10 @@ stderr line to tell them apart:
   TypeScript repo that has only Playwright specs. Ask the owner, and wait for the answer:
   "Does this repo have unit or integration tests?"
   - Yes: the Vitest or Jest `include` patterns miss the test files (for
-    example, a Vitest suite named `*.spec.ts`). Fix the patterns in a separate
-    commit on the Setup PR, run the two test tasks and the seed again.
+    example, a Vitest suite named `*.spec.ts`), or pytest does not collect
+    them (for example, `testpaths` names another directory). Fix the patterns
+    in a separate commit on the Setup PR, run the two test tasks and the seed
+    again.
   - No: the repo has only Playwright specs, or no tests yet. Run
     `node .github/ci/test-baseline.mjs reports --seed` without the flag. The
     seed then sets `min_tests` to 0. Say that in the Setup PR body.
@@ -35,7 +37,7 @@ that fails is the signal to ask, not a reason to remove the flag. Playwright
 specs do not count as unit tests: the e2e task runs them, and the seeded
 Vitest config matches `*.test.*` only and skips `e2e/`.
 
-Docs repo, or a TypeScript repo with `dormant_stack: true`: `mise run check`
+Docs repo, or a TypeScript or Python repo with `dormant_stack: true`: `mise run check`
 only. A docs repo has no test tasks and no test baseline. A dormant stack has
 no tests yet, and the Classifier keeps its tasks off.
 
@@ -66,4 +68,5 @@ for that, and a hand edit of `ci.yml` breaks its hash in
 After the Gate passes, commit these files in one commit: the generated files,
 `.github/ci/test-baseline.json`, `mise.lock`, the sidecars under
 `.mise/locks/`, `.github/workflows/actions.lock`, and `package.json` with its
-lockfile when phase 4 step 3 (references/generate.md) changed them.
+lockfile, or `pyproject.toml` with `uv.lock`, when phase 4 step 3
+(references/generate.md) changed them.

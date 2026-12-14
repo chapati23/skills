@@ -15,9 +15,10 @@
 // commands" section between its markers; CLAUDE.md gets `@AGENTS.md` when it lacks it. An
 // existing CODEOWNERS (the first of .github/, the root and docs/, as GitHub reads them) gets the
 // protected-path rules as a `# ci-setup:start` / `# ci-setup:end` block at its end; the report
-// lists it under merged_existing. `dev_dependencies` lists the tools the tasks call that package.json lacks.
-// `dormant_stack` is true for an empty repo with a Declared TypeScript stack and no root
-// package.json; `dev_dependencies` is then empty, so setup creates no package.json.
+// lists it under merged_existing. `dev_dependencies` lists the tools the tasks call that package.json
+// (Python: uv.lock) lacks.
+// `dormant_stack` is true for an empty repo with a Declared TypeScript or Python stack and no root
+// package.json or pyproject.toml; `dev_dependencies` is then empty, so setup creates neither.
 // Exit codes: 0 ok, 1 failed (invariant errors), 2 incomplete (bad usage or input, or an
 // organization-owned repo without --owner), 3 precondition not met (discovery stopped,
 // unsupported shape, or no Declared stack).
@@ -105,11 +106,18 @@ function readPackageJson(repoDir) {
   return readJson(path, 'package.json');
 }
 
+// The repo's pyproject.toml text, null when it has none.
+function readPyproject(repoDir) {
+  return readIfExists(join(repoDir, 'pyproject.toml'));
+}
+
 function buildOptions(args, discovery, declared, repoDir) {
   let existing = [];
   try { existing = readdirSync(repoDir); } catch { existing = []; }
   return {
     package_json: readPackageJson(repoDir),
+    pyproject_toml: readPyproject(repoDir),
+    uv_lock: readIfExists(join(repoDir, 'uv.lock')),
     now: args.now ?? new Date().toISOString(),
     pinning: args.pinning ?? 'lockfile',
     owner_login: args.owner ?? discovery.repo?.owner ?? null,
@@ -148,6 +156,7 @@ function readIfExists(path) {
 // planCodeowners merges the protected-path rules into the file GitHub uses.
 export const ALTERNATIVE_NAMES = {
   'biome.json': ['biome.jsonc'],
+  'ruff.toml': ['.ruff.toml'],
   '.github/dependabot.yml': ['.github/dependabot.yaml'],
   '.markdownlint-cli2.yaml': ['.markdownlint-cli2.jsonc', '.markdownlint-cli2.cjs', '.markdownlint-cli2.mjs',
     '.markdownlint.json', '.markdownlint.jsonc', '.markdownlint.yaml', '.markdownlint.yml',
@@ -267,13 +276,26 @@ export function planRepoFiles(repoFiles, agentsSection, repoDir) {
 // .gitignore (assets/api/bootstrap.json) lists them; an existing .gitignore that lacks one gets
 // a needs_review decision, because classify.mjs --local counts untracked files as changes.
 export const GITIGNORE_ENTRIES = ['reports/', 'test-results/', 'playwright-report/', '.claude/worktrees/'];
+// The Python shape adds the files that a test run or an editable install writes: bytecode
+// (the Classifier counts it as code, because Python can import it), packaging metadata and
+// coverage data.
+export const PYTHON_GITIGNORE_ENTRIES = ['__pycache__/', '*.pyc', '*.egg-info/', '.coverage', 'htmlcov/'];
 
-// The entries of GITIGNORE_ENTRIES that a .gitignore text does not list. A line matches with or
-// without a leading `/`, a trailing `/` or a trailing `/**`. Negations are not read.
-export function missingGitignoreEntries(text) {
+export function gitignoreEntries(stack) {
+  return stack === 'python' ? [...GITIGNORE_ENTRIES, ...PYTHON_GITIGNORE_ENTRIES] : GITIGNORE_ENTRIES;
+}
+
+// Lines that cover an entry under another common spelling (GitHub's Python template writes
+// *.py[cod]).
+const GITIGNORE_ALIASES = { '*.pyc': [/^\*\.py\[[a-z]*c[a-z]*\]$/] };
+
+// The entries that a .gitignore text does not list (default: GITIGNORE_ENTRIES). A line matches
+// with or without a leading `/`, a trailing `/` or a trailing `/**`. Negations are not read.
+export function missingGitignoreEntries(text, entries = GITIGNORE_ENTRIES) {
   const norm = (s) => s.trim().replace(/^\//, '').replace(/\/\*\*$/, '').replace(/\/$/, '');
-  const have = new Set(String(text).split(/\r?\n/).filter((l) => l.trim() && !l.startsWith('#')).map(norm));
-  return GITIGNORE_ENTRIES.filter((e) => !have.has(norm(e)));
+  const lines = String(text).split(/\r?\n/).filter((l) => l.trim() && !l.startsWith('#')).map(norm);
+  const have = new Set(lines);
+  return entries.filter((e) => !have.has(norm(e)) && !(GITIGNORE_ALIASES[e] ?? []).some((re) => lines.some((l) => re.test(l))));
 }
 
 // Task names that an existing mise.toml does not define.
@@ -359,9 +381,9 @@ export async function runRender(args, deps, io) {
     decisions.push({ key: 'mise.toml lint-docs', value: `kept the existing mise.toml with the seeded .markdownlint-cli2.yaml; the repo's own markdownlint-cli2 pin and lint-docs task stay in force, so render checked neither the ${MARKDOWNLINT_MIN_VERSION} version floor nor the git-based file selection; check the pin and the task by hand: the prompt override needs markdownlint-cli2 ${MARKDOWNLINT_MIN_VERSION} or later, and only the generated task lints a symlinked directory once`, source: 'detected', needs_review: true });
   }
   const gitignore = readIfExists(join(repoDir, '.gitignore'));
-  const ignoreMissing = gitignore == null ? [] : missingGitignoreEntries(gitignore);
+  const ignoreMissing = gitignore == null ? [] : missingGitignoreEntries(gitignore, gitignoreEntries(rf.stack));
   if (ignoreMissing.length) {
-    decisions.push({ key: '.gitignore', value: `the existing .gitignore lacks ${ignoreMissing.join(', ')}; add them, or test reports and agent worktrees count as changed paths`, source: 'detected', needs_review: true });
+    decisions.push({ key: '.gitignore', value: `the existing .gitignore lacks ${ignoreMissing.join(', ')}; add them, or the local Gate counts these generated files as changed paths and an agent can commit them`, source: 'detected', needs_review: true });
   }
 
   const ownedFiles = {};
