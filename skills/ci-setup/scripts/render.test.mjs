@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, matchesGlob } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { codeownersMatcher } from '../assets/ci/classify.mjs';
 import { GATE_MAP, LAYOUTS, MANAGED_HEADER, MANIFEST_SCHEMA, PROTECTED_PATHS } from './lib/constants.mjs';
@@ -15,6 +15,7 @@ import {
   AGENTS_END, AGENTS_START, biomeJson, fill, findTokens, mergeAgentsMd, mergeClaudeMd,
   renderRepoFiles, requiredKeys, TOOL_KEYS,
 } from './lib/render-files.mjs';
+import { isPrompt } from './discover.mjs';
 import { actionsUsed, GITIGNORE_ENTRIES, main, missingGitignoreEntries, missingMiseTasks, REPORT_PATH } from './render.mjs';
 
 const roots = [];
@@ -34,7 +35,7 @@ const VERSIONS = {
     'mise:mise': { version: '2026.11.6', published: '2026-11-10T00:00:00Z' },
     'npm:pnpm': { version: '10.20.0', published: '2026-10-01T00:00:00Z' },
     'ghrelease:gitleaks/gitleaks': { version: 'v8.30.1', published: '2026-10-01T00:00:00Z' },
-    'npm:markdownlint-cli2': { version: '0.19.0', published: '2026-10-01T00:00:00Z' },
+    'npm:markdownlint-cli2': { version: '0.24.1', published: '2026-10-01T00:00:00Z' },
     'ghrelease:rhysd/actionlint': { version: 'v1.7.12', published: '2026-03-30T00:00:00Z' },
     'ghrelease:zizmorcore/zizmor': { version: 'v1.32.0', published: '2026-11-02T00:00:00Z' },
     'ghrelease:koalaman/shellcheck': { version: 'v0.11.0', published: '2026-01-01T00:00:00Z' },
@@ -124,7 +125,7 @@ function stubDeps({ invariantErrors = [], calls = [] } = {}) {
   };
 }
 
-async function run(disc, extra = [], { repoFiles = {}, deps = stubDeps(), work = tempDir() } = {}) {
+async function run(disc, extra = [], { repoFiles = {}, deps = stubDeps(), work = tempDir(), versions = VERSIONS } = {}) {
   const repoDir = join(work, 'repo');
   const outDir = join(work, 'out');
   mkdirSync(repoDir, { recursive: true });
@@ -133,7 +134,7 @@ async function run(disc, extra = [], { repoFiles = {}, deps = stubDeps(), work =
     writeFileSync(join(repoDir, p), c);
   }
   writeFileSync(join(work, 'd.json'), JSON.stringify(disc));
-  writeFileSync(join(work, 'v.json'), JSON.stringify(VERSIONS));
+  writeFileSync(join(work, 'v.json'), JSON.stringify(versions));
   const stdout = [];
   const stderr = [];
   const code = await main(['render', '--discovery', join(work, 'd.json'), '--versions', join(work, 'v.json'),
@@ -560,23 +561,29 @@ describe('render: seeded markdownlint config (F2, F46)', async () => {
     assert.ok(r.manifest.protected_paths.some((p) => codeownersMatcher(p)('.markdownlint-cli2.yaml')));
     assert.match(r.read('.github/CODEOWNERS'), /^\.markdownlint-cli2\.\*\s+@octo$/m);
   });
-  test('MD033 and MD040 are off for the prompt files only, and no ignores key without a symlink', () => {
+  const promptFilter = (cfg) => [...(/^ {2}- filter:\n((?: {6}- ".*"\n)+)/m.exec(cfg)?.[1] ?? '').matchAll(/"(.*)"/g)].map((m) => m[1]);
+  test('MD033 and MD040 are off for the prompt files only, and the config has no ignores key', () => {
     const cfg = r.read('.markdownlint-cli2.yaml');
-    assert.match(cfg, /^overrides:\n {2}- filter:\n {6}- "prompts\/\*\*"\n {6}- "\*\*\/\*\.prompt\.md"\n {4}config:\n {6}MD033: false\n {6}MD040: false\n {4}combine: merge$/m);
+    assert.deepEqual(promptFilter(cfg), ['prompts/**', '**/*.prompt.*']);
+    assert.match(cfg, /^ {4}config:\n {6}MD033: false\n {6}MD040: false\n {4}combine: merge$/m);
     assert.equal(cfg.match(/^ {2}MD033:/gm), null, 'MD033 stays on outside the override');
     assert.doesNotMatch(cfg, /^ignores:/m);
   });
-  test('a symlinked directory is ignored by its link path; a path with a glob character is not', async () => {
-    const links = ['.claude/skills/demo', 'odd[1]', 'plain name'];
-    const out = await run(discovery({ shape: 'docs-repo', facts: { markdown_symlinks: links } }));
-    assert.equal(out.code, 0, out.stderr);
-    const cfg = out.read('.markdownlint-cli2.yaml');
-    assert.match(cfg, /^ignores:\n {2}- ".claude\/skills\/demo\/\*\*"\n {2}- "plain name\/\*\*"\n$/m);
-    assert.doesNotMatch(cfg, /odd/);
-    assert.ok(out.report.decisions.some((d) => d.key === 'markdown_symlinks' && d.value.includes('.claude/skills/demo')));
+  test('the prompt filter matches the files that discover treats as prompts', () => {
+    const globs = promptFilter(r.read('.markdownlint-cli2.yaml'));
+    const samples = ['prompts/a.md', 'prompts/sub/a.md', 'docs/triage.prompt.md', 'docs/triage.prompt.en.md', 'a.prompt.md',
+      'x/y.prompt.v2.md', 'docs/prompts/a.md', 'docs/prompt.md', 'docs/promptly.md', 'docs/my.prompts.md', 'docs/a.md', 'README.md'];
+    for (const s of samples) {
+      assert.equal(globs.some((g) => matchesGlob(s, g)), isPrompt(s), `${s}: the filter and discover disagree`);
+    }
   });
-  test('lint-docs excludes every nested node_modules', () => {
-    assert.match(r.read('mise.toml'), /run = "markdownlint-cli2 '\*\*\/\*\.md' '#\*\*\/node_modules'"/);
+  test('render refuses a markdownlint-cli2 older than 0.23.0: it ignores overrides', async () => {
+    const pin = (version) => ({ ...VERSIONS, entries: { ...VERSIONS.entries, 'npm:markdownlint-cli2': { version, published: '2026-10-01T00:00:00Z' } } });
+    const old = await run(discovery(), [], { versions: pin('0.22.9') });
+    assert.notEqual(old.code, 0);
+    assert.match(old.stderr, /markdownlint-cli2 0\.22\.9 is older than 0\.23\.0/);
+    assert.equal((await run(discovery(), [], { versions: pin('0.23.0') })).code, 0);
+    assert.equal((await run(discovery(), [], { versions: pin('0.100.0') })).code, 0, 'versions compare as numbers');
   });
   test('the rendered Markdown passes markdownlint-cli2 (skips when it is not on PATH)', (t) => {
     const bin = markdownlintBin();
@@ -1256,5 +1263,116 @@ describe('render: the AGENTS.md workflow-edit rule names a reason that holds', a
     const r = await run(discovery({ agent: null }), ['--agent', 'agent-bot']);
     assert.equal(r.code, 0, r.stderr);
     assert.match(sectionOf(r), /The Agent account token has no `workflow` scope/);
+  });
+});
+
+describe('render: lint-docs lints the Markdown files that git lists, each once', async () => {
+  const r = await run(discovery({ shape: 'docs-repo' }));
+  const commands = miseTaskRun(r.read('mise.toml') ?? '', 'lint-docs');
+  const ts = await run(discovery());
+  const config = r.read('.markdownlint-cli2.yaml');
+  const BAD = '# Bad\n\n#Bad heading\n';
+  const tool = markdownlintBin();
+  const toolVersion = () => {
+    const m = /^markdownlint-cli2 v(\d+)\.(\d+)/m.exec(spawnSync(tool, ['--help'], { encoding: 'utf8', env: MD_ENV, timeout: 30_000, killSignal: 'SIGKILL' }).stdout ?? '');
+    return m ? [Number(m[1]), Number(m[2])] : null;
+  };
+  const skipNoTool = tool ? false : 'markdownlint-cli2 is not on PATH';
+  const skipOld = skipNoTool || (toolVersion()[0] === 0 && toolVersion()[1] < 23 ? 'markdownlint-cli2 is older than 0.23.0' : false);
+  // The paths of one rule's findings, one entry per finding.
+  const where = (text, rule) => text.split('\n').filter((l) => l.includes(` ${rule}/`)).map((l) => l.split(':')[0]).sort();
+  const lintRepo = () => {
+    const repo = taskRepo();
+    repo.put('.markdownlint-cli2.yaml', config);
+    return repo;
+  };
+
+  test('the task is one command over git\'s own list; it uses no glob and no symlink', () => {
+    assert.equal(commands.length, 1);
+    assert.match(commands[0], /^git rev-parse --is-inside-work-tree >\/dev\/null && git ls-files -z --cached --others --exclude-standard -- '\*\.md' \| xargs -0 -r sh -c /);
+    assert.doesNotMatch(commands[0], /\*\*\/\*\.md/);
+    assert.deepEqual(miseTaskRun(ts.read('mise.toml') ?? '', 'lint-docs'), commands, 'both stacks run the same task');
+  });
+
+  test('no Markdown file left, or only a symlink, passes without running the tool', () => {
+    const repo = taskRepo();
+    repo.put('notes.txt', 'x\n');
+    repo.put('real/a.md', BAD);
+    symlinkSync('real', join(repo.dir, 'link'), 'dir');
+    repo.put('node_modules/p/b.md', BAD);
+    repo.git('add', '.');
+    rmSync(join(repo.dir, 'real'), { recursive: true });
+    const empty = runTask(commands, repo.dir, { PATH: '/usr/bin:/bin' });
+    assert.equal(empty.status, 0, empty.output);
+    assert.equal(empty.output, '');
+  });
+
+  test('outside a git work tree the task fails', () => {
+    const outside = tempDir();
+    const res = runTask(commands, outside, { GIT_CEILING_DIRECTORIES: join(outside, '..') });
+    assert.notEqual(res.status, 0);
+  });
+
+  test('a finding in a linked directory is reported once; a real directory in its place reports both', { skip: skipNoTool }, () => {
+    const repo = lintRepo();
+    repo.put('.agents/skills/demo/bad.md', BAD);
+    repo.put('AGENTS.md', '# Agents\n');
+    mkdirSync(join(repo.dir, '.claude/skills'), { recursive: true });
+    symlinkSync('../../.agents/skills/demo', join(repo.dir, '.claude/skills/demo'), 'dir');
+    symlinkSync('AGENTS.md', join(repo.dir, 'CLAUDE.md'));
+    repo.git('add', '.');
+    const linked = runTask(commands, repo.dir);
+    assert.equal(linked.status, 1, linked.output);
+    assert.deepEqual(where(linked.output, 'MD018'), ['.agents/skills/demo/bad.md']);
+    // The same config, unchanged: a real directory replaces the link.
+    rmSync(join(repo.dir, '.claude/skills/demo'));
+    repo.put('.claude/skills/demo/bad.md', BAD);
+    repo.git('add', '.');
+    const real = runTask(commands, repo.dir);
+    assert.equal(real.status, 1, real.output);
+    assert.deepEqual(where(real.output, 'MD018'), ['.agents/skills/demo/bad.md', '.claude/skills/demo/bad.md']);
+  });
+
+  test('a symlinked single file is linted once, through its real path', { skip: skipNoTool }, () => {
+    const repo = lintRepo();
+    repo.put('AGENTS.md', BAD);
+    symlinkSync('AGENTS.md', join(repo.dir, 'CLAUDE.md'));
+    repo.git('add', '.');
+    assert.deepEqual(where(runTask(commands, repo.dir).output, 'MD018'), ['AGENTS.md']);
+  });
+
+  test('an untracked file is linted, an ignored file and a nested node_modules are not', { skip: skipNoTool }, () => {
+    const repo = lintRepo();
+    repo.put('.gitignore', 'ignored.md\n');
+    repo.put('ok.md', '# Ok\n');
+    repo.git('add', '.');
+    repo.put('untracked.md', BAD);
+    repo.put('ignored.md', BAD);
+    repo.put('sub/node_modules/p/dep.md', BAD);
+    repo.git('add', '-f', 'sub/node_modules/p/dep.md');
+    const res = runTask(commands, repo.dir);
+    assert.equal(res.status, 1, res.output);
+    assert.deepEqual(where(res.output, 'MD018'), ['untracked.md']);
+  });
+
+  test('a path with a glob or option character is read as a literal path', { skip: skipNoTool }, () => {
+    const repo = lintRepo();
+    const names = ['odd[1].md', '-dash.md', '#hash.md', '!bang.md', 'a b.md'];
+    for (const n of names) repo.put(n, BAD);
+    repo.put('odd1.md', '# Fine\n');
+    repo.git('add', '.');
+    assert.deepEqual(where(runTask(commands, repo.dir).output, 'MD018'), [...names].sort());
+  });
+
+  test('prompt files lose only MD033 and MD040, also with an extra suffix before .md', { skip: skipOld }, () => {
+    const repo = lintRepo();
+    const loose = '# Loose\n\n<b>tag</b>\n\n```\nbare\n```\n\n#Bad heading\n';
+    for (const p of ['prompts/review.md', 'docs/triage.prompt.md', 'docs/triage.prompt.en.md', 'docs/plain.md']) repo.put(p, loose);
+    repo.git('add', '.');
+    const res = runTask(commands, repo.dir);
+    assert.equal(res.status, 1, res.output);
+    assert.deepEqual(where(res.output, 'MD033'), ['docs/plain.md']);
+    assert.deepEqual(where(res.output, 'MD040'), ['docs/plain.md']);
+    assert.deepEqual(where(res.output, 'MD018'), ['docs/plain.md', 'docs/triage.prompt.en.md', 'docs/triage.prompt.md', 'prompts/review.md']);
   });
 });

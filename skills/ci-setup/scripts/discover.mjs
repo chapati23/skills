@@ -33,7 +33,7 @@ import {
 } from './lib/constants.mjs';
 import { makeGh } from './lib/gh.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
-import { linkedMarkdownDirs, readText, scanTree } from './lib/signals.mjs';
+import { readText, scanTree } from './lib/signals.mjs';
 
 // ---------------------------------------------------------------------------------------------
 // API facts (contract section 4.1)
@@ -175,7 +175,8 @@ const LANGUAGE_SIGNALS = {
 
 const isMarkdown = (f) => ['md', 'mdx', 'markdown'].includes(ext(f));
 const isShell = (f) => ['sh', 'bash', 'bats'].includes(ext(f));
-const isPrompt = (f) => f.startsWith('prompts/') || /\.prompt(\.|$)/.test(baseName(f));
+// Exported for the test that keeps the seeded markdownlint prompt filter equal to this definition.
+export const isPrompt = (f) => f.startsWith('prompts/') || /\.prompt(\.|$)/.test(baseName(f));
 const isDoc = (f) => isMarkdown(f) || isShell(f) || isPrompt(f);
 
 // Shape registry. Each entry decides from the language sets; the first match wins.
@@ -379,9 +380,6 @@ export function extractFacts(root, tree, detected, warnings, declaredStack = [])
     node_version: nodeVersion(root, files, pkg),
     frameworks: fw,
     has_shell: files.some(isShell),
-    // Symlinked directories whose real target holds Markdown inside the repo. The seeded
-    // Markdown lint ignores these paths, so each file is linted once, through its real path.
-    markdown_symlinks: linkedMarkdownDirs(root, tree.symlinks ?? [], files),
     skills: files.filter((f) => baseName(f) === 'SKILL.md'),
     workspace: files.includes('pnpm-workspace.yaml') || Boolean(pkg && pkg.workspaces),
     integration_tests: files.some((f) => f.startsWith('tests/integration/') || /\.int\.test\.[cm]?[jt]sx?$/.test(f)),

@@ -21,8 +21,6 @@ import { REPORT_PATH, missingMiseTasks } from './render.mjs';
 import { checksFromRenderReport } from './canary.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import { fixtureRepo, removeFixtureCopies } from '../tests/fixture-repos.mjs';
-import { discover as discoverRepo } from './discover.mjs';
-import { renderRepoFiles } from './lib/render-files.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(HERE, '..', 'tests', 'fixtures');
@@ -117,12 +115,10 @@ const MD_VERSION = markdownlintVersion();
 const MD_NO_OVERRIDES = !MD_VERSION ? 'markdownlint-cli2 not on PATH'
   : MD_VERSION[0] === 0 && MD_VERSION[1] < 23 ? 'markdownlint-cli2 older than 0.23.0 has no overrides' : false;
 
-// The seeded config before the symlink and prompt handling: what the old template rendered.
-const OLD_MARKDOWNLINT_CONFIG = 'gitignore: true\nconfig:\n  default: true\n  MD013: false\n  MD041: false\n';
-
-// Lints a copy of the fixture repo, links kept, with `config` as the seeded file and `extra` files
-// added (`unlink` turns that link into a real directory first). Returns the tool's output and exit status.
-function lintFixtureCopy(c, label, config, extra = {}, { unlink = null } = {}) {
+// The rendered lint-docs task, run in a git copy of the fixture repo (links kept) with the rendered
+// config. `extra` files are added first; `unlink` turns that link into a real directory. The task is
+// run as mise runs it: `sh -c -e`.
+function lintDocsTask(c, p, label, extra = {}, { unlink = null } = {}) {
   const dir = join(WORK, c.id, `lint-${label}`);
   cpSync(fixtureRepo(c.fixture), dir, { recursive: true, verbatimSymlinks: true });
   if (unlink) {
@@ -133,13 +129,16 @@ function lintFixtureCopy(c, label, config, extra = {}, { unlink = null } = {}) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), text);
   }
-  // `config` is the file text, or a function of the prepared directory that returns it.
-  writeFileSync(join(dir, '.markdownlint-cli2.yaml'), typeof config === 'function' ? config(dir) : config);
-  const r = spawnSync(MARKDOWNLINT, ['**/*.md', '#**/node_modules'],
-    { cwd: dir, encoding: 'utf8', env: MD_ENV, timeout: 120_000, killSignal: 'SIGKILL' });
-  return { status: r.status, text: `${r.stdout}${r.stderr}`, dir };
+  writeFileSync(join(dir, '.markdownlint-cli2.yaml'), p.files.get('.markdownlint-cli2.yaml'));
+  const env = { ...MD_ENV, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  spawnSync('git', ['init', '-q'], { cwd: dir, env });
+  spawnSync('git', ['add', '-A'], { cwd: dir, env });
+  const task = /\[tasks\.lint-docs\][^[]*?\nrun = '''([\s\S]*?)'''/.exec(p.files.get('mise.toml'))?.[1];
+  assert.ok(task, 'the rendered mise.toml has a lint-docs task');
+  const r = spawnSync('sh', ['-c', '-e', task], { cwd: dir, encoding: 'utf8', env, timeout: 120_000, killSignal: 'SIGKILL' });
+  return { status: r.status, text: `${r.stdout}${r.stderr}` };
 }
-const findings = (text, rule) => text.split('\n').filter((l) => l.includes(` ${rule}/`));
+const findings = (text, rule) => text.split('\n').filter((l) => l.includes(` ${rule}/`)).map((l) => l.split(':')[0]).sort();
 
 // Rewrites the ref of every uses: line, as a Dependabot bump of each action would.
 function bumpUsesRefs(text) {
@@ -405,44 +404,26 @@ for (const c of SUPPORTED) {
 
     if (c.links) {
       const BAD = { '.agents/skills/demo/bad.md': '#Bad heading\n' };
-      test('discover finds the symlinked skill directory and the config ignores it', () => {
-        assert.deepEqual(p.discovery.facts.markdown_symlinks, ['.claude/skills/demo']);
-        assert.match(p.files.get('.markdownlint-cli2.yaml'), /^ignores:\n {2}- ".claude\/skills\/demo\/\*\*"\n$/m);
-      });
-
-      test('the old config reports a finding in the linked directory twice and fails the prompt file', { skip: MARKDOWNLINT ? false : 'markdownlint-cli2 not on PATH' }, () => {
-        const r = lintFixtureCopy(c, 'old', OLD_MARKDOWNLINT_CONFIG, BAD);
-        assert.equal(r.status, 1, r.text);
-        assert.deepEqual(findings(r.text, 'MD018').map((l) => l.split(':')[0]).sort(), ['.agents/skills/demo/bad.md', '.claude/skills/demo/bad.md']);
-        // Both prompt files fail: prompts/review.md and docs/triage.prompt.md.
-        assert.deepEqual(findings(r.text, 'MD033').map((l) => l.split(':')[0]).sort(), ['docs/triage.prompt.md', 'prompts/review.md']);
-        assert.deepEqual(findings(r.text, 'MD040').map((l) => l.split(':')[0]).sort(), ['docs/triage.prompt.md', 'prompts/review.md']);
-      });
-
-      test('the rendered config lints the linked directory once and accepts the prompt file', { skip: MD_NO_OVERRIDES }, () => {
-        const config = p.files.get('.markdownlint-cli2.yaml');
-        const clean = lintFixtureCopy(c, 'new-clean', config);
+      test('the rendered lint-docs task passes the repo with a linked skill directory and prompt files', { skip: MD_NO_OVERRIDES }, () => {
+        const clean = lintDocsTask(c, p, 'clean');
         assert.equal(clean.status, 0, clean.text);
-        const bad = lintFixtureCopy(c, 'new-bad', config, { ...BAD, 'prompts/loose.md': '# Loose\n\n#Bad heading\n\n<b>tag</b>\n' });
-        assert.equal(bad.status, 1, bad.text);
-        assert.deepEqual(findings(bad.text, 'MD018').map((l) => l.split(':')[0]).sort(), ['.agents/skills/demo/bad.md', 'prompts/loose.md']);
-        assert.deepEqual(findings(bad.text, 'MD033'), [], 'MD033 is off in prompts/');
-        assert.deepEqual(findings(bad.text, 'MD040'), [], 'MD040 is off in prompts/');
       });
 
-      test('a real directory at the link path stays linted: no ignores, both copies report', { skip: MD_NO_OVERRIDES }, () => {
-        // discover and render decide: a real directory at the path yields no ignores line.
-        const config = (dir) => {
-          const found = discoverRepo({ repoDir: dir, facts: readJson(join(FIXTURES, 'facts', 'public-free.json')), now: NOW });
-          assert.deepEqual(found.facts.markdown_symlinks, []);
-          const out = renderRepoFiles({ discovery: found, versions: p.versions, options: { pinning: c.pinning, skillVersion: '1.0.0' } });
-          assert.doesNotMatch(out.files.get('.markdownlint-cli2.yaml'), /^ignores:/m);
-          return out.files.get('.markdownlint-cli2.yaml');
-        };
-        const bad = { ...BAD, '.claude/skills/demo/bad.md': BAD['.agents/skills/demo/bad.md'] };
-        const real = lintFixtureCopy(c, 'real', config, bad, { unlink: '.claude/skills/demo' });
+      test('a finding in the linked skill directory is reported once; a real directory in its place reports both', { skip: MD_NO_OVERRIDES }, () => {
+        const linked = lintDocsTask(c, p, 'linked', BAD);
+        assert.equal(linked.status, 1, linked.text);
+        assert.deepEqual(findings(linked.text, 'MD018'), ['.agents/skills/demo/bad.md']);
+        const real = lintDocsTask(c, p, 'real', { ...BAD, '.claude/skills/demo/bad.md': BAD['.agents/skills/demo/bad.md'] }, { unlink: '.claude/skills/demo' });
         assert.equal(real.status, 1, real.text);
-        assert.deepEqual(findings(real.text, 'MD018').map((l) => l.split(':')[0]).sort(), ['.agents/skills/demo/bad.md', '.claude/skills/demo/bad.md']);
+        assert.deepEqual(findings(real.text, 'MD018'), ['.agents/skills/demo/bad.md', '.claude/skills/demo/bad.md']);
+      });
+
+      test('prompt files lose MD033 and MD040 only', { skip: MD_NO_OVERRIDES }, () => {
+        const bad = lintDocsTask(c, p, 'prompt', { 'prompts/loose.md': '# Loose\n\n#Bad heading\n\n<b>tag</b>\n' });
+        assert.equal(bad.status, 1, bad.text);
+        assert.deepEqual(findings(bad.text, 'MD018'), ['prompts/loose.md']);
+        assert.deepEqual(findings(bad.text, 'MD033'), []);
+        assert.deepEqual(findings(bad.text, 'MD040'), []);
       });
     }
 

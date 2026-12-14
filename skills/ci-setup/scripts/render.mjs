@@ -154,7 +154,7 @@ export const ALTERNATIVE_NAMES = {
 };
 
 const ALTERNATIVE_ADVICE = {
-  '.markdownlint-cli2.yaml': 'set gitignore: true and turn off MD013 and MD041 there, or the seeded AGENTS.md fails lint-docs',
+  '.markdownlint-cli2.yaml': 'turn off MD013 and MD041 there, or the seeded AGENTS.md fails lint-docs',
 };
 
 // The CODEOWNERS file GitHub uses: the first of CODEOWNERS_LOCATIONS that exists. Returns null

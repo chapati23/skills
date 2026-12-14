@@ -13,6 +13,7 @@ import {
 } from './constants.mjs';
 // One exec prefix per package manager for mise.toml, the workflows and the invariants.
 import { PM_EXEC } from './render-workflows.mjs';
+import { compareVersions } from '../versions.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const SKILL_ROOT = join(HERE, '..', '..');
@@ -170,7 +171,6 @@ function normFacts(discovery) {
     node_version: f.node_version ?? null,
     frameworks: f.frameworks ?? [],
     renovate: f.renovate === true,
-    markdown_symlinks: f.markdown_symlinks ?? [],
   };
 }
 
@@ -284,9 +284,17 @@ function versionOf(ctx, key) {
   return String(entry.version).replace(/^v/, '');
 }
 
+// markdownlint-cli2 before 0.23.0 ignores the `overrides` key of the seeded config without a
+// message, so the prompt files would fail MD033 and MD040 on the first Gate.
+export const MARKDOWNLINT_MIN_VERSION = '0.23.0';
+
 function checkVersions(ctx) {
   const missing = toolKeyList(ctx).filter((k) => !ctx.versions?.entries?.[k]?.version);
   if (missing.length) throw new Error(`versions.json has no entry for: ${missing.join(', ')}`);
+  const md = versionOf(ctx, TOOL_KEYS.markdownlint);
+  if (compareVersions(md, MARKDOWNLINT_MIN_VERSION) < 0) {
+    throw new Error(`markdownlint-cli2 ${md} is older than ${MARKDOWNLINT_MIN_VERSION}: it ignores the "overrides" key of the seeded .markdownlint-cli2.yaml, so prompt files would fail MD033 and MD040. Pin ${MARKDOWNLINT_MIN_VERSION} or later`);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -522,19 +530,6 @@ export function isCopiedAsset(path) {
     || /^\.github\/ci\/classify(\.fixtures)?\.json$/.test(path);
 }
 
-// A symlinked directory path with a glob or YAML control character is not ignored: the lint reads
-// that Markdown twice, and nothing is lost. Every other path becomes one quoted glob.
-const PLAIN_PATH = /^[^*?[\]{}()!#\\\s][^*?[\]{}()\\]*$/;
-
-function renderMarkdownlint(ctx, dated) {
-  const base = fill(readTemplate('markdownlint-cli2.yaml'), dated, '.markdownlint-cli2.yaml');
-  const links = ctx.facts.markdown_symlinks.filter((p) => PLAIN_PATH.test(p));
-  if (links.length === 0) return base;
-  ctx.decisions.push({ key: 'markdown_symlinks', value: `the Markdown lint ignores ${links.join(', ')}: each is a symlink to a directory in this repo, and the lint reads that Markdown through its real path`, source: 'detected' });
-  const list = links.map((p) => `  - ${JSON.stringify(`${p}/**`)}`).join('\n');
-  return `${base}# Symlinked directories (ci-setup found each target inside this repo): linted once, through the real path.\nignores:\n${list}\n`;
-}
-
 export function renderRepoFiles({ discovery, versions, options = {} }) {
   const ctx = context({ discovery, versions, options });
   checkVersions(ctx);
@@ -557,7 +552,7 @@ export function renderRepoFiles({ discovery, versions, options = {} }) {
   files.set('AGENTS.md', `# Agent instructions\n\n${renderAgentsSection(ctx)}`);
   files.set('CLAUDE.md', '@AGENTS.md\n');
   files.set('.gitleaks.toml', fill(readTemplate('gitleaks.toml'), dated, '.gitleaks.toml'));
-  files.set('.markdownlint-cli2.yaml', renderMarkdownlint(ctx, dated));
+  files.set('.markdownlint-cli2.yaml', fill(readTemplate('markdownlint-cli2.yaml'), dated, '.markdownlint-cli2.yaml'));
   files.set('.github/ci/test-baseline.json', fill(readTemplate('test-baseline.json'), dated, 'test-baseline.json'));
   files.set('.github/ci/quarantine.json', fill(readTemplate('quarantine.json'), {}, 'quarantine.json'));
   copyClassifierAssets(ctx, files);
