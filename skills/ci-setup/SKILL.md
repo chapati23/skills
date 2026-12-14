@@ -22,7 +22,7 @@ proved the skill: a TypeScript repo (phases 1 to 11), a repo built
 as `docs-repo` from a Declared stack of `docs` over code (phases 1 to 11), and
 a README-only repo with a Declared stack of `docs` (phases 1 to 11).
 `references/validation.md` ("Live proof") lists what is proven and what is
-not. Still unproven live: the `private-compact` layout, a repo with no
+not. Those runs predate the expression name of `ci-ok`: until a new live run, matching the required check by its evaluated name is unproven on every event, activation included. Still unproven live: the `private-compact` layout, a repo with no
 commits, and the Agent account. Report every defect a run shows, and never
 present a result that the report marks as unproven as proven.
 
@@ -360,8 +360,10 @@ Then read the run conclusions of the branch, not only the PR checks:
 gh run list --branch ci-setup/setup --json databaseId,conclusion,event,workflowName,headSha
 ```
 
-Every run must conclude `success`. In lockfile mode, one job of the `ci.yml`
-run must log "Using locked action versions from the workflow's lockfile"
+Every run must conclude `success`. Read the newest `ci.yml` run that is not a
+title-or-body-edit run: a body edit of the Setup PR adds a `ci.yml` run in
+which only the renamed `ci-ok` job (`no CI run (title or body edit)`) runs.
+In lockfile mode, one job of that run must log "Using locked action versions from the workflow's lockfile"
 (`gh run view <id> --log`). `nightly.yml` runs only on `schedule` and
 `workflow_dispatch`, so it cannot run from the Setup PR branch. Phase 11
 proves it after the merge.

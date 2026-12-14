@@ -28,6 +28,9 @@ const CI_CONCURRENCY = {
 // another name, so the edit adds no result for the required check.
 const NOT_TEXT_EDIT_IF = `\${{ !${PR_TEXT_EDIT} }}`;
 const CI_OK_NAME = `\${{ ${PR_TEXT_EDIT} && '${TEXT_EDIT_CHECK}' || '${CI_OK_JOB}' }}`;
+// The pull_request types of ci.yml. "edited" is there for a base change, which sends only
+// "edited"; a bare `pull_request:` key gets GitHub's default types, which lack it.
+const CI_PR_TYPES = ['opened', 'synchronize', 'reopened', 'ready_for_review', 'edited'];
 const NIGHTLY_CONCURRENCY = { group: '${{ github.workflow }}-${{ github.run_id }}', cancel: false };
 const UNTRUSTED_IN_RUN = [/\$\{\{\s*github\.event\b/, /github\.head_ref/, /workflow_run\.head_branch/];
 const DEFAULT_PUSH_COND = /github\.event_name == 'push' && github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/;
@@ -308,8 +311,12 @@ export function checkInvariants({ files, discovery, options = {} }) {
       for (const k of ['paths', 'paths-ignore', 'branches', 'branches-ignore']) {
         if (Object.hasOwn(on.pull_request, k)) err('triggers', file, `pull_request must have no ${k} filter`);
       }
-      // A base change sends only "edited"; without it a retargeted PR keeps its old ci-ok.
-      if (!asList(on.pull_request.types).includes('edited')) err('triggers', file, 'pull_request types must include edited');
+    }
+    if (file === CI_PATH) {
+      // Without "edited" a retargeted PR keeps the ci-ok of its old base.
+      const types = on.pull_request && typeof on.pull_request === 'object' ? asList(on.pull_request.types) : [];
+      const missing = CI_PR_TYPES.filter((t) => !types.includes(t));
+      if (missing.length) err('triggers', file, `pull_request types must include ${CI_PR_TYPES.join(', ')}; missing ${missing.join(', ')}`);
     }
     if (file === CI_PATH && on.push && discovery?.repo?.default_branch) {
       const b = asList(on.push?.branches);

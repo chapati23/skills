@@ -46,6 +46,7 @@ concurrency:
 - `ci-ok` runs (`if: always()`) under the name `no CI run (title or body edit)`, and its evaluate step skips. The run adds no `ci-ok` result to the head commit, so the last real result stays the required check. The trusted-author step still runs, so on a PR from an untrusted fork the renamed check fails, as `ci-ok` does.
 - `ci-ok` is renamed, not skipped: GitHub reports a skipped job as a success, and it does not evaluate the name of a skipped job.
 - The skipped jobs still add skipped check runs under their own names. None of them is required.
+- These skipped check runs replace the earlier per-job results in `gh pr checks` and in the pull request view. Take the verdict from `ci-ok` or from the run itself (`gh run view`).
 
 A change of the base branch starts a full run, like a push to the PR: every job, with the diff against the new base. It differs from a push in one way: the head SHA stays the same. The old `ci-ok` result stays on that SHA until the new run reports its `ci-ok`. That happens only after every job that `ci-ok` needs has ended (`e2e`: up to 30 minutes). If the old run passed, the ruleset can accept the old green `ci-ok` during that time. This applies also when GitHub retargets a stacked PR after its parent merges. After a base change, wait for the new run's `ci-ok`, or push to the PR, before you merge.
 

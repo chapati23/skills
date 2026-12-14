@@ -64,6 +64,10 @@ const MUTATIONS = [
   ['triggers', replaceOnce('    types: [opened, synchronize, reopened, ready_for_review, edited]\n', '    types: [opened]\n    branches: [main]\n')],
   // Without edited, a base change starts no run and the PR keeps the ci-ok of its old base.
   ['triggers', replaceOnce('ready_for_review, edited]', 'ready_for_review]')],
+  // A bare key gets GitHub's default types (no edited); a missing block gives no PR run at all.
+  ['triggers', replaceOnce('  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, edited]\n', '  pull_request:\n')],
+  ['triggers', replaceOnce('  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review, edited]\n', '')],
+  ['triggers', replaceOnce('[opened, synchronize, reopened, ready_for_review, edited]', '[opened, reopened, ready_for_review, edited]')],
   ['triggers', replaceOnce('    branches: [main]\n', '    branches: [main, dev]\n')],
   ['schedule', replaceOnce('  workflow_dispatch: {}\n', '  workflow_dispatch: {}\n  schedule:\n    - cron: \'17 3 * * *\'\n')],
   ['permissions', replaceOnce('permissions: {}\ndefaults', 'permissions:\n  contents: read\ndefaults')],

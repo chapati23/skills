@@ -9,7 +9,7 @@ The single command (`mise run check`) that runs the same checks locally and in C
 _Avoid_: check script, full check
 
 **CI-OK**:
-The always-run job named `ci-ok`. It is the only required status check. It passes when every needed job passed or was skipped on purpose.
+The always-run job named `ci-ok`. On a title or body edit of a PR it runs under another name (`references/general.md`, "Title and body edits"). It is the only required status check. It passes when every needed job passed or was skipped on purpose.
 _Avoid_: gate job, aggregate job
 
 **Tier**:
