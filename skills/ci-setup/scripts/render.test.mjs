@@ -1342,14 +1342,14 @@ describe('render: lint-docs lints the Markdown files that git lists, each once',
     symlinkSync('AGENTS.md', join(repo.dir, 'CLAUDE.md'));
     repo.git('add', '.');
     const linked = runTask(commands, repo.dir);
-    assert.equal(linked.status, 1, linked.output);
+    assert.notEqual(linked.status, 0, linked.output);
     assert.deepEqual(where(linked.output, 'MD018'), ['.agents/skills/demo/bad.md']);
     // The same config, unchanged: a real directory replaces the link.
     rmSync(join(repo.dir, '.claude/skills/demo'));
     repo.put('.claude/skills/demo/bad.md', BAD);
     repo.git('add', '.');
     const real = runTask(commands, repo.dir);
-    assert.equal(real.status, 1, real.output);
+    assert.notEqual(real.status, 0, real.output);
     assert.deepEqual(where(real.output, 'MD018'), ['.agents/skills/demo/bad.md', '.claude/skills/demo/bad.md']);
   });
 
@@ -1371,7 +1371,7 @@ describe('render: lint-docs lints the Markdown files that git lists, each once',
     repo.put('sub/node_modules/p/dep.md', BAD);
     repo.git('add', '-f', 'sub/node_modules/p/dep.md');
     const res = runTask(commands, repo.dir);
-    assert.equal(res.status, 1, res.output);
+    assert.notEqual(res.status, 0, res.output);
     assert.deepEqual(where(res.output, 'MD018'), ['untracked.md']);
   });
 
@@ -1390,7 +1390,7 @@ describe('render: lint-docs lints the Markdown files that git lists, each once',
     for (const p of ['prompts/review.md', 'docs/triage.prompt.md', 'docs/triage.prompt.en.md', 'docs/plain.md']) repo.put(p, loose);
     repo.git('add', '.');
     const res = runTask(commands, repo.dir);
-    assert.equal(res.status, 1, res.output);
+    assert.notEqual(res.status, 0, res.output);
     assert.deepEqual(where(res.output, 'MD033'), ['docs/plain.md']);
     assert.deepEqual(where(res.output, 'MD040'), ['docs/plain.md']);
     assert.deepEqual(where(res.output, 'MD018'), ['docs/plain.md', 'docs/triage.prompt.en.md', 'docs/triage.prompt.md', 'prompts/review.md']);

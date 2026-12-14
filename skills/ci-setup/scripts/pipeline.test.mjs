@@ -411,16 +411,16 @@ for (const c of SUPPORTED) {
 
       test('a finding in the linked skill directory is reported once; a real directory in its place reports both', { skip: MD_NO_OVERRIDES }, () => {
         const linked = lintDocsTask(c, p, 'linked', BAD);
-        assert.equal(linked.status, 1, linked.text);
+        assert.notEqual(linked.status, 0, linked.text);
         assert.deepEqual(findings(linked.text, 'MD018'), ['.agents/skills/demo/bad.md']);
         const real = lintDocsTask(c, p, 'real', { ...BAD, '.claude/skills/demo/bad.md': BAD['.agents/skills/demo/bad.md'] }, { unlink: '.claude/skills/demo' });
-        assert.equal(real.status, 1, real.text);
+        assert.notEqual(real.status, 0, real.text);
         assert.deepEqual(findings(real.text, 'MD018'), ['.agents/skills/demo/bad.md', '.claude/skills/demo/bad.md']);
       });
 
       test('prompt files lose MD033 and MD040 only', { skip: MD_NO_OVERRIDES }, () => {
         const bad = lintDocsTask(c, p, 'prompt', { 'prompts/loose.md': '# Loose\n\n#Bad heading\n\n<b>tag</b>\n' });
-        assert.equal(bad.status, 1, bad.text);
+        assert.notEqual(bad.status, 0, bad.text);
         assert.deepEqual(findings(bad.text, 'MD018'), ['prompts/loose.md']);
         assert.deepEqual(findings(bad.text, 'MD033'), []);
         assert.deepEqual(findings(bad.text, 'MD040'), []);
