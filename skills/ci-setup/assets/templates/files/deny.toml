@@ -1,0 +1,8 @@
+# Seeded by ci-setup __SKILL_VERSION__ on __GENERATED_DATE__. This file now belongs to the repo.
+# `mise run audit` runs `cargo deny ... check advisories` with this file. Only the advisories
+# check runs: the bans, licenses and sources checks are not part of the audit task.
+
+[advisories]
+# To accept one advisory, add an entry with its ID and the reason, for example:
+# ignore = [{ id = "RUSTSEC-0000-0000", reason = "not reachable: we never call the affected function" }]
+ignore = []

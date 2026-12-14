@@ -1,0 +1,2 @@
+[registries.company]
+index = "sparse+https://registry.example.com/index/"

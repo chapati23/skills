@@ -7,7 +7,7 @@ Purpose: what the local checks and the Canary PR prove, what they do not prove, 
 | Stage | How | Proves |
 |---|---|---|
 | 1 Static lint | `mise run lint-workflows` | actionlint, `zizmor --offline` and `gh actions-lock --verify` pass on the generated workflows |
-| 2 Generator invariants | `render.mjs render` (exit 1 on a violation) | `ci-ok` shape and `needs`, the `edited` type and its title-or-body-edit guards, no `pull_request_target`, `permissions: {}`, timeouts, `persist-credentials: false`, pinning, triggers, cache-save rules (also the uv cache prune of a Python repo), runner labels, Python tools through `uv run --locked` |
+| 2 Generator invariants | `render.mjs render` (exit 1 on a violation) | `ci-ok` shape and `needs`, the `edited` type and its title-or-body-edit guards, no `pull_request_target`, `permissions: {}`, timeouts, `persist-credentials: false`, pinning, triggers, cache-save rules (also the uv cache prune of a Python repo), runner labels, Python tools through `uv run --locked`, every cargo command with `--locked` and one package and feature selection, clippy with `-D warnings`, the nextest report flags, one Rust toolchain source |
 | 3 Classifier fixtures | `node .github/ci/classify.mjs --test` | The fixture rows of `.github/ci/classify.fixtures.json` pass, including fail-open, drift warning and `--protected` rows |
 | 5 Baseline Gate | `mise run check` | The repo passes its own Gate before any remote write |
 | 6 Settings | `settings.mjs apply`, then `readback` | Every available setting reads back with its desired value; the ruleset exists, disabled. `pending` rows (open Agent account invitation; CODEOWNERS errors 404 before the merge; CodeQL default setup while GitHub reports `not-configured`) count as matching and are read again in stage 15 |
@@ -28,16 +28,16 @@ Purpose: what the local checks and the Canary PR prove, what they do not prove, 
 | Case | Change | Public layout expectation | Private layout expectation |
 |---|---|---|---|
 | `a` clean | a valid source file | every job `pass` (skippable jobs may skip) | `check`, `ci-ok` `pass` |
-| `b` lint error | Biome error (typescript), ruff error (python) or shellcheck error (docs-repo) | `lint`, `ci-ok` `fail` | `check`, `ci-ok` `fail` |
-| `d` failing test | a Vitest or Jest test (typescript) or a pytest test (python) that fails | `test`, `ci-ok` `fail` | `check`, `ci-ok` `fail` |
+| `b` lint error | Biome error (typescript), ruff error (python), clippy and rustfmt error in an integration test file (rust) or shellcheck error (docs-repo) | `lint`, `ci-ok` `fail` | `check`, `ci-ok` `fail` |
+| `d` failing test | a Vitest or Jest test (typescript), a pytest test (python) or an integration test that returns `Err` (rust; the `unit` step passes and the `integration` step fails) | `test`, `ci-ok` `fail` | `check`, `ci-ok` `fail` |
 | `e` docs-only | one Markdown file | `test`, `e2e`, `workflows` `skipping`; `ci-ok` `pass` | `e2e` `skipping`; `check`, `ci-ok` `pass` |
-| `f` workflow touch | a comment in `ci.yml` (typescript and python; owner session) | every job runs and passes | every step and `e2e` run |
+| `f` workflow touch | a comment in `ci.yml` (typescript, python and rust; owner session) | every job runs and passes | every step and `e2e` run |
 
 - The first `start` of a canary needs `--render-report`. The checks come from `jobs.forced_off_flags` and `jobs.unproven`: a job whose flag is forced off, or that is unproven, skips in every case. For example, `e2e` is forced off unless discover found a root `playwright.config.*`.
-- Not run: cases `b`, `d` and `f` do not run while `code` is forced off (for example an empty repo with a Declared stack). Case `d` also does not run without a Vitest, Jest or pytest runner. `start` and `assert` then exit 0 with `not_run: true` and the reason, and push nothing. Report such a case as "not run (unproven)", never as passed.
+- Not run: cases `b`, `d` and `f` do not run while `code` is forced off (for example an empty repo with a Declared stack). Case `d` also does not run without a Vitest, Jest, pytest or nextest runner. In a Rust repo, cases `a`, `b` and `d` do not run when no package builds `tests/*.rs` (`rust.md`, "Canary cases"). `start` and `assert` then exit 0 with `not_run: true` and the reason, and push nothing. Report such a case as "not run (unproven)", never as passed.
 - Each commit reverts the previous fault. `wait` must exit 0 before the next `start`, because a new push cancels the running PR run.
 - `wait` exit codes: 0 every run of the case head finished; 3 a run still runs, or no run has started yet and 600 seconds have not passed since the first wait (call it again); 1 with `no_run` when no `pull_request` run started (a merge conflict, a moved head, or no run within 600 seconds of the first wait, whatever `--timeout` each call has). After exit 1, do not call `wait` again: run `cleanup --all` and report the case.
-- `assert` compares `gh pr checks` buckets, `gh run list` conclusions and the step conclusions of `gh run view` with the case. A `startup_failure` run fails the case. `wait` and `assert` ignore a title-or-body-edit run of the Canary PR; where its skipped check replaces a job's result in `gh pr checks`, `assert` takes the job's conclusion from the case run. Cases `b` and `d` also check named steps: in the public layout the planted step fails (and, in TypeScript and Python, the `install` step passes); in the private layout `check:base` passes and `check:stack` fails, which is a weaker proof. Case `f` checks that its named steps pass. `lib/canary-cases.mjs` (`CASES`) holds the step names.
+- `assert` compares `gh pr checks` buckets, `gh run list` conclusions and the step conclusions of `gh run view` with the case. A `startup_failure` run fails the case. `wait` and `assert` ignore a title-or-body-edit run of the Canary PR; where its skipped check replaces a job's result in `gh pr checks`, `assert` takes the job's conclusion from the case run. Cases `b` and `d` also check named steps: in the public layout the planted step fails (and, in TypeScript, Python and Rust, the `install` step passes; in Rust case `d`, the `unit` step passes too); in the private layout `check:base` passes and `check:stack` fails, which is a weaker proof. Case `f` checks that its named steps pass. `lib/canary-cases.mjs` (`CASES`) holds the step names.
 - Cases `c` and `g` to `m` (type error, lockfile edit, LLM network block, drift warning, Declared-stack skip, integration test, audit, test weakening) run offline in this version, as Classifier fixtures and generator invariants. Report them as "not run live".
 
 ## What the Canary PR does not prove
@@ -88,6 +88,7 @@ Still unproven:
 
 - The `private-compact` layout (a private repo on GitHub Free).
 - The `python` shape: the pipeline tests render it in both layouts, and its tasks ran locally on a fixture repo, but no live run has proven it.
+- The `rust` shape: the pipeline tests render it in both layouts, and its tasks and canary case files ran locally on macOS arm64 with a real toolchain, but no live run has proven it. `rust.md` ("Limits") lists what is unproven, for example the runner's `CARGO_HOME` and cache hits.
 - A repo with no commits: the bootstrap commit, and CodeQL default setup after it.
 - The Agent account: the invitation, the token without the `workflow` scope and the push probes (manual checklist, items 1 to 3).
 - The admin bypass of the ruleset: no case needed it.

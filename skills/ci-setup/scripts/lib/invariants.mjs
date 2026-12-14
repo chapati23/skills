@@ -6,6 +6,9 @@ import {
   CI_OK_JOB, GATE_MAP, LAYOUTS, LOCK_EXTENSION, LOCK_EXTENSION_SHA256, MANAGED_HEADER, OWNED_WORKFLOWS,
 } from './constants.mjs';
 import { readWorkflow } from './yaml-lite.mjs';
+import { parseToml } from './toml-lite.mjs';
+import { compareVersions } from '../versions.mjs';
+import { NEXTEST_MIN_VERSION, RUST_SELECTION } from './render-files.mjs';
 import {
   PM_EXEC as EXEC_PREFIX, PR_TEXT_EDIT, TEXT_EDIT_CHECK, aggregateTasks, effectiveShape,
 } from './render-workflows.mjs';
@@ -329,6 +332,153 @@ function checkPythonMise(text, err) {
   });
 }
 
+// The Rust rules of mise.toml (references/rust.md). They read the run commands of the parsed
+// tasks, so a description or a comment never counts.
+// Every cargo subcommand that resolves the dependency graph passes --locked (or --frozen), so it
+// fails on a Cargo.lock that does not match the manifests instead of rewriting it.
+const CARGO_LOCKED_SUBS = ['build', 'check', 'clippy', 'test', 'nextest', 'doc', 'fetch', 'metadata', 'deny', 'run', 'bench', 'tree'];
+// These subcommands select packages and features; each one passes exactly RUST_SELECTION.
+// cargo fetch takes no selection flag (cargo-fetch documentation).
+const CARGO_SELECTION_SUBS = ['build', 'check', 'clippy', 'test', 'nextest', 'doc', 'deny'];
+// Package and feature selection flags. cargo-deny's --exclude-dev selects no package.
+const SELECTION_FLAGS = new Set(['--workspace', '--all', '-p', '--package', '--exclude', '--all-features', '--features', '-F', '--no-default-features']);
+// cargo install and binstall fetch a tool outside mise.lock; update and generate-lockfile
+// rewrite Cargo.lock; cargo +<toolchain> and rustup switch away from the pinned toolchain.
+const CARGO_REFUSED_SUBS = ['install', 'binstall', 'update', 'generate-lockfile'];
+// The aqua backend records a checksum per platform in mise.lock; the cargo: and ubi: backends
+// and cargo-binstall do not.
+const RUST_TOOL_KEYS = { nextest: 'aqua:nextest-rs/nextest/cargo-nextest', deny: 'aqua:EmbarkStudios/cargo-deny' };
+const NEXTEST_CONFIG = '.github/ci/nextest.toml';
+const EXACT_VERSION = /^\d+\.\d+\.\d+$/;
+
+function taskCommands(doc) {
+  const out = [];
+  for (const [task, def] of Object.entries(doc?.tasks ?? {})) {
+    const run = def?.run;
+    for (const cmd of Array.isArray(run) ? run : [run]) if (typeof cmd === 'string') out.push({ task, cmd });
+  }
+  return out;
+}
+
+// Each cargo call in a shell command: its subcommand, its arguments before " -- " (args), the
+// arguments after it (rest), and where the call starts and ends. A call ends at ;, &, | or a
+// line end.
+function cargoCalls(cmd) {
+  const calls = [];
+  for (const m of cmd.matchAll(/(^|[\s;&|(])cargo\s+/g)) {
+    const start = m.index + m[1].length;
+    const stop = cmd.slice(start).search(/[;&|\n]/);
+    const end = stop < 0 ? cmd.length : start + stop;
+    const tokens = cmd.slice(start, end).trim().split(/\s+/).slice(1);
+    const dd = tokens.indexOf('--');
+    calls.push({ sub: tokens[0] ?? '', args: dd < 0 ? tokens : tokens.slice(0, dd), rest: dd < 0 ? [] : tokens.slice(dd + 1), start, end });
+  }
+  return calls;
+}
+
+// A flag with a value, as "--name value" or "--name=value".
+function hasFlag(args, name, value) {
+  return args.some((t, i) => t === `${name}=${value}` || (t === name && args[i + 1] === value));
+}
+
+// Both test tasks pass the seeded nextest config and profile, pass with no tests, remove the
+// old report and its copy before the run, and keep the exit status of cargo nextest.
+function checkNextestCall(cmd, call, where, err) {
+  const file = 'mise.toml';
+  for (const [name, value] of [['--config-file', NEXTEST_CONFIG], ['--profile', 'ci-setup'], ['--no-tests', 'pass']]) {
+    if (!hasFlag(call.args, name, value)) err('nextest-report', file, `${where}: cargo nextest run must pass ${name} ${value}`);
+  }
+  const before = cmd.slice(0, call.start);
+  if (!/(^|; )j=target\/nextest\/ci-setup\/junit\.xml; r=reports\/junit-[a-z]+\.xml; rm -f "\$j" "\$r"; /.test(before)) {
+    err('nextest-report', file, `${where}: the task must remove target/nextest/ci-setup/junit.xml and its copy in reports/ before cargo nextest runs, so a failed run leaves no old report`);
+  }
+  if (!/^\|\| s=\$\?;/.test(cmd.slice(call.end)) || !/; exit "\$s"$/.test(cmd)) {
+    err('nextest-report', file, `${where}: the task must keep the exit status of cargo nextest (|| s=$? and exit "$s")`);
+  }
+}
+
+function checkRustCommand(task, cmd, err) {
+  const file = 'mise.toml';
+  const where = `task ${task}`;
+  const want = RUST_SELECTION.split(/\s+/).sort().join(' ');
+  if (/(^|[\s;&|(])rustup(\s|$)/.test(cmd) || /(^|[\s;&|(])RUSTUP_TOOLCHAIN=/.test(cmd)) {
+    err('cargo-refused', file, `${where}: rustup and RUSTUP_TOOLCHAIN switch away from the toolchain that mise installs`);
+  }
+  for (const call of cargoCalls(cmd)) {
+    if (call.sub.startsWith('+') || CARGO_REFUSED_SUBS.includes(call.sub)) {
+      err('cargo-refused', file, `${where}: cargo ${call.sub} is refused: it fetches a tool outside mise.lock, rewrites Cargo.lock or switches the toolchain`);
+      continue;
+    }
+    if (CARGO_LOCKED_SUBS.includes(call.sub) && !call.args.includes('--locked') && !call.args.includes('--frozen')) {
+      err('cargo-locked', file, `${where}: cargo ${call.sub} must pass --locked`);
+    }
+    if (CARGO_SELECTION_SUBS.includes(call.sub)) {
+      const got = call.args.map((a) => a.split('=')[0]).filter((a) => SELECTION_FLAGS.has(a)).sort().join(' ');
+      if (got !== want) err('cargo-selection', file, `${where}: cargo ${call.sub} must select exactly ${RUST_SELECTION}, got "${got}"`);
+    }
+    if (call.sub === 'clippy') {
+      if (!call.args.includes('--all-targets')) err('cargo-selection', file, `${where}: cargo clippy must pass --all-targets`);
+      if (!call.rest.some((t, i) => t === '-D' && call.rest[i + 1] === 'warnings')) {
+        err('cargo-clippy-deny', file, `${where}: cargo clippy must end with -- -D warnings`);
+      }
+    }
+    if (call.sub === 'nextest') checkNextestCall(cmd, call, where, err);
+  }
+  if (/(^|[\s/])cargo-unaudited\.mjs(\s|$)/.test(cmd)) {
+    const tokens = cmd.split(/\s+/);
+    if (!tokens.includes('--locked') && !tokens.includes('--frozen')) err('cargo-locked', file, `${where}: cargo-unaudited.mjs must pass --locked to cargo metadata`);
+    if (!tokens.includes('--all-features')) err('cargo-selection', file, `${where}: cargo-unaudited.mjs must pass --all-features, as cargo deny does`);
+  }
+}
+
+// One source of the Rust toolchain: an exact pin in [tools], or rust-toolchain.toml through
+// idiomatic_version_file_enable_tools. cargo-nextest and cargo-deny come from the aqua backend
+// with an exact version.
+function checkRustTools(doc, err) {
+  const file = 'mise.toml';
+  const tools = doc?.tools ?? {};
+  const idiomatic = doc?.settings?.idiomatic_version_file_enable_tools;
+  const fromFile = Array.isArray(idiomatic) && idiomatic.includes('rust');
+  const rust = tools.rust;
+  if (rust !== undefined && fromFile) {
+    err('rust-toolchain-source', file, 'mise.toml pins rust in [tools] and also reads rust-toolchain.toml; keep one source');
+  } else if (rust === undefined && !fromFile) {
+    err('rust-toolchain-source', file, 'mise.toml has no Rust toolchain: pin rust in [tools], or read rust-toolchain.toml (idiomatic_version_file_enable_tools = ["rust"])');
+  } else if (rust !== undefined) {
+    const table = rust !== null && typeof rust === 'object' && !Array.isArray(rust) ? rust : {};
+    const components = typeof table.components === 'string' ? table.components.split(',').map((c) => c.trim())
+      : Array.isArray(table.components) ? table.components : [];
+    if (!EXACT_VERSION.test(String(table.version ?? '')) || table.profile !== 'minimal'
+      || !components.includes('clippy') || !components.includes('rustfmt')) {
+      err('rust-toolchain-source', file, 'rust in [tools] must be { version = "X.Y.Z", profile = "minimal", components = ["clippy", "rustfmt"] }');
+    }
+  }
+  const wanted = Object.values(RUST_TOOL_KEYS);
+  for (const key of Object.keys(tools)) {
+    if (/nextest|cargo-deny/i.test(key) && !wanted.includes(key)) {
+      err('rust-tool-backends', file, `[tools] "${key}": cargo-nextest and cargo-deny must come from the aqua backend (${wanted.join(', ')}), which records their checksums in mise.lock`);
+    }
+  }
+  for (const [name, key] of Object.entries(RUST_TOOL_KEYS)) {
+    const v = tools[key];
+    if (typeof v !== 'string' || !EXACT_VERSION.test(v)) {
+      err('rust-tool-backends', file, `[tools] "${key}" must be an exact X.Y.Z version`);
+    } else if (name === 'nextest' && compareVersions(v, NEXTEST_MIN_VERSION) < 0) {
+      err('rust-tool-backends', file, `[tools] "${key}" ${v} is older than ${NEXTEST_MIN_VERSION}, which the seeded junit.report-skipped setting needs`);
+    }
+  }
+}
+
+function checkRustMise(text, err) {
+  let doc;
+  try { doc = parseToml(text, { file: 'mise.toml' }); } catch (e) {
+    err('mise-toml', 'mise.toml', `cannot read mise.toml: ${e.message}`);
+    return;
+  }
+  for (const { task, cmd } of taskCommands(doc)) checkRustCommand(task, cmd, err);
+  checkRustTools(doc, err);
+}
+
 export function checkInvariants({ files, discovery, options = {} }) {
   const errors = [];
   const warnings = [];
@@ -417,5 +567,6 @@ export function checkInvariants({ files, discovery, options = {} }) {
   if (stack && files.has(CI_PATH)) checkGateParity(stack, ctx, err);
   if (files.has('mise.toml')) checkMiseToml(files.get('mise.toml'), err, discovery?.facts?.package_manager);
   if (stack === 'python' && files.has('mise.toml')) checkPythonMise(files.get('mise.toml'), err);
+  if (stack === 'rust' && files.has('mise.toml')) checkRustMise(files.get('mise.toml'), err);
   return { errors, warnings };
 }

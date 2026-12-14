@@ -26,7 +26,8 @@
     ".markdownlint*", ".markdownlint-cli2.*", ".shellcheckrc", ".editorconfig",
     "ruff.toml", "pytest.ini", "mypy.ini", ".ruff.toml", ".mypy.ini", "pytest.toml", ".pytest.toml",
     ".pytest.ini", "pyrightconfig.json", "pyrefly.toml", "ty.toml", "setup.cfg", "tox.ini", "clippy.toml",
-    "rustfmt.toml", "deny.toml", "rust-toolchain.toml"
+    "rustfmt.toml", "deny.toml", "rust-toolchain.toml", ".clippy.toml", ".rustfmt.toml", ".deny.toml",
+    "/rust-toolchain", "/.cargo/", "/.config/deny.toml"
   ],
   "rows": [
     {"id": "ignored-test-output", "name": "test and coverage output under reports/, test-results/, playwright-report/ and coverage/ sets no flag",

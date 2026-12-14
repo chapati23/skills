@@ -1,0 +1,102 @@
+# Seeded by ci-setup __SKILL_VERSION__ on __GENERATED_DATE__. This file now belongs to the repo.
+# `mise run check` is the Gate: it runs the same tasks as CI. See "Build and test commands" in AGENTS.md.
+# mise.lock pins the exact version and checksum of every tool in [tools]. After a version change,
+# run `mise lock --platform linux-x64,<your platform>` and commit mise.lock and the npm tool
+# sidecars under .mise/locks/ with mise.toml: `mise install --locked` in CI needs all three.
+# mise installs Rust with rustup. mise.lock records the Rust version only, with no checksum.
+# cargo-nextest and cargo-deny come from the aqua backend, so mise.lock holds their checksums.
+# Every cargo command in a task passes --locked, so it fails when Cargo.lock does not match the
+# manifests. Every cargo command that selects packages or features passes the same selection:
+# --workspace --all-features. cargo fetch takes neither selection flag.
+min_version = "__MISE_VERSION__"
+
+[settings]
+# Read and write mise.lock, so CI and the local Gate install the same tool releases.
+lockfile = true__RUST_SETTINGS__
+
+[tools]
+# node runs markdownlint-cli2 and the scripts under .github/ci.
+node = "__NODE_VERSION__"
+__RUST_TOOL__
+"aqua:nextest-rs/nextest/cargo-nextest" = "__NEXTEST_VERSION__"
+"aqua:EmbarkStudios/cargo-deny" = "__CARGO_DENY_VERSION__"
+gitleaks = "__GITLEAKS_VERSION__"
+"npm:markdownlint-cli2" = "__MARKDOWNLINT_VERSION__"
+actionlint = "__ACTIONLINT_VERSION__"
+zizmor = "__ZIZMOR_VERSION__"
+
+[tasks.install]
+description = "Download every dependency that Cargo.lock lists (fails when Cargo.lock is out of date)"
+run = "cargo fetch --locked"
+
+[tasks.secrets]
+description = "Secret scan: the diff from SCAN_BASE when it is set, else the whole tree"
+# --remerge-diff gives each merge commit a patch of the changes its author made beyond the
+# automatic merge, so a secret that only a conflict resolution adds is scanned too.
+# The git log probe runs first: when git log fails (a git older than 2.36, or a SCAN_BASE that
+# does not exist), gitleaks reports "0 commits scanned" and exits 0 (gitleaks 8.30.1).
+run = 'if [ -n "${SCAN_BASE:-}" ]; then git log -n 0 --remerge-diff "${SCAN_BASE}..HEAD" >/dev/null && gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff ${SCAN_BASE}..HEAD"; else gitleaks dir --redact --exit-code 1 .; fi'
+
+[tasks.lint]
+description = "clippy with every warning denied, then the rustfmt check"
+# clippy compiles every target (--all-targets), so no separate type check task exists.
+# A [lints] table in Cargo.toml that allows a lint overrides -D warnings for that lint.
+run = ["cargo clippy --locked __RUST_SELECTION__ --all-targets -- -D warnings", "cargo fmt --all -- --check"]
+
+[tasks.lint-docs]
+description = "Markdown lint of the Markdown files that git lists (tracked, or untracked and not ignored), each once, no symlink"
+# git lists a symlink as one entry and no file below a symlinked directory, so the loop skips the
+# symlinks and every file is linted once, through its real path. ":" before a path makes
+# markdownlint-cli2 read it as a literal path, not a glob. With no file left the task exits 0,
+# because markdownlint-cli2 without a path prints its help and exits 2. The probe fails the task
+# when git cannot run: a pipeline hides that.
+run = '''git rev-parse --is-inside-work-tree >/dev/null && git ls-files -z --cached --others --exclude-standard -- '*.md' | xargs -0 -r sh -c 'n=$#; while [ "$n" -gt 0 ]; do f=$1; shift; n=$((n - 1)); case "/$f" in */node_modules/*) continue ;; esac; if [ -f "$f" ] && [ ! -L "$f" ]; then set -- "$@" ":$f"; fi; done; if [ "$#" -gt 0 ]; then exec markdownlint-cli2 "$@"; fi' sh'''
+
+# nextest reads only .github/ci/nextest.toml (--config-file), not .config/nextest.toml. Its
+# ci-setup profile writes JUnit XML to target/nextest/ci-setup/junit.xml under the workspace
+# root, and the task copies that file to reports/ for test-baseline. Each task first removes
+# both files, so a failed build or test listing leaves no old report behind. --no-tests=pass:
+# a repo with no tests yet passes; test-baseline catches deleted tests once it is seeded.
+# The tasks run from the repo root, because nextest resolves --config-file against the
+# current directory.
+[tasks.test]
+description = "__TEST_DESCRIPTION__"
+run = '''j=target/nextest/ci-setup/junit.xml; r=reports/junit-unit.xml; rm -f "$j" "$r"; s=0; cargo nextest run --locked __RUST_SELECTION__ --config-file .github/ci/nextest.toml --profile ci-setup --no-fail-fast --no-tests=pass -E 'not kind(test)' || s=$?; if [ -f "$j" ]; then mkdir -p reports && cp "$j" "$r"; fi; __DOCTEST__exit "$s"'''
+
+[tasks.test-integration]
+description = "Integration tests: the test targets (tests/*.rs and [[test]]) with nextest"
+run = '''j=target/nextest/ci-setup/junit.xml; r=reports/junit-integration.xml; rm -f "$j" "$r"; s=0; cargo nextest run --locked __RUST_SELECTION__ --config-file .github/ci/nextest.toml --profile ci-setup --no-fail-fast --no-tests=pass -E 'kind(test)' || s=$?; if [ -f "$j" ]; then mkdir -p reports && cp "$j" "$r"; fi; exit "$s"'''
+
+[tasks.test-baseline]
+description = "Compare the JUnit reports with .github/ci/test-baseline.json"
+run = "node .github/ci/test-baseline.mjs reports/"
+
+[tasks.audit]
+description = "Dependency audit: cargo-deny checks the runtime and build dependencies against the RustSec advisories"
+# cargo-unaudited.mjs prints a warning for each git dependency and each path dependency outside
+# the repo: no advisory covers them. cargo deny then checks the crates of Cargo.lock against the
+# RustSec advisory database, which it downloads on each run. --exclude-dev leaves out the
+# dev-dependencies. Only the advisories check runs. Every vulnerability advisory fails the task.
+# To accept one advisory, add { id = "RUSTSEC-...", reason = "..." } to the ignore list of the
+# [advisories] table in the cargo-deny config (deny.toml).
+run = ["node .github/ci/cargo-unaudited.mjs --locked --all-features", "cargo deny --locked __RUST_SELECTION__ --exclude-dev check advisories"]
+
+[tasks.lint-workflows]
+description = "Workflow lint: actionlint and zizmor__LOCK_VERIFY_DESCRIPTION__"
+run = __LINT_WORKFLOWS_RUN__
+
+[tasks."check:base"]
+description = "Checks that run in every repo, also before any stack files exist"
+run = __CHECK_BASE_RUN__
+
+[tasks."check:stack"]
+description = "Checks that need the stack's files"
+run = __CHECK_STACK_RUN__
+
+[tasks."check:fast"]
+description = "check:base, then check:stack"
+run = ["mise run check:base", "mise run check:stack"]
+
+[tasks.check]
+description = "The Gate: the same checks as CI, skipped where the change does not need them"
+run = "node .github/ci/gate.mjs"

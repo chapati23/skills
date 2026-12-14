@@ -24,6 +24,10 @@
       "published": "2026-11-06T08:00:00Z",
       "sha": "a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"
     },
+    "ghrelease:EmbarkStudios/cargo-deny": {
+      "version": "0.20.2",
+      "published": "2026-07-09T17:58:46Z"
+    },
     "ghrelease:astral-sh/uv": {
       "version": "0.13.9",
       "published": "2026-11-04T00:00:00Z"
@@ -40,9 +44,17 @@
       "version": "v3.13.0",
       "published": "2026-09-20T00:00:00Z"
     },
+    "ghrelease:nextest-rs/nextest?tag_prefix=cargo-nextest-": {
+      "version": "0.9.151",
+      "published": "2026-11-03T00:00:41Z"
+    },
     "ghrelease:rhysd/actionlint": {
       "version": "v1.7.12",
       "published": "2026-09-30T00:00:00Z"
+    },
+    "ghrelease:rust-lang/rust": {
+      "version": "1.99.1",
+      "published": "2026-10-16T04:47:44Z"
     },
     "ghrelease:zizmorcore/zizmor": {
       "version": "v1.32.0",
@@ -174,11 +186,34 @@
         "v5.2.8"
       ]
     },
+    "ghrelease:EmbarkStudios/cargo-deny": {
+      "latest": "0.22.1",
+      "published": "2026-11-24T16:13:07Z",
+      "versions": [
+        "0.22.1",
+        "0.22.0",
+        "0.21.0"
+      ]
+    },
     "ghrelease:astral-sh/uv": {
       "latest": "0.13.10",
       "published": "2026-11-20T00:00:00Z",
       "versions": [
         "0.13.10"
+      ]
+    },
+    "ghrelease:nextest-rs/nextest?tag_prefix=cargo-nextest-": {
+      "latest": "0.9.152",
+      "published": "2026-11-13T22:31:46Z",
+      "versions": [
+        "0.9.152"
+      ]
+    },
+    "ghrelease:rust-lang/rust": {
+      "latest": "1.100.0",
+      "published": "2026-11-12T18:19:42Z",
+      "versions": [
+        "1.100.0"
       ]
     },
     "ghrelease:zizmorcore/zizmor": {

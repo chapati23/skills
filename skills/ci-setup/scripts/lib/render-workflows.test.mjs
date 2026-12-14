@@ -42,6 +42,8 @@ const CASES = [
   ['docs-repo', 'private-compact'],
   ['python', 'public-parallel'],
   ['python', 'private-compact'],
+  ['rust', 'public-parallel'],
+  ['rust', 'private-compact'],
 ];
 
 function render(d, pinning = 'lockfile') {
@@ -90,6 +92,8 @@ test('ci-ok flag map is built from the job list', () => {
     'docs-repo private-compact': '{}',
     'python public-parallel': '{"test": "code", "workflows": "workflows"}',
     'python private-compact': '{}',
+    'rust public-parallel': '{"test": "code", "workflows": "workflows"}',
+    'rust private-compact': '{}',
   });
 });
 
@@ -102,6 +106,8 @@ test('per-event job counts follow report section 2.6', () => {
     'docs-repo private-compact': { docs_only: 2, source: 2, push: 2, text_edit: 1, nightly: 0 },
     'python public-parallel': { docs_only: 3, source: 4, push: 5, text_edit: 1, nightly: 2 },
     'python private-compact': { docs_only: 2, source: 2, push: 2, text_edit: 1, nightly: 2 },
+    'rust public-parallel': { docs_only: 3, source: 4, push: 5, text_edit: 1, nightly: 2 },
+    'rust private-compact': { docs_only: 2, source: 2, push: 2, text_edit: 1, nightly: 2 },
   });
 });
 
@@ -157,8 +163,15 @@ test('options.declared_stack overrides discovery and an empty repo without one t
   assert.throws(() => render(d), /needs a Declared stack/);
   const r = renderWorkflows({ discovery: d, versions: VERSIONS, options: { declared_stack: ['docs'] } });
   assert.equal(r.jobs.stack, 'docs-repo');
-  assert.throws(() => render({ ...d, declared_stack: ['rust'] }), /not supported/);
-  assert.throws(() => render({ ...d, declared_stack: ['typescript', 'python'] }), /not supported/);
+  // Two stacks that build code are polyglot.
+  for (const pair of [['typescript', 'python'], ['rust', 'typescript'], ['python', 'rust', 'docs']]) {
+    assert.throws(() => render({ ...d, declared_stack: pair }), /not supported \(polyglot\)/, pair.join(','));
+  }
+  assert.throws(() => render({ ...d, declared_stack: ['go'] }), /not supported/);
+  const rust = renderWorkflows({ discovery: d, versions: VERSIONS, options: { declared_stack: ['rust', 'docs'] } });
+  assert.equal(rust.jobs.stack, 'rust');
+  assert.deepEqual(rust.jobs.forced_off_flags, ['code', 'e2e', 'deps']);
+  assert.deepEqual(rust.jobs.unproven, ['test']);
   const py = renderWorkflows({ discovery: d, versions: VERSIONS, options: { declared_stack: ['python'] } });
   assert.equal(py.jobs.stack, 'python');
   assert.deepEqual(py.jobs.forced_off_flags, ['code', 'e2e', 'deps']);
@@ -192,6 +205,40 @@ test('python: the uv cache is restored everywhere, pruned and saved only by lint
   }
   // The TypeScript cache has no uv step.
   assert.doesNotMatch(render(discovery('typescript', 'public-parallel')).files.get(CI_PATH), /uv cache prune/);
+});
+
+test('rust: the cargo registry is restored everywhere and saved only by lint (private: check), without target/ or ~/.rustup', () => {
+  for (const layout of ['public-parallel', 'private-compact']) {
+    const r = render(discovery('rust', layout));
+    const saveJob = layout === 'public-parallel' ? 'lint' : 'check';
+    for (const path of [CI_PATH, NIGHTLY_PATH]) {
+      const wf = readWorkflow(r.files.get(path), { file: path });
+      for (const [id, job] of Object.entries(wf.jobs)) {
+        const steps = job.steps ?? [];
+        for (const s of steps) {
+          // Only the three shared actions: a Rust cache action would save in every job.
+          if (s.uses) assert.match(s.uses, /^(actions\/checkout|actions\/cache\/(restore|save)|jdx\/mise-action)@/, `${path} ${id}`);
+        }
+        const restore = steps.find((s) => String(s.uses).startsWith('actions/cache/restore@'));
+        if (id !== 'classify' && id !== 'ci-ok') {
+          assert.equal(restore?.with?.path, '~/.local/share/mise\n~/.cargo/registry/index\n~/.cargo/registry/cache\n~/.cargo/git/db\n', `${path} ${id}`);
+          assert.match(restore.with.key, /hashFiles\('mise\.toml', 'mise\.lock', 'Cargo\.lock', 'rust-toolchain\.toml'\)/);
+        }
+        const save = steps.findIndex((s) => String(s.uses).startsWith('actions/cache/save@'));
+        assert.equal(save >= 0, path === CI_PATH && id === saveJob, `${layout} ${path} ${id}`);
+        if (save >= 0) assert.equal(steps[save - 1].name.startsWith('prune'), false, 'the Rust cache has no prune step');
+      }
+    }
+    const ci = readWorkflow(r.files.get(CI_PATH));
+    const tasks = (id) => ci.jobs[id].steps.flatMap((s) => [...(s.run ?? '').matchAll(/mise run (\S+)/g)].map((m) => m[1]));
+    if (layout === 'public-parallel') {
+      assert.deepEqual(tasks('lint'), ['secrets', 'lint-docs', 'install', 'lint', 'audit']);
+      assert.deepEqual(tasks('test'), ['install', 'test', 'test-integration', 'test-baseline']);
+      assert.equal(ci.jobs.lint.steps.find((s) => s.run === 'mise run lint').name, 'clippy and rustfmt');
+    } else {
+      assert.deepEqual(tasks('check'), ['check:base', 'check:stack', 'audit']);
+    }
+  }
 });
 
 test('lockfile mode: semver tags and the pinned extension in workflows and nightly', () => {

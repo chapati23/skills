@@ -19,8 +19,9 @@ This file holds the steps of SKILL.md phase 4 ("4. Generate").
    required"). Upgrade mise the way it was installed (for example
    `brew upgrade mise`); `mise self-update` is off in package-manager installs.
 3. When the report has `dormant_stack: true` (an empty repo with a Declared
-   stack: no `package.json` or `pyproject.toml` yet), `dev_dependencies` is
-   empty. Install nothing and create no `package.json` or `pyproject.toml`:
+   stack: no `package.json`, `pyproject.toml` or `Cargo.toml` yet),
+   `dev_dependencies` is empty. Install nothing and create no `package.json`,
+   `pyproject.toml` or `Cargo.toml`:
    the Classifier keeps the stack jobs off until the user adds the stack files,
    and a manifest made here would turn them on for a repo with no code.
    Otherwise, when `dev_dependencies` is not empty, add each entry as an exact
@@ -38,7 +39,9 @@ This file holds the steps of SKILL.md phase 4 ("4. Generate").
    needs the updated manifest and lockfile. For a Python repo, render chose
    each version for the lower bound of `requires-python`; a `needs_review`
    decision `dev_dependency_python` names each tool whose version it could not
-   check, and `uv add` can fail for such a tool.
+   check, and `uv add` can fail for such a tool. A Rust repo has no
+   `dev_dependencies`: mise installs cargo-nextest and cargo-deny, and
+   `Cargo.toml` and `Cargo.lock` do not change.
 4. Write `mise.lock` for the CI platform and the local platform (for example
    `macos-arm64`). It pins the exact release and checksum of each tool.
    ```

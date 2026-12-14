@@ -3,7 +3,8 @@
 // "10.3 Deterministic scripts versus agent judgment").
 //
 //   canary.mjs start   --repo o/r --base BRANCH --case ID [--state FILE] [--repo-dir DIR]
-//                      [--discovery FILE | --shape S --layout L] [--tests vitest|jest|pytest]
+//                      [--discovery FILE | --shape S --layout L]
+//                      [--tests vitest|jest|pytest|nextest] [--crate DIR]
 //                      [--render-report FILE] [--jobs a,b] [--branch NAME] [--remote NAME]
 //                      [--owner-session]
 //   canary.mjs wait    [--timeout 540] [--interval 15] [--pr N] [--state FILE]
@@ -14,8 +15,11 @@
 // checkout does not change), records it in the state file, pushes it, and opens the Canary PR
 // on the first case. The first case of a canary needs --render-report: the enabled checks come
 // from its `jobs.forced_off_flags` and `jobs.unproven`. A case that cannot prove anything
-// there (b, d and f while the `code` flag is forced off; d without a Vitest, Jest or pytest runner)
-// pushes nothing and returns `not_run` with the reason. A start that was stopped during its
+// there (b, d and f while the `code` flag is forced off; d without a Vitest, Jest, pytest or
+// nextest runner; a, b and d in a Rust repo where no package has autotests on) pushes nothing
+// and returns `not_run` with the reason. In a Rust repo the case files of a, b and d go under
+// tests/ of one crate: --crate DIR, or else the crate that --discovery names (the root package,
+// or the first workspace member with autotests on). A start that was stopped during its
 // push, or whose push failed or stopped at its deadline, reads the remote branch: a branch at
 // the case head marks the case pushed, any other head drops the case.
 // `wait` returns 0 when every pull_request run of the case head finished and 3 when a run
@@ -39,7 +43,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CANARY_BRANCH_PREFIXES, EXIT, FLAGS, LAYOUTS } from './lib/constants.mjs';
 import { makeGh } from './lib/gh.mjs';
-import { buildCase, compareBuckets, compareSteps, TEST_RUNNERS } from './lib/canary-cases.mjs';
+import { buildCase, checkCrateDir, compareBuckets, compareSteps, rustCaseCrate, TEST_RUNNERS } from './lib/canary-cases.mjs';
 import { TEXT_EDIT_CHECK } from './lib/render-workflows.mjs';
 
 export const CANARY_TITLE = 'ci-setup canary: do not merge';
@@ -99,6 +103,7 @@ function shapeFromDiscovery(d) {
   const stack = d.declared_stack || [];
   if (stack.includes('typescript')) return 'typescript';
   if (stack.includes('python')) return 'python';
+  if (stack.includes('rust')) return 'rust';
   if (stack.includes('docs')) return 'docs-repo';
   throw new PreconditionError('empty repo without a supported Declared stack: no Canary PR');
 }
@@ -136,7 +141,7 @@ const NO_CHECKS = { forced_off_flags: [], unproven: [], off_jobs: [] };
 function caseOptions(canaryLike, checks, testRunner) {
   return {
     shape: canaryLike.shape, layout: canaryLike.layout, jobs: canaryLike.jobs,
-    offJobs: checks.off_jobs, forcedOffFlags: checks.forced_off_flags, testRunner,
+    offJobs: checks.off_jobs, forcedOffFlags: checks.forced_off_flags, testRunner, crate: canaryLike.crate,
   };
 }
 
@@ -215,7 +220,10 @@ export function startCase(o) {
   const checks = o.checks || canary?.checks;
   if (!checks) throw new UsageError('start needs --render-report on the first case: the enabled checks come from it');
   const testRunner = o.testRunner ?? canary?.tests ?? null;
-  const built = buildCase(caseId, caseOptions({ shape, layout, jobs: o.jobs || canary?.jobs }, checks, testRunner));
+  const crate = o.crate !== undefined ? o.crate : canary?.crate;
+  // Without a crate the case files could land where cargo builds nothing.
+  if (shape === 'rust' && crate === undefined) throw new UsageError('a rust Canary PR needs --discovery or --crate DIR');
+  const built = buildCase(caseId, caseOptions({ shape, layout, jobs: o.jobs || canary?.jobs, crate }, checks, testRunner));
   if (built.notRun) {
     return { repo, pr: canary?.pr ?? null, branch, case: caseId, not_run: true, reason: built.notRun, expect: built.expect };
   }
@@ -260,11 +268,12 @@ export function startCase(o) {
     message: `ci-setup canary: case ${caseId} (${built.name})\n\nDo not merge. The ci-setup skill closes this PR.`,
   });
   if (!canary) {
-    canary = { pr: null, branch, base, base_sha: baseSha, shape, layout, jobs: built.jobs, checks, tests: testRunner, state: 'open', cases: [] };
+    canary = { pr: null, branch, base, base_sha: baseSha, shape, layout, jobs: built.jobs, checks, tests: testRunner, crate, state: 'open', cases: [] };
     state.canaries.push(canary);
   } else {
     canary.checks = checks;
     canary.tests = testRunner;
+    canary.crate = crate;
   }
   const kase = { id: caseId, sha, run_id: null, run_ids: [], paths: built.changes.map((c) => c.path), state: 'pushing' };
   canary.cases.push(kase);
@@ -635,7 +644,7 @@ export function cleanup({ gh, statePath, repo, canary, all = false }) {
 const BOOLEAN_FLAGS = new Set(['--json', '--all', '--owner-session', '--help']);
 const COMMON_OPTIONS = ['--json', '--help', '--state'];
 export const COMMAND_OPTIONS = {
-  start: ['--repo', '--base', '--case', '--repo-dir', '--discovery', '--shape', '--layout', '--tests',
+  start: ['--repo', '--base', '--case', '--repo-dir', '--discovery', '--shape', '--layout', '--tests', '--crate',
     '--render-report', '--jobs', '--branch', '--remote', '--owner-session'],
   wait: ['--timeout', '--interval', '--pr'],
   assert: ['--case', '--pr', '--render-report'],
@@ -676,16 +685,26 @@ function startOptions(opts) {
   if (testRunner !== undefined && !TEST_RUNNERS.includes(testRunner)) {
     throw new UsageError(`--tests must be ${TEST_RUNNERS.join(' or ')}`);
   }
+  let crate;
+  if (opts.crate !== undefined) {
+    try { crate = checkCrateDir(opts.crate); } catch (e) { throw new UsageError(`--crate: ${e.message}`); }
+  }
+  let discovery = null;
   if (opts.discovery) {
-    const d = JSON.parse(fs.readFileSync(opts.discovery, 'utf8'));
-    shape = shape || shapeFromDiscovery(d);
-    layout = layout || d.layout;
-    // render seeds Vitest when discovery found no runner; a Python repo always runs pytest.
-    if (testRunner === undefined && shape === 'typescript') testRunner = d.facts?.tests ?? 'vitest';
+    discovery = JSON.parse(fs.readFileSync(opts.discovery, 'utf8'));
+    shape = shape || shapeFromDiscovery(discovery);
+    layout = layout || discovery.layout;
+    // render seeds Vitest when discovery found no runner; a Python repo always runs pytest, and
+    // a Rust repo always runs nextest.
+    if (testRunner === undefined && shape === 'typescript') testRunner = discovery.facts?.tests ?? 'vitest';
     if (testRunner === undefined && shape === 'python') testRunner = 'pytest';
   }
+  if (shape === 'rust') {
+    if (testRunner === undefined) testRunner = 'nextest';
+    if (crate === undefined && discovery) crate = rustCaseCrate(discovery.facts?.rust);
+  }
   if (layout && !Object.values(LAYOUTS).includes(layout)) throw new UsageError(`unknown layout: ${layout}`);
-  return { shape, layout, testRunner };
+  return { shape, layout, testRunner, crate };
 }
 
 export function run(argv, { gh = makeGh(), env = process.env } = {}) {
@@ -694,10 +713,10 @@ export function run(argv, { gh = makeGh(), env = process.env } = {}) {
   const statePath = opts.state || defaultStatePath(env);
   const checks = opts['render-report'] ? readRenderReport(opts['render-report']) : undefined;
   if (command === 'start') {
-    const { shape, layout, testRunner } = startOptions(opts);
+    const { shape, layout, testRunner, crate } = startOptions(opts);
     const git = makeGit({ cwd: path.resolve(opts['repo-dir'] || '.'), env });
     return { code: EXIT.OK, ...startCase({
-      gh, git, statePath, repo: opts.repo, base: opts.base, caseId: opts.case, shape, layout, testRunner, checks,
+      gh, git, statePath, repo: opts.repo, base: opts.base, caseId: opts.case, shape, layout, testRunner, crate, checks,
       jobs: opts.jobs ? opts.jobs.split(',') : undefined, branch: opts.branch, remote: opts.remote,
       ownerSession: Boolean(opts['owner-session']),
     }) };

@@ -27,7 +27,7 @@ export const NIGHTLY_TIMEOUTS = { e2e: 30, audit: 10, 'lint-workflows': 10 };
 export const CI_PATH = '.github/workflows/ci.yml';
 export const NIGHTLY_PATH = '.github/workflows/nightly.yml';
 
-// Shape registry. A new shape (rust) adds one entry here plus its job fragments. `ownJobs` lists
+// Shape registry. A new shape adds one entry here plus its job fragments. `ownJobs` lists
 // the job ids whose template is per stack (jobs/<id>-<stack>.yml); every other job shares one.
 // `cachePrune` names a step template that runs before the cache save.
 const SHAPE_REGISTRY = {
@@ -54,6 +54,20 @@ const SHAPE_REGISTRY = {
     nightly: ['audit', 'lint-workflows'],
     ownJobs: ['test'],
     cachePrune: 'cache-prune-uv',
+  },
+  // mise installs Rust with rustup, and cargo-nextest and cargo-deny with the aqua backend. The
+  // cache holds the mise data and the cargo registry and git database (the Cargo book's CI cache
+  // list, without registry/src, which cargo unpacks again from registry/cache). It holds neither
+  // target/ nor ~/.rustup. The key hashes rust-toolchain.toml too: option B of the toolchain
+  // reads the Rust version from that file. A Rust cache action such as Swatinem/rust-cache is not
+  // used: by default its post step saves the cache in each job that uses it, which breaks the rule of
+  // one saving job.
+  rust: {
+    cachePaths: ['~/.local/share/mise', '~/.cargo/registry/index', '~/.cargo/registry/cache', '~/.cargo/git/db'],
+    cacheFiles: ['mise.toml', 'mise.lock', 'Cargo.lock', 'rust-toolchain.toml'],
+    actions: ['actions/checkout', 'actions/cache', 'jdx/mise-action'],
+    nightly: ['audit', 'lint-workflows'],
+    ownJobs: ['test'],
   },
 };
 
@@ -123,6 +137,9 @@ function lines(text) {
   return text.replace(/\n$/, '').split('\n');
 }
 
+// The Declared stacks that build code. Two of them in one repo are polyglot.
+const CODE_STACKS = ['typescript', 'python', 'rust'];
+
 // The stack the jobs are built for. An empty repo uses its Declared stack.
 export function effectiveShape(discovery, options = {}) {
   if (!discovery || typeof discovery !== 'object') throw new Error('renderWorkflows: discovery is required');
@@ -135,13 +152,14 @@ export function effectiveShape(discovery, options = {}) {
     return { stack: shape, declared: false };
   }
   const declared = (options.declared_stack?.length ? options.declared_stack : discovery.declared_stack) ?? [];
-  if (!declared.length) throw new Error('renderWorkflows: an empty repo needs a Declared stack (typescript, python or docs)');
-  const bad = declared.filter((d) => !['typescript', 'python', 'docs', 'docs-repo'].includes(d));
+  if (!declared.length) throw new Error('renderWorkflows: an empty repo needs a Declared stack (typescript, python, rust or docs)');
+  const bad = declared.filter((d) => !['typescript', 'python', 'rust', 'docs', 'docs-repo'].includes(d));
   if (bad.length) throw new Error(`renderWorkflows: Declared stack "${bad.join(',')}" is not supported`);
-  if (declared.includes('typescript') && declared.includes('python')) {
-    throw new Error('renderWorkflows: Declared stack "typescript,python" is not supported (polyglot)');
+  const code = CODE_STACKS.filter((s) => declared.includes(s));
+  if (code.length > 1) {
+    throw new Error(`renderWorkflows: Declared stack "${code.join(',')}" is not supported (polyglot)`);
   }
-  const stack = ['typescript', 'python'].find((s) => declared.includes(s)) ?? 'docs-repo';
+  const stack = code[0] ?? 'docs-repo';
   return { stack, declared: true };
 }
 

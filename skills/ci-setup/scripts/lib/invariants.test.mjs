@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { checkInvariants } from './invariants.mjs';
 import { CI_PATH, NIGHTLY_PATH, renderWorkflows } from './render-workflows.mjs';
+import { readFileSync } from 'node:fs';
+import { renderRepoFiles } from './render-files.mjs';
 
 const SHA = (c) => c.repeat(40);
 const VERSIONS = {
@@ -45,7 +47,7 @@ function replaceOnce(from, to) {
 }
 
 test('a clean render has no errors in every shape, layout and pinning mode', () => {
-  for (const shape of ['typescript', 'docs-repo', 'python']) {
+  for (const shape of ['typescript', 'docs-repo', 'python', 'rust']) {
     for (const layout of ['public-parallel', 'private-compact']) {
       for (const pinning of ['lockfile', 'sha']) {
         const { d, files } = setup({ shape, layout, pinning });
@@ -167,6 +169,88 @@ test('python: every Python tool in mise.toml runs through uv run --locked with t
   // The rule applies to the python stack only.
   const ts = checkInvariants({ files: new Map([['mise.toml', 'run = "ruff check"']]), discovery: discovery('typescript') });
   assert.deepEqual(ts.errors.filter((e) => e.rule === 'uv-locked'), []);
+});
+
+// The seeded Rust mise.toml, rendered from the fixture versions.
+const FIXTURE_VERSIONS = JSON.parse(readFileSync(new URL('../../tests/fixtures/versions.json', import.meta.url), 'utf8'));
+function rustMise(rust = {}) {
+  const facts = { lint: 'clippy', tests: 'nextest', rust: { members: [{ path: '.', name: 'demo', lib: true, features: false }], toolchain: { kind: 'none' }, ...rust } };
+  const d = { repo: { owner: 'o', name: 'r', full_name: 'o/r', visibility: 'public', default_branch: 'main' }, layout: 'public-parallel', shape: 'rust', supported: true, facts, declared_stack: [] };
+  return { d, mise: renderRepoFiles({ discovery: d, versions: FIXTURE_VERSIONS, options: { now: '2026-11-25T00:00:00Z', cargo_toml: '' } }).files.get('mise.toml') };
+}
+// The rendered workflows with the given mise.toml.
+function rustFiles(d, mise) {
+  const files = renderWorkflows({ discovery: d, versions: VERSIONS, options: { pinning: 'lockfile' } }).files;
+  files.set('mise.toml', mise);
+  return files;
+}
+const rustRules = (d, mise) => [...new Set(checkInvariants({ files: rustFiles(d, mise), discovery: d }).errors.map((e) => e.rule))];
+
+test('rust: the seeded mise.toml passes every rule, with a pinned toolchain and with a kept rust-toolchain.toml', () => {
+  for (const rust of [{}, { toolchain: { kind: 'exact', channel: '1.90.0', file: 'rust-toolchain.toml' } }]) {
+    const { d, mise } = rustMise(rust);
+    assert.deepEqual(checkInvariants({ files: rustFiles(d, mise), discovery: d }).errors, [], JSON.stringify(rust));
+  }
+  // A command named in a description or a comment is not a task command.
+  const { d, mise } = rustMise();
+  assert.deepEqual(rustRules(d, mise.replace('[tasks.install]\n', '[tasks.install]\n# cargo update rewrites Cargo.lock\n').replace('description = "Download', 'description = "Not cargo install: download')), []);
+});
+
+const RUST_MUTATIONS = [
+  ['cargo-locked', 'cargo clippy --locked', 'cargo clippy'],
+  ['cargo-locked', 'cargo fetch --locked', 'cargo fetch'],
+  ['cargo-locked', 'cargo deny --locked', 'cargo deny'],
+  ['cargo-locked', 'cargo test --doc --locked', 'cargo test --doc'],
+  ['cargo-locked', 'cargo-unaudited.mjs --locked', 'cargo-unaudited.mjs'],
+  ['cargo-selection', 'cargo clippy --locked --workspace --all-features', 'cargo clippy --locked --all-features'],
+  ['cargo-selection', 'cargo clippy --locked --workspace --all-features --all-targets', 'cargo clippy --locked --workspace --all-features'],
+  ['cargo-selection', "--profile ci-setup --no-fail-fast --no-tests=pass -E 'kind(test)'", "--profile ci-setup --no-fail-fast --no-tests=pass -p demo -E 'kind(test)'"],
+  ['cargo-selection', 'cargo deny --locked --workspace --all-features', 'cargo deny --locked --workspace --features=x'],
+  ['cargo-selection', 'cargo test --doc --locked --workspace --all-features', 'cargo test --doc --locked --workspace --all-features --no-default-features'],
+  ['cargo-selection', 'cargo-unaudited.mjs --locked --all-features', 'cargo-unaudited.mjs --locked'],
+  ['cargo-clippy-deny', '-- -D warnings', '-- -W warnings'],
+  ['cargo-clippy-deny', ' -- -D warnings"', '"'],
+  ['cargo-refused', 'run = "cargo fetch --locked"', 'run = "cargo install --locked cargo-nextest"'],
+  ['cargo-refused', 'run = "cargo fetch --locked"', 'run = "cargo update && cargo fetch --locked"'],
+  ['cargo-refused', 'run = "cargo fetch --locked"', 'run = "cargo generate-lockfile; cargo fetch --locked"'],
+  ['cargo-refused', '"cargo clippy --locked', '"cargo +nightly clippy --locked'],
+  ['cargo-refused', 'run = "cargo fetch --locked"', 'run = "rustup component add clippy && cargo fetch --locked"'],
+  ['cargo-refused', 'run = "cargo fetch --locked"', 'run = "RUSTUP_TOOLCHAIN=stable cargo fetch --locked"'],
+  ['nextest-report', " --config-file .github/ci/nextest.toml --profile ci-setup --no-fail-fast --no-tests=pass -E 'kind(test)'", " --profile ci-setup --no-fail-fast --no-tests=pass -E 'kind(test)'"],
+  ['nextest-report', "--profile ci-setup --no-fail-fast --no-tests=pass -E 'kind(test)'", "--profile default --no-fail-fast --no-tests=pass -E 'kind(test)'"],
+  ['nextest-report', "--no-tests=pass -E 'kind(test)'", "-E 'kind(test)'"],
+  ['nextest-report', 'r=reports/junit-integration.xml; rm -f "$j" "$r";', 'r=reports/junit-integration.xml; rm -f "$j";'],
+  ['nextest-report', "-E 'kind(test)' || s=$?;", "-E 'kind(test)' || true;"],
+  ['nextest-report', 'cp "$j" "$r"; fi; exit "$s"', 'cp "$j" "$r"; fi'],
+  ['rust-toolchain-source', /^rust = .*$/m, 'rust = "1.99.1"'],
+  ['rust-toolchain-source', 'version = "1.99.1", profile', 'version = "stable", profile'],
+  ['rust-toolchain-source', 'profile = "minimal"', 'profile = "default"'],
+  ['rust-toolchain-source', 'components = ["clippy", "rustfmt"]', 'components = ["clippy"]'],
+  ['rust-toolchain-source', 'lockfile = true\n', 'lockfile = true\nidiomatic_version_file_enable_tools = ["rust"]\n'],
+  ['rust-toolchain-source', /^rust = .*$/m, ''],
+  ['rust-tool-backends', '"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.151"', '"cargo:cargo-nextest" = "0.9.151"'],
+  ['rust-tool-backends', '"aqua:EmbarkStudios/cargo-deny" = "0.20.2"', '"aqua:EmbarkStudios/cargo-deny" = "0.20.2"\n"ubi:EmbarkStudios/cargo-deny" = "0.20.2"'],
+  ['rust-tool-backends', '"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.151"', '"aqua:nextest-rs/nextest/cargo-nextest" = "latest"'],
+  ['rust-tool-backends', '"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.151"', '"aqua:nextest-rs/nextest/cargo-nextest" = "0.9.142"'],
+  ['mise-toml', '[tasks.install]', '[tasks.install'],
+];
+
+for (const [rule, from, to] of RUST_MUTATIONS) {
+  test(`rust rule ${rule} refuses: ${String(to).slice(0, 80)}`, () => {
+    const { d, mise } = rustMise();
+    const changed = mise.replace(from, to);
+    assert.notEqual(changed, mise, `the seeded mise.toml contains ${from}`);
+    assert.deepEqual(rustRules(d, changed), [rule]);
+  });
+}
+
+test('rust rules apply to the rust stack only', () => {
+  const { mise } = rustMise();
+  const bad = mise.replace('cargo fetch --locked', 'cargo install cargo-nextest');
+  for (const shape of ['typescript', 'python']) {
+    const errs = checkInvariants({ files: new Map([['mise.toml', bad]]), discovery: { ...discovery(shape), facts: {} } }).errors;
+    assert.deepEqual(errs.filter((e) => e.rule.startsWith('cargo') || e.rule.startsWith('rust') || e.rule.startsWith('nextest')), [], shape);
+  }
 });
 
 test('trusted-author step must come before the evaluate step', () => {

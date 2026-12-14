@@ -20,7 +20,9 @@ node <skill>/scripts/canary.mjs assert --case <id> --pr <n> --render-report <rep
 - Not run: `start` exits 0 with `not_run: true` and prints
   `case <id>: not run (unproven): <reason>` when a case cannot prove anything.
   Cases `b`, `d` and `f` do not run while `jobs.forced_off_flags` holds
-  `code`. Case `d` also does not run without a Vitest, Jest or pytest runner. Skip
+  `code`. Case `d` also does not run without a Vitest, Jest, pytest or nextest
+  runner. In a Rust repo, cases `a`, `b` and `d` do not run when no package
+  builds `tests/*.rs` (`references/rust.md`, "Canary cases"). Skip
   `wait` and `assert` for that case. Report it as not run (unproven), never as
   passed.
 - A job whose flag is in `jobs.forced_off_flags`, or that `jobs.unproven`

@@ -203,9 +203,17 @@ const SUPPORTED = [
   { id: 'python-public-sha', fixture: 'python-uv', facts: 'public-free', stack: 'python', layout: 'public-parallel', pinning: 'sha', src: 'src/python_uv/ci_setup_probe.py' },
   { id: 'python-private', fixture: 'python-uv', facts: 'private-free', stack: 'python', layout: 'private-compact', src: 'src/python_uv/ci_setup_probe.py' },
   { id: 'empty-declared-python', fixture: 'empty-readme', facts: 'public-free', declared: 'python', stack: 'python', layout: 'public-parallel', src: null },
+  // Rust: a single binary package, a virtual workspace, and the two kinds of rust-toolchain.toml.
+  { id: 'rust-public', fixture: 'rust-cli', facts: 'public-free', stack: 'rust', layout: 'public-parallel', src: 'src/ci_setup_probe.rs' },
+  { id: 'rust-public-sha', fixture: 'rust-cli', facts: 'public-free', stack: 'rust', layout: 'public-parallel', pinning: 'sha', src: 'src/ci_setup_probe.rs' },
+  { id: 'rust-workspace-public', fixture: 'rust-workspace', facts: 'public-free', stack: 'rust', layout: 'public-parallel', src: 'crates/core/src/ci_setup_probe.rs' },
+  { id: 'rust-workspace-private', fixture: 'rust-workspace', facts: 'private-free', stack: 'rust', layout: 'private-compact', src: 'crates/core/src/ci_setup_probe.rs' },
+  { id: 'rust-toolchain-exact', fixture: 'rust-toolchain-exact', facts: 'public-free', stack: 'rust', layout: 'public-parallel', src: 'src/ci_setup_probe.rs' },
+  { id: 'rust-toolchain-stable', fixture: 'rust-toolchain-stable', facts: 'public-free', stack: 'rust', layout: 'public-parallel', src: 'src/ci_setup_probe.rs' },
+  { id: 'empty-declared-rust', fixture: 'empty-readme', facts: 'public-free', declared: 'rust', stack: 'rust', layout: 'public-parallel', src: null },
 ].map((c) => ({ pinning: 'lockfile', ...c }));
 
-const PROBE = { ts: 'export const probe = 1;\n', sh: '#!/usr/bin/env bash\necho probe\n', py: 'PROBE = 1\n' };
+const PROBE = { ts: 'export const probe = 1;\n', sh: '#!/usr/bin/env bash\necho probe\n', py: 'PROBE = 1\n', rs: 'pub const PROBE: u32 = 1;\n' };
 const probeFor = (path) => PROBE[path.slice(path.lastIndexOf('.') + 1)];
 
 for (const c of SUPPORTED) {
@@ -298,7 +306,7 @@ for (const c of SUPPORTED) {
     if (c.stack !== 'docs-repo' && !c.declared) {
       test('the rendered Classifier sets deps for the repo lockfile, on a full run and on a lockfile change', () => {
         const cfg = JSON.parse(p.files.get('.github/ci/classify.json'));
-        const lockfile = c.stack === 'python' ? 'uv.lock'
+        const lockfile = c.stack === 'python' ? 'uv.lock' : c.stack === 'rust' ? 'Cargo.lock'
           : p.discovery.facts.package_manager === 'npm' ? 'package-lock.json' : 'pnpm-lock.yaml';
         const tracked = [...listTree(fixtureRepo(c.fixture)), ...p.files.keys()];
         assert.ok(tracked.includes(lockfile), `fixture lacks ${lockfile}`);
@@ -360,7 +368,7 @@ for (const c of SUPPORTED) {
       // An empty repo with a Declared stack and no package.json is dormant: setup installs no
       // dev tool, so it creates no package.json or lockfile that turns code and deps on (X1).
       const emptyDeclared = Boolean(c.declared) && p.discovery.shape === 'empty';
-      const manifestFile = c.stack === 'python' ? 'pyproject.toml' : 'package.json';
+      const manifestFile = { python: 'pyproject.toml', rust: 'Cargo.toml' }[c.stack] ?? 'package.json';
       const dormant = emptyDeclared && c.stack !== 'docs-repo' && !existsSync(join(FIXTURES, 'repos', c.fixture, manifestFile));
       assert.equal(p.report.dormant_stack, dormant);
       if (p.report.dormant_stack) {
@@ -484,7 +492,7 @@ test('pipeline: a re-render into the same --out leaves no file of the earlier ru
 });
 
 const UNSUPPORTED = [
-  { id: 'rust-cli', fixture: 'rust-cli', code: 'unsupported' },
+  { id: 'rust-no-lock', fixture: 'rust-no-lock', code: 'unsupported' },
   { id: 'polyglot', fixture: 'polyglot-ts-python', code: 'unsupported' },
   { id: 'existing-ci', fixture: 'existing-ci', code: 'existing-ci' },
   { id: 'owned-edited', fixture: 'owned-edited', code: 'edited-owned-file' },

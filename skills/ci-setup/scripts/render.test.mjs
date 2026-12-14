@@ -54,6 +54,9 @@ const VERSIONS = {
     'pypi:pyrefly': { version: '1.5.0', published: '2026-11-01T00:00:00Z', python_candidates: [{ version: '1.5.0', requires_python: '>=3.9' }] },
     'pypi:ty': { version: '0.2.0', published: '2026-10-20T00:00:00Z', python_candidates: [{ version: '0.2.0', requires_python: '>=3.8' }] },
     'pypi:pytest': { version: '9.2.0', published: '2026-10-27T00:00:00Z', python_candidates: [{ version: '9.2.0', requires_python: '>=3.10' }, { version: '8.4.2', requires_python: '>=3.9' }] },
+    'ghrelease:rust-lang/rust': { version: '1.99.1', published: '2026-10-16T00:00:00Z' },
+    'ghrelease:nextest-rs/nextest?tag_prefix=cargo-nextest-': { version: '0.9.151', published: '2026-11-03T00:00:00Z' },
+    'ghrelease:EmbarkStudios/cargo-deny': { version: '0.20.2', published: '2026-07-09T00:00:00Z' },
   },
   too_new: { 'ghext:github/gh-actions-lock': { latest: 'v0.5.1', published: '2026-11-20T00:00:00Z' } },
   unresolved: [],
@@ -69,7 +72,12 @@ function discovery({ shape = 'typescript', visibility = 'public', facts = {}, de
     package_manager: null, lockfile: null, python_manager: 'uv', python_lockfile: 'uv.lock', typecheck: null,
     lint: 'ruff', tests: 'pytest', e2e: null, ui: false, languages: ['markdown', 'python'], llm: false, workspace: false,
   };
-  const base = shape === 'typescript' ? tsFacts : shape === 'python' ? pyFacts : { languages: ['markdown'], has_shell: shape === 'docs-repo' };
+  const rsFacts = {
+    package_manager: null, lockfile: null, lint: 'clippy', tests: 'nextest', e2e: null, ui: false, languages: ['rust'], llm: false,
+    workspace: false, rust: rustFacts(),
+  };
+  const base = shape === 'typescript' ? tsFacts : shape === 'python' ? pyFacts : shape === 'rust' ? rsFacts
+    : { languages: ['markdown'], has_shell: shape === 'docs-repo' };
   return {
     schema: 1,
     repo: {
@@ -80,7 +88,8 @@ function discovery({ shape = 'typescript', visibility = 'public', facts = {}, de
     layout: visibility === 'public' ? LAYOUTS.PUBLIC : LAYOUTS.PRIVATE,
     workflows: { existing: [], owned: [], unowned: [], edited_owned: [] },
     stop: null,
-    signals: signals ?? (shape === 'typescript' ? ['package.json', 'pnpm-lock.yaml'] : shape === 'python' ? ['pyproject.toml', 'uv.lock'] : []),
+    signals: signals ?? (shape === 'typescript' ? ['package.json', 'pnpm-lock.yaml'] : shape === 'python' ? ['pyproject.toml', 'uv.lock']
+      : shape === 'rust' ? ['Cargo.lock', 'Cargo.toml'] : []),
     facts: { ...base, ...facts },
     shape,
     supported: true,
@@ -91,12 +100,26 @@ function discovery({ shape = 'typescript', visibility = 'public', facts = {}, de
   };
 }
 
+// discovery.facts.rust as discover writes it for one binary package; `over` replaces keys.
+function rustFacts(over = {}) {
+  return {
+    root_manifest: 'package', workspace: false,
+    members: [{ path: '.', name: 'demo', lib: false, autotests: true, features: false, custom_harness: [], edition: '2024', rust_version: null }],
+    lockfile: { present: true, tracked: true, ignored: false }, edition: '2024', rust_version: null, floor: '1.85.0',
+    toolchain: { file: null, legacy: false, channel: null, kind: 'none', path: null, profile: null, components: [], targets: [] },
+    cargo_config: null, lock_sources: { git: [], registries: [], sys: [] }, dependency_registries: [], path_outside: [],
+    lints: [], deny_configs: [], audit_configs: [], supply_chain: false, nextest_config: false, clippy_configs: [],
+    rustfmt_configs: [], makefile_toml: false, unreadable: [],
+    ...over,
+  };
+}
+
 function fakeAssets() {
   const dir = tempDir();
-  for (const f of ['classify.mjs', 'gate.mjs', 'test-baseline.mjs', 'lint-skills.mjs']) {
+  for (const f of ['classify.mjs', 'gate.mjs', 'test-baseline.mjs', 'lint-skills.mjs', 'cargo-unaudited.mjs']) {
     writeFileSync(join(dir, f), `// fake ${f}\nconst __dirname_like = '__NOT_A_TOKEN_IN_COPIED_ASSET__';\n`);
   }
-  for (const shape of ['typescript', 'docs-repo', 'python']) {
+  for (const shape of ['typescript', 'docs-repo', 'python', 'rust']) {
     mkdirSync(join(dir, 'config', shape), { recursive: true });
     writeFileSync(join(dir, 'config', shape, 'classify.json'), JSON.stringify({ shape, gate: GATE_MAP[shape] }));
     writeFileSync(join(dir, 'config', shape, 'classify.fixtures.json'), JSON.stringify({ shape, rows: [] }));
@@ -172,7 +195,7 @@ function listFiles(dir, prefix = '') {
 
 function assertNoTokens(outDir) {
   for (const rel of listFiles(outDir)) {
-    if (/^\.github\/ci\/(classify|gate|test-baseline|lint-skills)\.mjs$/.test(rel)) continue;
+    if (/^\.github\/ci\/(classify|gate|test-baseline|lint-skills|cargo-unaudited)\.mjs$/.test(rel)) continue;
     const tokens = findTokens(readFileSync(join(outDir, rel), 'utf8'));
     assert.deepEqual(tokens, [], `${rel} has unreplaced tokens`);
   }
@@ -386,8 +409,8 @@ describe('render: empty repo', async () => {
     assert.deepEqual(r.manifest.unproven_jobs, ['test']);
     assert.deepEqual(r.report.unproven, ['test']);
   });
-  test('a Declared stack with rust, or with typescript and python, is a precondition failure', async () => {
-    for (const declared of ['rust', 'typescript,python']) {
+  test('a Declared stack with two code stacks is polyglot: a precondition failure', async () => {
+    for (const declared of ['typescript,python', 'rust,typescript', 'python,rust,docs']) {
       const p = await run(discovery({ shape: 'empty' }), ['--declared', declared]);
       assert.equal(p.code, 3, declared);
     }
@@ -581,6 +604,202 @@ describe('render: python dev tools come from uv.lock and fit requires-python', a
   });
 });
 
+describe('render: rust', async () => {
+  const cargo = '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2024"\n';
+  const repoFiles = { 'Cargo.toml': cargo, 'Cargo.lock': 'version = 4\n' };
+  const rust = (over = {}, extra = [], opts = {}) => run(discovery({ shape: 'rust', facts: { rust: rustFacts(over) } }), extra, { repoFiles, ...opts });
+  const r = await rust();
+  const lib = await rust({ members: [{ path: '.', name: 'demo', lib: true, autotests: true, features: false, custom_harness: [] }] });
+
+  test('mise.toml pins Rust, cargo-nextest and cargo-deny, and every cargo command passes --locked and one selection', () => {
+    assert.equal(r.code, 0, r.stderr);
+    assertNoTokens(r.outDir);
+    const mise = r.read('mise.toml');
+    assert.match(mise, /^rust = \{ version = "1\.99\.1", profile = "minimal", components = \["clippy", "rustfmt"\] \}$/m);
+    assert.match(mise, /^"aqua:nextest-rs\/nextest\/cargo-nextest" = "0\.9\.151"$/m);
+    assert.match(mise, /^"aqua:EmbarkStudios\/cargo-deny" = "0\.20\.2"$/m);
+    assert.doesNotMatch(mise, /idiomatic_version_file_enable_tools/);
+    assert.deepEqual(miseTaskRun(mise, 'install'), ['cargo fetch --locked']);
+    // clippy runs first: it fails on a stale Cargo.lock, and cargo fmt takes no --locked.
+    assert.deepEqual(miseTaskRun(mise, 'lint'), ['cargo clippy --locked --workspace --all-features --all-targets -- -D warnings', 'cargo fmt --all -- --check']);
+    assert.deepEqual(miseTaskRun(mise, 'audit'), ['node .github/ci/cargo-unaudited.mjs --locked --all-features', 'cargo deny --locked --workspace --all-features --exclude-dev check advisories']);
+    const [unit] = miseTaskRun(mise, 'test');
+    assert.match(unit, /cargo nextest run --locked --workspace --all-features --config-file \.github\/ci\/nextest\.toml --profile ci-setup --no-fail-fast --no-tests=pass -E 'not kind\(test\)' \|\| s=\$\?;/);
+    assert.match(miseTaskRun(mise, 'test-integration')[0], / -E 'kind\(test\)' \|\| s=\$\?; .*cp "\$j" "\$r"; fi; exit "\$s"$/);
+    assert.doesNotMatch(mise, /uv |pnpm|npm exec|biome|vitest|typecheck/);
+    assert.deepEqual(missingMiseTasks(mise, [...new Set(Object.values(GATE_MAP.rust).flat())]), []);
+    assert.deepEqual(r.report.dev_dependencies, []);
+    assert.equal(r.report.dormant_stack, false);
+  });
+  test('only a lib target adds the doc tests, to the unit task alone', () => {
+    // cargo test --doc fails with "no library targets found" in a package without a lib.
+    assert.doesNotMatch(r.read('mise.toml'), /cargo test --doc/);
+    assert.match(r.report.decisions.find((x) => x.key === 'doc_tests').value, /^no lib target/);
+    const mise = lib.read('mise.toml');
+    assert.match(miseTaskRun(mise, 'test')[0], /; cargo test --doc --locked --workspace --all-features \|\| s=1; exit "\$s"$/);
+    assert.doesNotMatch(miseTaskRun(mise, 'test-integration')[0], /--doc/);
+    assert.match(lib.report.decisions.find((x) => x.key === 'doc_tests').value, /doc tests of demo .*test-baseline does not count them/);
+  });
+  test('the nextest config, the advisories-only deny.toml, the cargo Dependabot entry and the audit script are seeded', () => {
+    const nextest = r.read('.github/ci/nextest.toml');
+    assert.match(nextest, /^\[store\]\n(#.*\n)*dir = "target\/nextest"$/m);
+    assert.match(nextest, /^\[profile\.ci-setup\]\nfail-fast = false$/m);
+    assert.match(nextest, /^\[profile\.ci-setup\.junit\]\n(#.*\n)*path = "junit\.xml"\n(#.*\n)*report-skipped = "ignored"$/m);
+    const deny = r.read('deny.toml');
+    assert.match(deny, /^\[advisories\]\n(#.*\n)*ignore = \[\]\n$/m);
+    assert.deepEqual(deny.split('\n').filter((l) => /^\[/.test(l)), ['[advisories]'], 'no bans, licenses, sources or graph table');
+    const dependabot = r.read('.github/dependabot.yml');
+    const entry = dependabot.slice(dependabot.indexOf('  - package-ecosystem: cargo'));
+    assert.match(entry, /^ {2}- package-ecosystem: cargo\n {4}directory: \/\n {4}schedule:\n {6}interval: weekly\n {4}cooldown:\n {6}default-days: 7\n {4}groups:\n {6}cargo:\n {8}patterns:\n {10}- "\*"\n$/);
+    assert.doesNotMatch(dependabot, /dependency-type|insecure-external-code-execution|package-ecosystem: (npm|uv)/);
+    assert.ok(r.read('.github/ci/cargo-unaudited.mjs'));
+    assert.ok(r.manifest.seeded_files.includes('.github/ci/nextest.toml'));
+    for (const p of ['clippy.toml', '.clippy.toml', 'rustfmt.toml', 'deny.toml', '.deny.toml', 'rust-toolchain.toml', '/rust-toolchain', '/.cargo/', '/.config/deny.toml']) {
+      assert.ok(r.manifest.protected_paths.includes(p), p);
+    }
+    assert.ok(!r.manifest.protected_paths.some((p) => /Cargo\.(toml|lock)/.test(p)));
+  });
+  test('a rust-toolchain.toml with an exact channel is the toolchain: mise reads it and pins no rust', async () => {
+    const p = await rust({ toolchain: { file: 'rust-toolchain.toml', legacy: false, channel: '1.90', kind: 'exact', path: null, profile: 'minimal', components: ['clippy', 'rustfmt'], targets: [] } });
+    assert.equal(p.code, 0, p.stderr);
+    const mise = p.read('mise.toml');
+    assert.match(mise, /^\[settings\]\n(#.*\n)*lockfile = true\n(#.*\n)*idiomatic_version_file_enable_tools = \["rust"\]$/m);
+    assert.doesNotMatch(mise, /^rust = /m);
+    assert.match(p.report.decisions.find((x) => x.key === 'toolchain').value, /kept rust-toolchain\.toml with the channel 1\.90/);
+    const keys = requiredKeys({ discovery: discovery({ shape: 'rust', facts: { rust: rustFacts({ toolchain: { kind: 'exact', channel: '1.90' } }) } }) });
+    assert.ok(!keys.includes(TOOL_KEYS.rust));
+  });
+  test('a rust-toolchain.toml with channel stable, or with no channel, keeps the pin and needs review', async () => {
+    for (const channel of ['stable', null]) {
+      const p = await rust({ toolchain: { file: 'rust-toolchain.toml', legacy: false, channel, kind: channel ? 'stable' : 'none', path: null, profile: null, components: [], targets: [] } });
+      assert.equal(p.code, 0, p.stderr);
+      assert.match(p.read('mise.toml'), /^rust = \{ version = "1\.99\.1"/m);
+      const d = p.report.decisions.find((x) => x.key === 'toolchain_file');
+      assert.ok(d?.needs_review, String(channel));
+      assert.match(d.value, /RUSTUP_TOOLCHAIN, which rustup ranks above the file/);
+      assert.match(d.value, /set channel = "1\.99\.1" in rust-toolchain\.toml$/);
+    }
+    assert.ok(!r.report.decisions.some((x) => x.key === 'toolchain_file'));
+    assert.equal(r.report.decisions.find((x) => x.key === 'toolchain').source, 'default');
+  });
+  test('a pinned Rust below the floor of rust-version or the edition fails the render', async () => {
+    const p = await rust({ floor: '1.100.0', rust_version: '1.100' });
+    assert.equal(p.code, 1);
+    assert.match(p.stderr, /Rust 1\.99\.1, the newest release that the 14-day rule admits, is older than 1\.100\.0/);
+    assert.equal((await rust({ floor: '1.99.1' })).code, 0, 'the floor itself is enough');
+  });
+  test('a cargo-nextest older than 0.9.143 fails the render: the seeded junit.report-skipped needs it', async () => {
+    const versions = structuredClone(VERSIONS);
+    versions.entries['ghrelease:nextest-rs/nextest?tag_prefix=cargo-nextest-'].version = '0.9.142';
+    const p = await rust({}, [], { versions });
+    assert.equal(p.code, 1);
+    assert.match(p.stderr, /cargo-nextest 0\.9\.142 is older than 0\.9\.143/);
+  });
+  test('a cargo-deny config of the repo is kept: no deny.toml, and the decision says what the audit skips', async () => {
+    const p = await rust({ deny_configs: [{ path: '.config/deny.toml', sections: ['advisories', 'licenses'], ignore: 1 }] }, [], { repoFiles: { ...repoFiles, '.config/deny.toml': '[advisories]\n' } });
+    assert.equal(p.code, 0, p.stderr);
+    assert.equal(p.read('deny.toml'), null);
+    const d = p.report.decisions.find((x) => x.key === 'deny_config');
+    assert.ok(d?.needs_review);
+    assert.match(d.value, /kept the cargo-deny config \.config\/deny\.toml.*bans, licenses and sources sections are not checked.*--exclude-dev/);
+    // Without the fact, the file on disk still keeps the seed out (an alternative name).
+    for (const alt of ['.deny.toml', '.cargo/deny.toml', '.config/deny.toml']) {
+      const q = await rust({}, [], { repoFiles: { ...repoFiles, [alt]: '[advisories]\n' } });
+      assert.equal(q.read('deny.toml'), null, alt);
+      assert.ok(q.report.skipped_existing.includes('deny.toml'), alt);
+      assert.ok(q.report.decisions.some((x) => x.key === 'deny.toml' && x.needs_review && x.value.includes(alt)), alt);
+    }
+  });
+  test('each repo fact that CI does not honour gets its needs_review decision', async () => {
+    const keys = ['rust_version', 'all_features', 'other_audit_configs', 'nextest_config', 'cargo_config', 'lints_table', 'custom_harness', 'native_deps', 'other_task_runners'];
+    for (const k of keys) assert.ok(!r.report.decisions.some((x) => x.key === k), `no ${k} without its fact`);
+    const p = await rust({
+      rust_version: '1.85',
+      members: [{ path: '.', name: 'demo', lib: false, autotests: true, features: true, custom_harness: ['bench-like'] }],
+      audit_configs: ['.cargo/audit.toml'], supply_chain: true, nextest_config: true,
+      cargo_config: { file: '.cargo/config.toml', build_target: null, target_dir: 'out', rustflags: true, warnings: 'allow', sources: [], registries: [], default_registry: null },
+      lints: ['[lints] in Cargo.toml'], lock_sources: { git: [], registries: [], sys: ['openssl-sys'] }, makefile_toml: true,
+    });
+    assert.equal(p.code, 0, p.stderr);
+    const got = Object.fromEntries(p.report.decisions.filter((x) => keys.includes(x.key)).map((x) => [x.key, x]));
+    assert.deepEqual(Object.keys(got).sort(), [...keys].sort());
+    for (const d of Object.values(got)) assert.equal(d.needs_review, true, d.key);
+    assert.match(got.custom_harness.value, /bench-like in demo.*exit 104/);
+    assert.match(got.other_audit_configs.value, /\.cargo\/audit\.toml, supply-chain\//);
+    assert.match(got.native_deps.value, /openssl-sys/);
+    assert.match(got.cargo_config.value, /does not weaken clippy's -D warnings/);
+  });
+  test('an existing .gitignore that lacks target/ needs review; /target counts', async () => {
+    assert.deepEqual(gitignoreEntries('rust'), [...GITIGNORE_ENTRIES, 'target/']);
+    const lacking = await rust({}, [], { repoFiles: { ...repoFiles, '.gitignore': `${GITIGNORE_ENTRIES.join('\n')}\n` } });
+    assert.match(lacking.report.decisions.find((x) => x.key === '.gitignore')?.value ?? '', /lacks target\//);
+    const cargoNew = await rust({}, [], { repoFiles: { ...repoFiles, '.gitignore': `/target\n${GITIGNORE_ENTRIES.join('\n')}\n` } });
+    assert.equal(cargoNew.report.decisions.some((x) => x.key === '.gitignore'), false);
+  });
+  test('an empty repo with a Declared rust stack is dormant: no Cargo.toml, a pinned toolchain, no doc tests', async () => {
+    const d = discovery({ shape: 'empty', signals: ['README.md'], facts: { rust: rustFacts({ root_manifest: null, members: [], floor: null, lockfile: { present: false, tracked: false, ignored: null } }) } });
+    const p = await run(d, ['--declared', 'rust,docs']);
+    assert.equal(p.code, 0, p.stderr);
+    assert.equal(p.manifest.stack, 'rust');
+    assert.equal(p.report.dormant_stack, true);
+    assert.deepEqual(p.report.dev_dependencies, []);
+    assert.match(p.report.decisions.find((x) => x.key === 'dormant_stack').value, /no root Cargo\.toml.*commits Cargo\.lock/);
+    assert.match(p.read('mise.toml'), /^rust = \{ version = "1\.99\.1"/m);
+    assert.doesNotMatch(p.read('mise.toml'), /cargo test --doc/);
+  });
+});
+
+// The rendered Rust test tasks, run with a fake cargo: `cargo nextest run` writes the JUnit
+// report unless NO_JUNIT is set and exits NEXTEST_EXIT; `cargo test --doc` exits DOC_EXIT.
+describe('render: the Rust test tasks keep the nextest exit status and never leave an old report', async () => {
+  const r = await run(discovery({ shape: 'rust', facts: { rust: rustFacts({ members: [{ path: '.', name: 'demo', lib: true, autotests: true, features: false, custom_harness: [] }] }) } }), [],
+    { repoFiles: { 'Cargo.toml': '[package]\nname = "demo"\n', 'Cargo.lock': 'version = 4\n' } });
+  const fakeCargo = [
+    '#!/bin/sh',
+    'if [ "$1" = nextest ]; then',
+    '  if [ -z "$NO_JUNIT" ]; then mkdir -p target/nextest/ci-setup && echo "<testsuites name=\"$*\"/>" > target/nextest/ci-setup/junit.xml; fi',
+    '  exit "${NEXTEST_EXIT:-0}"',
+    'fi',
+    'if [ "$1" = test ]; then exit "${DOC_EXIT:-0}"; fi',
+    'exit 9',
+    '',
+  ].join('\n');
+  const setup = () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, 'bin'));
+    writeFileSync(join(dir, 'bin', 'cargo'), fakeCargo, { mode: 0o755 });
+    return { dir, env: { PATH: `${join(dir, 'bin')}:/usr/bin:/bin` } };
+  };
+  const report = (dir, name) => (existsSync(join(dir, 'reports', name)) ? readFileSync(join(dir, 'reports', name), 'utf8') : null);
+  for (const [task, name] of [['test', 'junit-unit.xml'], ['test-integration', 'junit-integration.xml']]) {
+    test(`${task}: the report is copied, and nextest's exit code is the task's`, () => {
+      const { dir, env } = setup();
+      const commands = miseTaskRun(r.read('mise.toml'), task);
+      assert.equal(runTask(commands, dir, env).status, 0);
+      assert.match(report(dir, name), /--profile ci-setup/);
+      const failed = runTask(commands, dir, { ...env, NEXTEST_EXIT: '100' });
+      assert.equal(failed.status, 100, failed.output);
+      assert.match(report(dir, name), /--profile ci-setup/, 'a failing run still writes its report');
+    });
+    test(`${task}: a run that writes no report removes the old one and fails`, () => {
+      const { dir, env } = setup();
+      mkdirSync(join(dir, 'reports'));
+      writeFileSync(join(dir, 'reports', name), '<testsuites><testcase name="old"/></testsuites>');
+      mkdirSync(join(dir, 'target', 'nextest', 'ci-setup'), { recursive: true });
+      writeFileSync(join(dir, 'target', 'nextest', 'ci-setup', 'junit.xml'), '<testsuites name="stale"/>');
+      // A build or test-listing failure: nextest exits 101 or 104 and writes no report.
+      const res = runTask(miseTaskRun(r.read('mise.toml'), task), dir, { ...env, NO_JUNIT: '1', NEXTEST_EXIT: '104' });
+      assert.equal(res.status, 104, res.output);
+      assert.equal(report(dir, name), null, 'test-baseline must not read the old report');
+    });
+  }
+  test('test: a failing doc test fails the task after nextest passes; integration runs no doc tests', () => {
+    const { dir, env } = setup();
+    assert.equal(runTask(miseTaskRun(r.read('mise.toml'), 'test'), dir, { ...env, DOC_EXIT: '101' }).status, 1);
+    assert.equal(runTask(miseTaskRun(r.read('mise.toml'), 'test-integration'), dir, { ...env, DOC_EXIT: '101' }).status, 0);
+  });
+});
+
 describe('render: existing files in the repo', async () => {
   const agents = '# Project rules\n\nKeep it short.\n';
   const r = await run(discovery(), [], {
@@ -696,6 +915,11 @@ describe('render spec', () => {
     for (const k of [TOOL_KEYS.uv, TOOL_KEYS.pipAudit, 'pypi:ruff', 'pypi:mypy', 'pypi:pytest']) assert.ok(keys.includes(k), k);
     for (const k of [TOOL_KEYS.pnpm, TOOL_KEYS.shellcheck, TOOL_KEYS.biome, 'pypi:pyright']) assert.ok(!keys.includes(k), k);
   });
+  test('rust keys include Rust, cargo-nextest by its tag prefix and cargo-deny, and no Python or Node dev tool', () => {
+    const keys = requiredKeys({ discovery: discovery({ shape: 'rust' }) });
+    for (const k of [TOOL_KEYS.rust, 'ghrelease:nextest-rs/nextest?tag_prefix=cargo-nextest-', 'ghrelease:EmbarkStudios/cargo-deny']) assert.ok(keys.includes(k), k);
+    for (const k of [TOOL_KEYS.pnpm, TOOL_KEYS.uv, TOOL_KEYS.shellcheck, TOOL_KEYS.biome, 'pypi:pytest']) assert.ok(!keys.includes(k), k);
+  });
   test('docs-repo keys include shellcheck and shfmt, not pnpm', () => {
     const keys = requiredKeys({ discovery: discovery({ shape: 'docs-repo' }) });
     assert.ok(keys.includes(TOOL_KEYS.shellcheck) && keys.includes(TOOL_KEYS.shfmt));
@@ -710,7 +934,7 @@ describe('render-files helpers', () => {
     assert.throws(() => fill('a __X__', { X: '__Z__' }), /unreplaced placeholder __Z__/);
   });
   test('every template token is filled for both stacks and both pinning modes', () => {
-    for (const shape of ['typescript', 'docs-repo', 'python']) {
+    for (const shape of ['typescript', 'docs-repo', 'python', 'rust']) {
       for (const pinning of ['lockfile', 'sha']) {
         const { files } = renderRepoFiles({ discovery: discovery({ shape }), versions: VERSIONS, options: { now: NOW, pinning, assets_dir: fakeAssets() } });
         for (const [p, text] of files) {

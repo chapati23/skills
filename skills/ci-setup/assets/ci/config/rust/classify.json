@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "flags": {
+    "code": ["src/**", "tests/**", "benches/**", "examples/**", "**/*.rs", "**/Cargo.toml", "Cargo.lock", "**/target/**",
+             "rust-toolchain", "rust-toolchain.toml", "**/clippy.toml", "**/.clippy.toml", "**/rustfmt.toml", "**/.rustfmt.toml",
+             ".cargo/**", "**/build.rs"],
+    "docs": ["**/*.md", "**/*.mdx"],
+    "workflows": [".github/**"],
+    "deps": ["**/Cargo.toml", "Cargo.lock", "deny.toml", ".deny.toml", ".cargo/deny.toml", ".config/deny.toml"]
+  },
+  "always_all": [".github/**", "mise.toml", "mise.lock", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"],
+  "requires": {
+    "code": ["Cargo.toml"],
+    "deps": ["Cargo.lock"]
+  },
+  "requires_base": ["code", "deps"],
+  "ignore": ["LICENSE", "LICENSE.*", ".gitignore", "reports/**", "test-results/**", "playwright-report/**", "coverage/**"],
+  "warn_languages": {
+    "typescript": ["package.json", "tsconfig*.json", "**/*.{ts,tsx}"],
+    "python": ["**/*.py", "pyproject.toml", "uv.lock", "requirements*.txt"],
+    "solidity": {"patterns": ["foundry.toml", "hardhat.config.*", "**/*.sol"], "v1": false},
+    "go": {"patterns": ["go.mod"], "v1": false},
+    "jvm": {"patterns": ["pom.xml", "build.gradle*"], "v1": false},
+    "dotnet": {"patterns": ["**/*.csproj"], "v1": false},
+    "ruby": {"patterns": ["Gemfile"], "v1": false},
+    "php": {"patterns": ["composer.json"], "v1": false},
+    "terraform": {"patterns": ["**/*.tf"], "v1": false}
+  },
+  "gate": {
+    "always": ["secrets", "lint-docs"],
+    "workflows": ["lint-workflows"],
+    "code": ["install", "lint", "test", "test-integration", "test-baseline"],
+    "deps": ["audit"]
+  }
+}

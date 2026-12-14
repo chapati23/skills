@@ -25,9 +25,9 @@
 // stack from an earlier run gets neither the offer nor the build. A re-run keeps the stack that
 // the manifest records and never switches it; --declared does not change that. A repo whose
 // manifest records the docs-repo stack keeps it, also when its code is now of a stack that this
-// version builds (stack_migration names both). A repo whose manifest records typescript or
-// python and whose code is now of another supported stack stops as unsupported. This version
-// does not switch an existing setup to another stack (issue 14 in chapati23/skills).
+// version builds (stack_migration names both). A repo whose manifest records typescript,
+// python or rust and whose code is now of another supported stack stops as unsupported. This
+// version does not switch an existing setup to another stack (issue 14 in chapati23/skills).
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -39,6 +39,7 @@ import {
 import { makeGh } from './lib/gh.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import { uvLockPackages } from './lib/render-files.mjs';
+import { rustFacts, rustSupport } from './lib/rust-facts.mjs';
 import { readText, scanTree } from './lib/signals.mjs';
 
 // ---------------------------------------------------------------------------------------------
@@ -489,17 +490,21 @@ export function extractFacts(root, tree, detected, warnings, declaredStack = [])
   const deps = allDeps(pkg);
   const isTs = detected.code.includes('typescript') || declaredStack.includes('typescript');
   const isPy = detected.code.includes('python') || declaredStack.includes('python');
+  const isRust = detected.code.includes('rust') || declaredStack.includes('rust');
   const pm = isTs ? packageManager(pkg, files, warnings) : { package_manager: null, lockfile: null };
   const { uv_workspace: uvWorkspace = false, ...py } = isPy
     ? pythonFacts(root, files, warnings) : { python_manager: null, python_lockfile: null, typecheck: null };
-  // A Python repo always gets ruff and pytest (pytest also runs unittest test cases).
+  const rust = isRust ? rustFacts(root, files, warnings, { git: tree.source === 'git' }) : null;
+  // A Python repo always gets ruff and pytest (pytest also runs unittest test cases), and a
+  // Rust repo clippy and cargo-nextest.
   const pyOnly = isPy && !isTs;
+  const rustOnly = isRust && !isTs && !isPy;
   const fw = frameworks(deps, files);
   return {
     ...pm,
     ...py,
-    lint: pyOnly ? 'ruff' : lintTool(deps, files),
-    tests: pyOnly ? 'pytest' : testRunner(deps, files),
+    lint: pyOnly ? 'ruff' : rustOnly ? 'clippy' : lintTool(deps, files),
+    tests: pyOnly ? 'pytest' : rustOnly ? 'nextest' : testRunner(deps, files),
     e2e: e2eTool(deps, files),
     ui: hasUi(fw, files),
     languages: languagesOf(files, detected.code),
@@ -510,9 +515,11 @@ export function extractFacts(root, tree, detected, warnings, declaredStack = [])
     frameworks: fw,
     has_shell: files.some(isShell),
     skills: files.filter((f) => baseName(f) === 'SKILL.md'),
-    workspace: files.includes('pnpm-workspace.yaml') || Boolean(pkg && pkg.workspaces) || uvWorkspace,
+    workspace: files.includes('pnpm-workspace.yaml') || Boolean(pkg && pkg.workspaces) || uvWorkspace || rust?.workspace === true,
     integration_tests: files.some((f) => f.startsWith('tests/integration/') || /\.int\.test\.[cm]?[jt]sx?$/.test(f)),
     renovate: files.some((f) => /^(renovate\.json5?|\.renovaterc(\.json5?)?|\.github\/renovate\.json5?)$/.test(f)),
+    // The Rust facts (lib/rust-facts.mjs), or null when the repo holds no Rust stack.
+    rust,
   };
 }
 
@@ -574,7 +581,8 @@ export function classifyWorkflows(root, files, warnings = [], manifest = readMan
 // Declared stack, Agent account, stop rules
 
 const DECLARABLE = ['typescript', 'docs', 'python', 'rust'];
-const DECLARED_UNSUPPORTED = ['rust'];
+// The code stacks of a Declared stack. Two of them are polyglot, which this version does not build.
+const CODE_STACKS = ['typescript', 'python', 'rust'];
 const DOCS_FALLBACK_HINT = 'To build CI for the docs, shell, skill and workflow files only, run discover again with --declared docs. That CI does not lint, type-check or test the code.';
 
 export function parseDeclared(value) {
@@ -664,14 +672,11 @@ function pythonSupport(files, manager, uvConflicts = false) {
   return null;
 }
 
-function supportFor(shape, declared, detected, { files = [], packageManager = null, pythonManager = null, uvConflicts = false } = {}) {
+function supportFor(shape, declared, detected, { files = [], packageManager = null, pythonManager = null, uvConflicts = false, rust = null } = {}) {
   if (shape === 'empty') {
-    const bad = declared.filter((d) => DECLARED_UNSUPPORTED.includes(d));
-    if (bad.length > 0) {
-      return { supported: false, reason: `The Declared stack includes ${bad.join(', ')}. This version builds CI for typescript, python and docs only; ${bad.join(' and ')} follow in a later change.` };
-    }
-    if (declared.includes('typescript') && declared.includes('python')) {
-      return { supported: false, reason: 'The Declared stack holds typescript and python. This version does not build polyglot CI. Declare one of them.' };
+    const code = CODE_STACKS.filter((d) => declared.includes(d));
+    if (code.length > 1) {
+      return { supported: false, reason: `The Declared stack holds ${code.join(' and ')}. This version does not build polyglot CI. Declare one of them.` };
     }
     return { supported: true, reason: null };
   }
@@ -687,14 +692,18 @@ function supportFor(shape, declared, detected, { files = [], packageManager = nu
     const python = pythonSupport(files, pythonManager, uvConflicts);
     if (python) return { supported: false, reason: python };
   }
+  if (shape === 'rust') {
+    const reason = rustSupport(rust);
+    if (reason) return { supported: false, reason };
+  }
   if (SUPPORTED_SHAPES.includes(shape)) return { supported: true, reason: null };
   if (shape === 'polyglot') {
     return { supported: false, reason: `The repo holds several code stacks (${detected.code.join(', ')}). This version does not build polyglot CI.` };
   }
   if (shape === 'other') {
-    return { supported: false, reason: 'The repo holds no stack that this version covers (typescript, python, docs-repo).' };
+    return { supported: false, reason: 'The repo holds no stack that this version covers (typescript, python, rust, docs-repo).' };
   }
-  return { supported: false, reason: `The ${shape} shape is in the v1 scope but ships in a later change. This version builds CI for typescript, python and docs-repo only.` };
+  return { supported: false, reason: `This version builds CI for typescript, python, rust and docs-repo only, not for the shape ${shape}.` };
 }
 
 // `scan` passes options to scanTree (tests lower maxFiles and maxGitFiles). When the scan is
@@ -745,7 +754,7 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
   let extracted = extractFacts(root, tree, found, foundWarnings, declaredStack);
   let { supported, reason } = tree.truncated
     ? { supported: false, reason: truncatedStop(tree).message }
-    : supportFor(shape, declaredStack, found, { files: tree.files, packageManager: extracted.package_manager, pythonManager: extracted.python_manager, uvConflicts: extracted.uv_conflicts === true });
+    : supportFor(shape, declaredStack, found, { files: tree.files, packageManager: extracted.package_manager, pythonManager: extracted.python_manager, uvConflicts: extracted.uv_conflicts === true, rust: extracted.rust });
   // A repo that is not empty, with code that this version cannot build CI for. Not for a
   // repo that an earlier run set up with another stack: nothing migrates its seeded mise.toml
   // or retires the owned workflows that docs-repo lacks (nightly.yml).
@@ -765,7 +774,7 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
     && earlierStack !== detectedShape;
   // A recorded docs-repo stack can still be built: keep it.
   const keepDocs = stackDiffers && earlierStack === 'docs-repo';
-  // A recorded typescript or python stack cannot be built once its code is gone: stop.
+  // A recorded typescript, python or rust stack cannot be built once its code is gone: stop.
   const keepStops = stackDiffers && earlierStack !== 'docs-repo';
   let stackMigration = null;
   if (keepDocs) {
@@ -848,7 +857,8 @@ Reads the repo tree and the GitHub API facts and writes discovery.json.
 --facts FILE      offline API facts (facts.json)
 --online          read the facts through gh; needs --repo
 --facts-out FILE  also write the facts that --online read
---declared LIST   Declared stack for an empty repo: typescript, docs, python, rust (rust stops).
+--declared LIST   Declared stack for an empty repo: typescript, docs, python or rust (two
+                  code stacks are polyglot and stop).
                   For a repo with code that this version cannot build CI for, only
                   "docs": it builds the docs-repo stack, and no job checks the code.
                   A re-run keeps the stack that the manifest records; --declared

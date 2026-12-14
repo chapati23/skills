@@ -1,0 +1,17 @@
+# Seeded by ci-setup __SKILL_VERSION__ on __GENERATED_DATE__. This file now belongs to the repo.
+# The mise tasks test and test-integration pass this file to cargo nextest with --config-file, so
+# nextest does not read .config/nextest.toml. Its ci-setup profile writes the JUnit XML report
+# that the tasks copy to reports/ for test-baseline.
+
+[store]
+# Relative to the workspace root, also when build.target-dir moves the build output.
+dir = "target/nextest"
+
+[profile.ci-setup]
+fail-fast = false
+
+[profile.ci-setup.junit]
+# target/nextest/ci-setup/junit.xml
+path = "junit.xml"
+# An #[ignore] test is written as a skipped test case, so test-baseline counts it.
+report-skipped = "ignored"

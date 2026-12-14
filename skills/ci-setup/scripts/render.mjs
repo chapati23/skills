@@ -16,9 +16,10 @@
 // existing CODEOWNERS (the first of .github/, the root and docs/, as GitHub reads them) gets the
 // protected-path rules as a `# ci-setup:start` / `# ci-setup:end` block at its end; the report
 // lists it under merged_existing. `dev_dependencies` lists the tools the tasks call that package.json
-// (Python: uv.lock) lacks.
-// `dormant_stack` is true for an empty repo with a Declared TypeScript or Python stack and no root
-// package.json or pyproject.toml; `dev_dependencies` is then empty, so setup creates neither.
+// (Python: uv.lock) lacks; a Rust repo gets its tools from mise.toml and lists none.
+// `dormant_stack` is true for an empty repo with a Declared TypeScript, Python or Rust stack and no
+// root package.json, pyproject.toml or Cargo.toml; `dev_dependencies` is then empty, so setup
+// creates none of them.
 // Exit codes: 0 ok, 1 failed (invariant errors), 2 incomplete (bad usage or input, or an
 // organization-owned repo without --owner), 3 precondition not met (discovery stopped,
 // unsupported shape, or no Declared stack).
@@ -118,6 +119,7 @@ function buildOptions(args, discovery, declared, repoDir) {
     package_json: readPackageJson(repoDir),
     pyproject_toml: readPyproject(repoDir),
     uv_lock: readIfExists(join(repoDir, 'uv.lock')),
+    cargo_toml: readIfExists(join(repoDir, 'Cargo.toml')),
     now: args.now ?? new Date().toISOString(),
     pinning: args.pinning ?? 'lockfile',
     owner_login: args.owner ?? discovery.repo?.owner ?? null,
@@ -157,6 +159,8 @@ function readIfExists(path) {
 export const ALTERNATIVE_NAMES = {
   'biome.json': ['biome.jsonc'],
   'ruff.toml': ['.ruff.toml'],
+  // cargo-deny finds each of these by itself (render-files.mjs skips the seed when discover saw one).
+  'deny.toml': ['.deny.toml', '.cargo/deny.toml', '.config/deny.toml'],
   '.github/dependabot.yml': ['.github/dependabot.yaml'],
   '.markdownlint-cli2.yaml': ['.markdownlint-cli2.jsonc', '.markdownlint-cli2.cjs', '.markdownlint-cli2.mjs',
     '.markdownlint.json', '.markdownlint.jsonc', '.markdownlint.yaml', '.markdownlint.yml',
@@ -281,8 +285,14 @@ export const GITIGNORE_ENTRIES = ['reports/', 'test-results/', 'playwright-repor
 // coverage data.
 export const PYTHON_GITIGNORE_ENTRIES = ['__pycache__/', '*.pyc', '*.egg-info/', '.coverage', 'htmlcov/'];
 
+// The Rust shape adds Cargo's build directory. The Classifier counts target/ as code, because a
+// committed build artefact is a change to check.
+export const RUST_GITIGNORE_ENTRIES = ['target/'];
+
 export function gitignoreEntries(stack) {
-  return stack === 'python' ? [...GITIGNORE_ENTRIES, ...PYTHON_GITIGNORE_ENTRIES] : GITIGNORE_ENTRIES;
+  if (stack === 'python') return [...GITIGNORE_ENTRIES, ...PYTHON_GITIGNORE_ENTRIES];
+  if (stack === 'rust') return [...GITIGNORE_ENTRIES, ...RUST_GITIGNORE_ENTRIES];
+  return GITIGNORE_ENTRIES;
 }
 
 // Lines that cover an entry under another common spelling (GitHub's Python template writes
