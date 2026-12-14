@@ -33,7 +33,7 @@ DEFAULT_DE_MINIMIS_EUR = 5.0
 FULL_EVIDENCE_EUR = 50.0
 WINDOW = (-24 * 3600, 48 * 3600)   # deposit time minus withdrawal time, in seconds
 NEAR_BOUND = 0.02                  # residual bound of the near-match and Treffer checks
-
+PARTNER_ACTION = 'Partner leg of CT {}: follow that row; give this row its own override if its action differs'
 
 
 class Classifier:
@@ -96,9 +96,10 @@ class Classifier:
             if cid in rows:
                 self.mark_override(rows[cid], o, o['Evidence'], o['Paired with CT ID'])
         for p, cid in partners.items():
-            o = self.overrides[cid]
+            o, base = self.overrides[cid], self.baseline.get(p, {})
             ev = f'paired by the override of CT {cid}' + (f"; {o['Evidence']}" if o['Evidence'] else '')
-            self.mark_override(rows[p], o, ev, cid)
+            act = base.get('Proposed action') if base.get('Bucket') == o['Bucket'] else PARTNER_ACTION.format(cid)
+            self.mark_override(rows[p], {**o, 'Proposed action': act}, ev, cid)
 
     def mark_override(self, m, o, evidence, pair):
         # A non-empty override field wins; an empty one keeps the mechanical value. The pair
@@ -112,7 +113,7 @@ class Classifier:
         # perp position changes, builder-market fills and funding as spot deposits and
         # withdrawals. No mechanical bucket is trustworthy for these rows.
         for m in self.open_rows():
-            if m['Börse'].startswith('HYPE'):
+            if m['_chain'] == 'HYPE' or m['Börse'].startswith('HYPE'):
                 self.mark(m, 'research-hyperliquid',
                           'Phase 2: resolve via app.hyperliquid.xyz portfolio/explorer — the importer can book '
                           'L1 perp activity as spot transfers', f'Hyperliquid ledger row; {eur_text(m)} at date', '')

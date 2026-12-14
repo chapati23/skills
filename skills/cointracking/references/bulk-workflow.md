@@ -97,8 +97,8 @@ change in CoinTracking. It also reads two optional files from `<dir>`:
   verdict before any check and leaves the matching. `Bucket` is required; any other non-empty
   field replaces the classifier's value. The pair field is authoritative even when empty: an empty pair field
   un-pairs the row and clears the old partner's back-link. A partner named by CT ID that has no
-  override of its own gets the reciprocal link and the same bucket (two overrides that name the
-  same such partner stop the run). A numeric pair field must name a row of the same export. For a
+  override of its own gets the reciprocal link and the same bucket, and keeps its own action, never
+  the override's (two overrides that name the same such partner stop the run). A numeric pair field must name a row of the same export. For a
   partner already in the book, the pair field holds a short description (wallet, type, date and
   time). The classifier prints override IDs that match no row of the export. See
   `references/overrides-example.csv` for the columns and synthetic rows of each verdict kind.

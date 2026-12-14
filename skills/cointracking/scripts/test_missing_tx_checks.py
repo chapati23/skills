@@ -266,5 +266,37 @@ class SpamAcquisitionTests(unittest.TestCase):
         self.assertIn('deletes every row of the ticker', d['Proposed action'])
 
 
+class ReviewRoundThreeTests(unittest.TestCase):
+    PAIR = [row(1101, '05.03.2025 08:12:00', 'Withdrawal', '0.35', 'TKD', '910.00', 'ETH Wallet A'),
+            row(1102, '05.03.2025 08:21:00', 'Deposit', '905.5', 'TKE', '903.20', 'BASE Wallet A')]
+
+    def test_override_action_is_not_copied_to_the_implicit_partner(self):
+        # The override gives the withdrawal a leg-specific action; the arrival keeps its own.
+        over = [['1101', 'swap-and-bridge', 'Lane 3: delete this out-leg; import the Trade and the bridge-out',
+                 'explorer action summary read', 'high', '1102']]
+        d = by_id(run(self.PAIR, overrides=over))
+        self.assertIn('delete this out-leg', d['1101']['Proposed action'])
+        self.assertEqual(d['1102']['Paired with CT ID'], '1101')
+        self.assertEqual(d['1102']['Bucket'], 'swap-and-bridge')
+        self.assertNotIn('delete', d['1102']['Proposed action'].lower())
+        self.assertIn('keep', d['1102']['Proposed action'].lower())
+
+    def test_partner_in_another_mechanical_bucket_points_to_the_override_row(self):
+        # Mechanically these rows do not pair (values differ too much), so the partner has no
+        # action of its own for the override's bucket.
+        rows = [row(1111, '06.03.2025 08:12:00', 'Withdrawal', '0.35', 'TKD', '910.00', 'ETH Wallet A'),
+                row(1112, '06.03.2025 08:21:00', 'Deposit', '300', 'TKE', '300.00', 'BASE Wallet A')]
+        over = [['1111', 'swap-and-bridge', 'Lane 3: delete this out-leg', 'explorer read', 'medium', '1112']]
+        d = by_id(run(rows, overrides=over))
+        self.assertNotIn('delete', d['1112']['Proposed action'].lower())
+        self.assertIn('CT 1111', d['1112']['Proposed action'])
+
+    def test_bracket_hype_label_is_kept_out_of_the_mechanical_checks(self):
+        rows = [row(1120 + n, f'0{n + 1}.04.2025 10:00:00', 'Deposit', '0.004', 'TKU', '0.00', 'Wallet A [hype]')
+                for n in range(3)]
+        d = by_id(run(rows))
+        self.assertEqual({r['Bucket'] for r in d.values()}, {'research-hyperliquid'})
+
+
 if __name__ == '__main__':
     unittest.main()
