@@ -7,7 +7,7 @@ When `<state>/discovery.json`, `<state>/plan.json` or `<report>` is missing,
 build `<state>` again first:
 
 1. Run the phase 1 commands, with `git switch --detach origin/<default>` in
-   place of `git switch -c`. For an empty repo, or a repo built with a
+   place of `git switch --no-track -c`. For an empty repo, or a repo built with a
    Declared stack of `docs`, pass `--declared` with `declared_stack` from
    `.github/ci-setup.json`.
 2. Run the four phase 2 commands. Make no other change.

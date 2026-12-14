@@ -118,6 +118,12 @@ const MUTATIONS = [
   ['pnpm-exec', replaceOnce('run: pnpm exec playwright install', 'run: npm exec --no -- playwright install')],
   ['gate-map-parity', replaceOnce('      - name: test baseline\n        if: ${{ !cancelled() }}\n        run: mise run test-baseline\n', '')],
   ['secrets', replaceOnce('      GH_TOKEN: ${{ github.token }}', '      ALL: ${{ toJSON(secrets) }}')],
+  // A push scans the pushed range: the flags step passes github.event.before and checks it first.
+  ['secret-scan', (t) => t.replace(/ *PUSH_BEFORE: \$\{\{ github\.event\.before \}\}\n/, '')],
+  ['secret-scan', replaceOnce('base="$PUSH_BEFORE"', 'base=""')],
+  ['secret-scan', replaceOnce('git cat-file -e "$PUSH_BEFORE^{commit}"', 'true')],
+  ['secret-scan', replaceOnce('SCAN_BASE: ${{ needs.classify.outputs.base }}', 'SCAN_BASE: ${{ github.event.before }}')],
+  ['secret-scan', (t) => t.replace(/ *env:\n *SCAN_BASE: \$\{\{ needs\.classify\.outputs\.base \}\}\n/, '')],
 ];
 
 for (const [rule, edit] of MUTATIONS) {
@@ -125,6 +131,12 @@ for (const [rule, edit] of MUTATIONS) {
     assert.ok(rulesAfter(edit).includes(rule));
   });
 }
+
+test('private layout: the check job scans with the base of its own flags step', () => {
+  const opts = { shape: 'python', layout: 'private-compact' };
+  assert.deepEqual(rulesAfter(replaceOnce('SCAN_BASE: ${{ steps.flags.outputs.base }}', 'SCAN_BASE: ""'), opts), ['secret-scan']);
+  assert.deepEqual(rulesAfter(replaceOnce('base="$PUSH_BEFORE"', 'base=""'), opts), ['secret-scan']);
+});
 
 test('python: the uv cache prune follows the cache-save rules', () => {
   const opts = { shape: 'python' };

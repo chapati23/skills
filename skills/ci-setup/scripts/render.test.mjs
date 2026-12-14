@@ -399,6 +399,10 @@ describe('render: empty repo', async () => {
     assert.equal(p.report.dormant_stack, true);
     assert.deepEqual(p.report.dev_dependencies, []);
     assert.ok(p.report.decisions.some((x) => x.key === 'dormant_stack' && /no root pyproject\.toml/.test(x.value)));
+    // No project yet: the dormant_stack decision says to pin the Python version later, with no needs_review flag.
+    assert.ok(!p.report.decisions.some((x) => x.key === 'python_version'));
+    assert.match(p.report.decisions.find((x) => x.key === 'dormant_stack').value, /uv python pin/);
+    assert.ok(!p.report.decisions.find((x) => x.key === 'dormant_stack').needs_review);
     assert.match(p.read('mise.toml'), /uv sync --locked/);
   });
 });
@@ -1197,6 +1201,16 @@ describe('render: an existing .gitignore that lacks the test-output entries (F43
     // The TypeScript shape does not ask for them.
     assert.deepEqual(gitignoreEntries('typescript'), GITIGNORE_ENTRIES);
   });
+  test('only a shape with an e2e job asks for the Playwright outputs', async () => {
+    const files = { 'pyproject.toml': '[project]\nname = "demo"\nrequires-python = ">=3.12"\n', 'uv.lock': uvLock('demo') };
+    const ask = async (disc, repoFiles = {}) => (await run(disc, [], { repoFiles: { ...repoFiles, '.gitignore': 'node_modules/\n' } }))
+      .report.decisions.find((x) => x.key === '.gitignore')?.value ?? '';
+    for (const [shape, value] of [['python', await ask(discovery({ shape: 'python' }), files)], ['docs-repo', await ask(discovery({ shape: 'docs-repo' }))]]) {
+      assert.match(value, /lacks reports\/, \.claude\/worktrees\//, shape);
+      assert.doesNotMatch(value, /test-results|playwright-report/, shape);
+    }
+    assert.match(await ask(discovery()), /test-results\/, playwright-report\//, 'typescript has the e2e job');
+  });
 });
 
 describe('render: a re-run on a repo whose recorded stack differs (stack_migration)', async () => {
@@ -1550,6 +1564,27 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
     const scan = runTask(commands, repo.dir, { SCAN_BASE: base });
     assert.equal(scan.status, 1, scan.output);
     assert.match(scan.output, /leaks found: 1/);
+  });
+
+  // A push passes its previous head as SCAN_BASE (the classify step): a token that the pushed
+  // range adds and removes again is found; the tree scan without a base does not see it.
+  test('a token added and removed inside the pushed range fails the range scan, not the tree scan (skips without gitleaks)', (t) => {
+    if (!toolOnPath('gitleaks', ['version'])) { t.skip('gitleaks is not on PATH'); return; }
+    const commands = miseTaskRun(shapes.typescript.read('mise.toml') ?? '', 'secrets');
+    const repo = taskRepo();
+    repo.put('a.txt', 'one\n');
+    repo.git('add', 'a.txt');
+    repo.git('commit', '-q', '-m', 'one');
+    const before = repo.git('rev-parse', 'HEAD');
+    repo.put('a.txt', `one\ntoken = "${fakeGithubToken()}"\n`);
+    repo.git('commit', '-q', '-a', '-m', 'add');
+    repo.put('a.txt', 'one\n');
+    repo.git('commit', '-q', '-a', '-m', 'remove');
+    const range = runTask(commands, repo.dir, { SCAN_BASE: before });
+    assert.equal(range.status, 1, range.output);
+    assert.match(range.output, /leaks found: 1/);
+    const tree = runTask(commands, repo.dir, {});
+    assert.equal(tree.status, 0, tree.output);
   });
 });
 

@@ -477,6 +477,16 @@ function pythonFacts(root, files, warnings) {
   };
 }
 
+// A Python test file that pytest collects by default (test_*.py, *_test.py) or a conftest.py.
+const PY_TEST_FILE = /(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/;
+
+// True when a Python test file applies the pytest marker integration: pytest.mark.integration,
+// or mark.integration after `from pytest import mark`. A marker that the config only registers
+// does not count. The test tasks split the tests on this marker.
+function pythonIntegrationMarker(root, files) {
+  return files.some((f) => PY_TEST_FILE.test(f) && /\bmark\.integration\b/.test(readText(root, f) || ''));
+}
+
 function languagesOf(files, code) {
   const langs = new Set(code);
   if (files.some(isMarkdown)) langs.add('markdown');
@@ -511,7 +521,8 @@ export function extractFacts(root, tree, detected, warnings, declaredStack = [])
     has_shell: files.some(isShell),
     skills: files.filter((f) => baseName(f) === 'SKILL.md'),
     workspace: files.includes('pnpm-workspace.yaml') || Boolean(pkg && pkg.workspaces) || uvWorkspace,
-    integration_tests: files.some((f) => f.startsWith('tests/integration/') || /\.int\.test\.[cm]?[jt]sx?$/.test(f)),
+    integration_tests: files.some((f) => f.startsWith('tests/integration/') || /\.int\.test\.[cm]?[jt]sx?$/.test(f))
+      || (isPy && pythonIntegrationMarker(root, files)),
     renovate: files.some((f) => /^(renovate\.json5?|\.renovaterc(\.json5?)?|\.github\/renovate\.json5?)$/.test(f)),
   };
 }
@@ -803,8 +814,9 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
   // The stop names the docs option only while the repo is not built from it. An earlier stop
   // rule (archived, existing-ci, edited-owned-file) hides it: --declared docs does not clear those.
   const offerDocs = docsFallback && shape !== 'docs-repo';
-  // A repo with no commits has no default branch yet (GitHub reports null). The bootstrap
-  // commit in phase 7 creates it, so the workflows target that branch name.
+  // A repo with no commits has no branch yet. GitHub may still report a default branch name:
+  // a live run on 2026-12-14 got "main" for such a repo. When it reports none (null), the
+  // workflows target "main", the branch that the bootstrap commit in phase 7 creates.
   const repo = { ...facts.repo, plan: facts.plan || 'unknown', empty: Boolean(facts.empty) };
   if (repo.empty && !repo.default_branch) {
     repo.default_branch = EMPTY_REPO_DEFAULT_BRANCH;

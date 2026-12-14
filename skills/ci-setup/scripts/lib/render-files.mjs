@@ -594,7 +594,8 @@ function renderPythonMise(ctx, common) {
   const uvRun = `uv run --locked ${select}`;
   ctx.decisions.push({ key: 'tests_empty', value: 'both test tasks pass when pytest collects no test (exit code 5): a repo with no tests yet passes the Gate; once seeded, test-baseline min_tests fails when tests are deleted', source: 'judgment' });
   ctx.decisions.push({ key: 'integration_marker', value: 'test-integration runs the tests marked integration (pytest -m integration) and test runs the rest; register the marker in the pytest config (markers = ["integration: ..."]) so that a strict-markers run accepts it', source: 'settled' });
-  if (!ctx.existing.has('.python-version')) {
+  // A dormant stack has no project yet: the dormant_stack decision says to pin the version later.
+  if (!ctx.existing.has('.python-version') && !isDormantStack(ctx)) {
     ctx.decisions.push({ key: 'python_version', value: 'the repo has no .python-version: uv picks the newest managed Python that requires-python allows, so the Gate and CI can run different versions; commit one with uv python pin <version>', source: 'detected', needs_review: true });
   }
   if (ctx.facts.workspace) {
@@ -789,7 +790,10 @@ export function renderRepoFiles({ discovery, versions, options = {} }) {
   const dormant = isDormantStack(ctx);
   if (dormant) {
     const manifest = ctx.stack === 'python' ? 'pyproject.toml' : 'package.json';
-    ctx.decisions.push({ key: 'dormant_stack', value: `no root ${manifest}: dev_dependencies is empty and setup installs nothing; the code and deps jobs start when the user adds ${manifest} and the dev tools`, source: 'detected' });
+    const pin = ctx.stack === 'python' && !ctx.existing.has('.python-version')
+      ? '; when the project exists, commit .python-version with uv python pin <version>, or the Gate and CI can run different Python versions'
+      : '';
+    ctx.decisions.push({ key: 'dormant_stack', value: `no root ${manifest}: dev_dependencies is empty and setup installs nothing; the code and deps jobs start when the user adds ${manifest} and the dev tools${pin}`, source: 'detected' });
   }
   const devDeps = devDependencies(ctx);
   return {

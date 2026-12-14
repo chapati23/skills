@@ -14,7 +14,7 @@ The skill pushes one fault commit at a time and waits for its run to finish befo
 - a lint error: `lint` and `ci-ok` fail
 - a failing test: `test` and `ci-ok` fail
 - a docs-only change: code jobs skip and `ci-ok` passes
-- a workflow touch (owner session only): every job runs and passes
+- a workflow touch (owner session only): every enabled job passes
 
 Each commit reverts the fault before it.
 

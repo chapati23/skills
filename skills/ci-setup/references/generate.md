@@ -44,6 +44,16 @@ This file holds the steps of SKILL.md phase 4 ("4. Generate").
    ```
    mise lock --platform linux-x64,<local platform>
    ```
+   The seeded `mise.toml` sets `lockfile = true`. So when step 3 ran
+   `mise exec`, mise already installed the tools and wrote `mise.lock` and
+   the sidecars below, with an entry for every platform that mise knows. This
+   step then rewrites `mise.lock` and keeps those entries. The committed
+   `mise.lock` then covers all of them, not only the two platforms that the
+   command names. On 2026-12-14 that was `linux-arm64`, `linux-arm64-musl`,
+   `linux-x64`, `linux-x64-musl`, `macos-arm64`, `macos-x64` and
+   `windows-x64`. When step 3 ran nothing (a dormant stack, or no dev
+   dependencies), this step writes the first `mise.lock`; which platforms it
+   then holds was not checked live. CI reads the `linux-x64` entry.
    For each npm tool (`npm:markdownlint-cli2` in every repo) `mise lock` also
    writes a sidecar lockfile under `.mise/locks/<tool>/<version>/`. CI runs
    `mise install --locked`, which fails without it ("dependency sidecar ...: No

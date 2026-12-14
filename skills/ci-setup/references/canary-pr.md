@@ -19,13 +19,19 @@ node <skill>/scripts/canary.mjs assert --case <id> --pr <n> --render-report <rep
   or from `<state>/canary.json`.
 - Not run: `start` exits 0 with `not_run: true` and prints
   `case <id>: not run (unproven): <reason>` when a case cannot prove anything.
-  Cases `b`, `d` and `f` do not run while `jobs.forced_off_flags` holds
+  Cases `b` and `d` do not run while `jobs.forced_off_flags` holds
   `code`. Case `d` also does not run without a Vitest, Jest or pytest runner. Skip
   `wait` and `assert` for that case. Report it as not run (unproven), never as
   passed.
 - A job whose flag is in `jobs.forced_off_flags`, or that `jobs.unproven`
   lists, must skip in every case. For example, `e2e` runs only when discover
   found a Playwright config.
+- Case `f` (workflow touch) runs also while `code` is forced off (a
+  dormant stack: no stack files yet). It then proves the `workflows` job;
+  the code jobs and the `check:stack` step skip.
+- Each case expects what the Classifier does for its files. `assert` accepts
+  no skip where a case expects `pass`: in case `a` (a source file) the
+  `workflows` job skips, and the case expects that skip.
 - `wait` runs for at most 540 seconds. Exit 0: every run of the case head
   finished. Exit 3: a run still runs, or no run has started yet and the first
   600 seconds are not over; call `wait` again. Do not push the next case
@@ -34,6 +40,13 @@ node <skill>/scripts/canary.mjs assert --case <id> --pr <n> --render-report <rep
   merge conflict, its head moved, or no run appeared within 600 seconds of the
   first `wait`, whatever `--timeout` each call has). Do not call `wait` again.
   That stops the run.
+- A failed read of the runs (`gh run list` or `gh run view` fails, for
+  example on a network error) is not `no_run`. `wait` reads again every
+  `--interval` seconds. When its `--timeout` ends first, it exits 3 with
+  `read_error` and prints `cannot read the runs (...); call wait again`: call
+  `wait` again. The time counts from the first failed read, across calls. When
+  every read failed for 600 seconds, `wait` exits 1 with `read_error`. That
+  stops the run: report the error.
 - Case `f` (workflow touch) needs `--owner-session`.
 - Clean up on every exit path, also after a failure:
   `node <skill>/scripts/canary.mjs cleanup --all --repo <o/r> --state <state>/canary.json`.

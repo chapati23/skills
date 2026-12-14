@@ -168,7 +168,7 @@ phase. Then:
 2. Keep the settings that a successful `apply` wrote. Do not roll them back.
    The ruleset stays disabled. When `apply` itself exits 1, it has already
    restored the steps it wrote. Run `settings.mjs rollback` once, and only
-   when its `not_rolled_back` list is not empty (phase 7).
+   when its `not_rolled_back` list is not empty. To go on, see `references/settings-apply.md`.
 3. When the Setup PR does not exist yet, leave the local clone as "Leave the
    clone clean" below says.
 4. Go to phase 10 and report the phase, the command and its result.
@@ -227,13 +227,13 @@ Prepare one commit for discover, render and the copy to read:
 mkdir -p <state>
 git fetch origin
 git status --porcelain
-git switch -c ci-setup/setup origin/<default>
+git switch --no-track -c ci-setup/setup origin/<default>   # no upstream: phase 8 refuses a tracking branch
 node <skill>/scripts/discover.mjs --repo-dir . --online --repo <o/r> --facts-out <state>/facts.json --out <state>/discovery.json
 ```
 
 - `git status --porcelain` must print nothing. A dirty tree stops the run.
 - `git switch` fails when `ci-setup/setup` already exists, for example from an
-  unmerged Setup PR. That stops the run.
+  unmerged Setup PR or a stop in phase 7. That stops the run.
 - A repo with no commits has no `origin/<default>`
   (`git ls-remote --heads origin` prints nothing). Run
   `git switch --orphan ci-setup/setup` instead.

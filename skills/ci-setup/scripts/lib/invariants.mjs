@@ -43,6 +43,10 @@ const NODE_TOOLS = ['biome', 'tsc', 'vitest', 'playwright', 'knip', 'publint', '
 const PYTHON_TOOLS = ['ruff', 'mypy', 'pytest', 'pyright', 'basedpyright', 'pyrefly', 'ty', 'pip-audit'];
 const SEMVER_TAG = /^v\d+\.\d+\.\d+$/;
 const TRUSTED_IF = "github.event_name == 'pull_request'";
+// The secret scan base: the flags step passes the push's previous head in this env entry and
+// checks it before it uses it; the scan steps read the step's `base` output.
+const PUSH_BEFORE_ENV = '${{ github.event.before }}';
+const SCAN_BASE_SOURCES = [/^\$\{\{ needs\.[a-z-]+\.outputs\.base \}\}$/, /^\$\{\{ steps\.flags\.outputs\.base \}\}$/];
 
 function isWorkflowPath(p) {
   return /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p);
@@ -224,6 +228,10 @@ function checkSteps(file, id, job, ctx, err) {
     if (uses.startsWith('./')) checkLocalAction(file, label, uses, ctx, err);
     const tasks = miseTasks(run);
     for (const t of tasks) ctx.tasks.add(t);
+    if (step?.id === 'flags' && /classify\.mjs --stdin/.test(run)) checkScanBase(file, label, step, err);
+    if (tasks.some((t) => ctx.secretTasks.has(t)) && !SCAN_BASE_SOURCES.some((re) => re.test(String(step?.env?.SCAN_BASE ?? '')))) {
+      err('secret-scan', file, `${label} runs the secret scan without SCAN_BASE from the flags step's base output`);
+    }
     if (tasks.some((t) => t === 'install' || t === 'check:stack')) {
       // Every toolchain-install step needs a guard on a flag that the Classifier's
       // `requires` rule forces false while the stack has no files: `code`, or `e2e`
@@ -243,6 +251,16 @@ function checkSteps(file, id, job, ctx, err) {
     if (pm && pm[1] !== ctx.pmExec) {
       err('pnpm-exec', file, `${label} runs "${pm[1]}", but this repo's package manager runs tools through "${ctx.pmExec}"`);
     }
+  }
+}
+
+// On a push the flags step must give the scan the push's previous head as base, and only when
+// it is a commit of the checkout (a push that creates the branch sends all zeros).
+function checkScanBase(file, label, step, err) {
+  const run = String(step.run ?? '');
+  if (step.env?.PUSH_BEFORE !== PUSH_BEFORE_ENV) err('secret-scan', file, `${label} must set env PUSH_BEFORE to ${PUSH_BEFORE_ENV}`);
+  if (!run.includes('git cat-file -e "$PUSH_BEFORE^{commit}"') || !run.includes('base="$PUSH_BEFORE"')) {
+    err('secret-scan', file, `${label} must use PUSH_BEFORE as the scan base on a push, after git cat-file -e proves it is a commit`);
   }
 }
 
@@ -340,6 +358,8 @@ export function checkInvariants({ files, discovery, options = {} }) {
   const ctx = {
     files, saves: [], extInstalls: [], extVerifies: [], tasks: new Set(), ciTasks: new Set(),
     saveJob: layout === LAYOUTS.PRIVATE ? 'check' : 'lint',
+    // The mise tasks that run the secret scan: secrets, and each aggregate that includes it.
+    secretTasks: new Set(['secrets', ...(stack ? Object.entries(aggregateTasks(stack)).filter(([, ts]) => ts.includes('secrets')).map(([t]) => t) : [])]),
     pmExec: EXEC_PREFIX[discovery?.facts?.package_manager] ?? EXEC_PREFIX.pnpm,
   };
   const ciOkFiles = [];

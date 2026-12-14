@@ -188,7 +188,7 @@ const SUPPORTED = [
   { id: 'ts-npm-public', fixture: 'ts-npm-lib', facts: 'public-free', stack: 'typescript', layout: 'public-parallel', src: 'src/ci-setup-probe.ts' },
   { id: 'docs-public', fixture: 'docs-repo', facts: 'public-free', stack: 'docs-repo', layout: 'public-parallel', src: 'scripts/ci-setup-probe.sh' },
   { id: 'empty-declared-ts', fixture: 'empty-readme', facts: 'public-free', declared: 'typescript', stack: 'typescript', layout: 'public-parallel', src: null },
-  // No commits: GitHub reports default_branch null; the bootstrap commit creates "main".
+  // No commits, and GitHub reports default_branch null (the fallback); the bootstrap commit creates "main".
   { id: 'no-commits-declared-ts', fixture: 'empty-repo', facts: 'no-commits', declared: 'typescript', stack: 'typescript', layout: 'public-parallel', src: null },
   { id: 'ts-pnpm-private', fixture: 'ts-pnpm-app', facts: 'private-free', stack: 'typescript', layout: 'private-compact', src: 'src/ci-setup-probe.ts' },
   { id: 'docs-private', fixture: 'docs-repo', facts: 'private-free', stack: 'docs-repo', layout: 'private-compact', src: 'scripts/ci-setup-probe.sh' },

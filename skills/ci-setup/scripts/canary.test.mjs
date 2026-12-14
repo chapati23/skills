@@ -7,11 +7,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JOBS, LAYOUTS } from './lib/constants.mjs';
 import { TEXT_EDIT_CHECK } from './lib/render-workflows.mjs';
-import { makeGh } from './lib/gh.mjs';
+import { GhError, makeGh } from './lib/gh.mjs';
 import { buildCase, caseIds, caseIdsFor, compareBuckets, OUT_OF_SLICE } from './lib/canary-cases.mjs';
 import {
   assertCase, checksFromRenderReport, cleanup, CANARY_TITLE, BODY_FILE, DEFAULT_TIMEOUT_SEC, makeGit, NO_RUN_TIMEOUT_SEC,
-  PreconditionError, saveState, loadState, startCase, waitCase,
+  PreconditionError, READ_FAILURE_LIMIT_SEC, saveState, loadState, startCase, waitCase,
 } from './canary.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -366,7 +366,7 @@ test('the CLI rejects an unknown option with a usage error', (t) => {
   assert.equal(fake.calls().length, 0);
 });
 
-test('start skips the code cases while code is forced off and expects forced-off jobs to skip', (t) => {
+test('start skips the code cases b and d while code is forced off and expects forced-off jobs to skip', (t) => {
   const dir = tmp(t);
   const { env, origin, work } = makeRepos(dir);
   fs.writeFileSync(path.join(work, '.git/hooks/pre-push'), '#!/bin/sh\nexit 0\n');
@@ -379,7 +379,7 @@ test('start skips the code cases while code is forced off and expects forced-off
     '--shape', 'typescript', '--layout', LAYOUTS.PUBLIC, '--tests', 'vitest',
     '--render-report', renderReport(dir, { forced: ['code', 'deps', 'e2e'], unproven: ['test', 'e2e'] })];
   const e = { ...env, ...fake.env };
-  for (const id of ['b', 'd', 'f']) {
+  for (const id of ['b', 'd']) {
     const r = cli([...base, '--case', id, '--owner-session'], e);
     assert.equal(r.code, 0, JSON.stringify(r.out));
     assert.equal(r.out.not_run, true);
@@ -619,6 +619,70 @@ test('wait --timeout 0 on a fresh case returns no_run only 600 s after the first
   assert.match(late.no_run, /no run within 600 s of the first wait/);
 });
 
+test('a failed read of the runs is not no_run: wait reads again, returns 3, and ends with 1 after 600 s of failed reads', (t) => {
+  const sha = 'a'.repeat(40);
+  const dir = tmp(t);
+  const state = writeState(dir, { sha });
+  let failing = 2;
+  const gh = makeGh({ run: (args) => {
+    const s = args.slice(0, 2).join(' ');
+    if (s === 'run list') {
+      if (failing > 0) { failing--; return { status: 1, stdout: '', stderr: 'proxyconnect tcp: i/o timeout' }; }
+      return { status: 0, ...runsJson(sha, 'completed', 'success'), stderr: '' };
+    }
+    if (s === 'run view') return { status: 0, stdout: JSON.stringify({ jobs: [] }), stderr: '' };
+    throw new Error('unexpected ' + args.join(' '));
+  } });
+  let now = 0;
+  const step = { clock: () => now, sleep: (ms) => { now += ms; } };
+  // Two failed reads inside one call: the call reads again and ends with the finished run.
+  const ok = waitCase({ gh, statePath: state, timeoutSec: 60, intervalSec: 15, ...step });
+  assert.equal(ok.code, 0, JSON.stringify(ok));
+  assert.equal(loadState(state).canaries[0].cases[0].read_failing_since_ms, undefined);
+
+  // Reads that keep failing: each call returns 3 (call again), never no_run, until 600 s of failed reads.
+  const dir2 = tmp(t);
+  const state2 = writeState(dir2, { sha });
+  const down = makeGh({ run: () => ({ status: 1, stdout: '', stderr: 'proxyconnect tcp: i/o timeout' }) });
+  now = 0;
+  const first = waitCase({ gh: down, statePath: state2, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step });
+  assert.equal(first.code, 3, JSON.stringify(first));
+  assert.match(first.read_error, /gh run list failed: proxyconnect/);
+  assert.equal(first.no_run, undefined);
+  assert.notEqual(loadState(state2).canaries[0].cases[0].state, 'no-run');
+  const second = waitCase({ gh: down, statePath: state2, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step });
+  assert.equal(second.code, 1, JSON.stringify(second));
+  assert.match(second.read_error, /failed for 600 s/);
+  assert.equal(now, READ_FAILURE_LIMIT_SEC * 1000);
+  assert.equal(second.no_run, undefined);
+
+  // The CLI: a failed gh run list exits 3, not 1.
+  const fake = fakeGhSetup(dir, [{ match: ['run', 'list'], code: 1, stderr: 'gh: connection reset' }]);
+  const c = cli(['wait', '--state', writeState(tmp(t), { sha }), '--timeout', '0'], { ...gitEnv(dir), ...fake.env });
+  assert.equal(c.code, 3, JSON.stringify(c));
+  assert.match(c.out.read_error, /connection reset/);
+});
+
+test('a gh pr view that throws while no run exists is not a failure: wait returns 3, then no_run at the deadline', (t) => {
+  const sha = 'a'.repeat(40);
+  const dir = tmp(t);
+  const state = writeState(dir, { sha });
+  const gh = makeGh({ run: (args) => {
+    const s = args.slice(0, 2).join(' ');
+    if (s === 'run list') return { status: 0, stdout: '[]', stderr: '' };
+    if (s === 'pr view') throw new GhError('gh pr view 7 --repo o/r timed out after 60000 ms', { args, timedOut: true });
+    throw new Error('unexpected ' + args.join(' '));
+  } });
+  let now = 0;
+  const step = { clock: () => now, sleep: (ms) => { now += ms; } };
+  const first = waitCase({ gh, statePath: state, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step });
+  assert.equal(first.code, 3, JSON.stringify(first));
+  assert.equal(first.no_run, undefined);
+  const second = waitCase({ gh, statePath: state, timeoutSec: DEFAULT_TIMEOUT_SEC, intervalSec: 15, ...step });
+  assert.equal(second.code, 1);
+  assert.match(second.no_run, /no run within 600 s/);
+});
+
 // A fake gh that answers pr view, run list and pr checks for an assert call.
 // `jobs` answers `gh run view`; by default every expected step has its expected conclusion.
 function jobsFor(built, override = {}) {
@@ -692,15 +756,20 @@ for (const shape of ['typescript', 'docs-repo', 'python']) {
   }
 }
 
-test('assert accepts a skip for a skippable job, but not for a job the case must run', (t) => {
+test('assert accepts no skip where the case expects pass', (t) => {
   const dir = tmp(t);
   const sha = 'd'.repeat(40);
   const clean = buildCase('a', { shape: 'typescript', layout: LAYOUTS.PUBLIC });
   const s1 = writeState(dir, { caseId: 'a', sha });
-  const skipped = { ...clean.expect, e2e: 'skipping', workflows: 'skipping' };
-  assert.equal(assertCase({ gh: assertGh({ sha, checks: checksFrom(skipped), runs: okRuns(sha) }), statePath: s1, caseId: 'a', pr: 7 }).code, 0);
-  const lintSkipped = { ...clean.expect, lint: 'skipping' };
-  assert.equal(assertCase({ gh: assertGh({ sha, checks: checksFrom(lintSkipped), runs: okRuns(sha) }), statePath: s1, caseId: 'a', pr: 7 }).code, 1);
+  const assertA = (buckets) => assertCase({ gh: assertGh({ sha, checks: checksFrom(buckets), runs: okRuns(sha) }), statePath: s1, caseId: 'a', pr: 7 });
+  // A source change sets no workflows flag: the Classifier skips the workflows job.
+  assert.equal(clean.expect.workflows, 'skipping');
+  assert.equal(assertA(clean.expect).code, 0);
+  const e2eSkipped = assertA({ ...clean.expect, e2e: 'skipping' });
+  assert.equal(e2eSkipped.code, 1);
+  assert.deepEqual(e2eSkipped.results.filter((x) => !x.ok).map((x) => x.job), ['e2e']);
+  assert.equal(assertA({ ...clean.expect, workflows: 'pass' }).code, 1, 'a workflows run on a source change is a Classifier fault');
+  assert.equal(assertA({ ...clean.expect, lint: 'skipping' }).code, 1);
 
   const touch = buildCase('f', { shape: 'typescript', layout: LAYOUTS.PUBLIC });
   const s2 = writeState(dir, { caseId: 'f', sha });
@@ -972,9 +1041,24 @@ test('cases: slice-1 ids, shapes and expectations per layout', () => {
   const unknownD = buildCase('d', { shape: 'typescript', layout: LAYOUTS.PUBLIC });
   assert.match(unknownD.notRun, /no known test runner/);
   assert.deepEqual(unknownD.changes, []);
-  for (const id of ['b', 'd', 'f']) {
+  for (const id of ['b', 'd']) {
     assert.match(buildCase(id, { shape: 'typescript', layout: LAYOUTS.PRIVATE, testRunner: 'vitest', forcedOffFlags: ['code'] }).notRun, /code flag off/);
   }
+  // Case a: a source change skips the workflows job in every shape.
+  for (const shape of ['typescript', 'docs-repo', 'python']) assert.equal(buildCase('a', { shape, layout: LAYOUTS.PUBLIC }).expect.workflows, 'skipping', shape);
+  // Case f proves the workflows job in a dormant stack too: the code jobs and the steps that
+  // need the code flag skip.
+  const steps = (b) => b.expectSteps.map((s) => `${s.job}/${s.step}/${s.conclusion}`);
+  const dormant = { forcedOffFlags: ['code', 'e2e', 'deps'] };
+  const fPub = buildCase('f', { shape: 'python', layout: LAYOUTS.PUBLIC, ...dormant });
+  assert.equal(fPub.notRun, null);
+  assert.deepEqual(fPub.expect, { classify: 'pass', lint: 'pass', test: 'skipping', workflows: 'pass', 'ci-ok': 'pass' });
+  assert.deepEqual(steps(fPub), ['workflows/workflow lint/success']);
+  const fPriv = buildCase('f', { shape: 'typescript', layout: LAYOUTS.PRIVATE, ...dormant });
+  assert.equal(fPriv.notRun, null);
+  assert.deepEqual(fPriv.expect, { check: 'pass', e2e: 'skipping', 'ci-ok': 'pass' });
+  assert.deepEqual(steps(fPriv), ['check/check:base/success']);
+  assert.deepEqual(steps(buildCase('f', { shape: 'typescript', layout: LAYOUTS.PRIVATE })), ['check/check:base/success', 'check/check:stack/success']);
   assert.equal(buildCase('b', { shape: 'docs-repo', layout: LAYOUTS.PUBLIC, forcedOffFlags: ['code'] }).notRun !== null, true);
   const noE2e = buildCase('f', { shape: 'typescript', layout: LAYOUTS.PUBLIC, jobs: ['classify', 'lint', 'test', 'workflows', 'ci-ok'] });
   assert.ok(!('e2e' in noE2e.expect));
