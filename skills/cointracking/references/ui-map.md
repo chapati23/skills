@@ -1,0 +1,299 @@
+# CoinTracking UI map (German interface)
+
+Read this file before you search, filter, edit, insert, mark as spam or delete in the CoinTracking
+web UI. The per-row resolution procedure is in
+[`references/missing-transactions.md`](missing-transactions.md). The shared safety rules in
+`SKILL.md` apply to every action here: a backup before any destructive bulk edit, and an explicit
+confirmation that names each affected row by trade ID plus import source.
+
+The method was observed on the German UI, so the labels are German. "English UI" marks an English
+label that this skill's other references give (mainly [`references/german-reporting.md`](german-reporting.md));
+other words in parentheses translate the meaning only, and their English UI label was not verified.
+
+## Pages
+
+| Purpose | URL | German navigation |
+|---|---|---|
+| Missing transactions report | `https://cointracking.info/missing_transactions.php` | Analyse → Fehlende Transaktionen |
+| Transaction list (search and edit) | `https://cointracking.info/enter_coins.php` | Transaktionen |
+| Trade list (alternate view, expandable rows) | `https://cointracking.info/trades.php` | Trade Liste |
+| Dashboard | `https://cointracking.info/dashboard` | Dashboard |
+| Trades backup and restore | `https://cointracking.info/backup_trades.php` | Not verified |
+
+`SKILL.md` gives the English paths `Reports -> Checks -> Missing Transactions` and
+`Account -> Trades Backup`; that they are the same menus was not verified, so rely on the URLs.
+
+Both lists search the same data. Make changes on `enter_coins.php` (checkbox and **Editieren**).
+`trades.php` expands a row into a detail panel (Buy, Sell, Fee, Trade ID, Trade Date, Trade Added
+On) for reading one full record without editing it.
+
+Work with two tabs: read the missing-transactions list once into memory, then drive the
+transaction search tab per entry.
+
+## Missing-transactions filters
+
+A row of dropdowns sits above the table. These are the recommended defaults. They accept a few false
+positives in exchange for precision.
+
+| Control | Value to set | Meaning |
+|---|---|---|
+| Currency scope | `Alle Währungen außer FIAT` | All currencies except fiat |
+| Exchange matching | `Gleiche Börsen matchen` | Also match within the same exchange |
+| `Genauigkeit des Betrages` | `95%` | Amount accuracy |
+| `Zeitgenauigkeit` | `Moderat (-24h \| +48h)` | Time accuracy |
+| Match filter | `Alle 100% Treffer ausblenden` | Hide all 100% matches |
+
+When you compare these times with explorer times, allow for the timezone offset ("Timezone Gotcha"
+in [`references/german-reporting.md`](german-reporting.md)).
+
+Other controls: **Suchen** (search box), **Export** (CSV of the current filtered view; prefer it to
+scraping), the page-size control (raise it to 100), and sortable column headers.
+
+Columns as shown: `Type` · `Amount` · `Cur.` · `Fee` · `Fee Cur.` · `Wert in EUR` · `Börse` ·
+`Trade Gruppe` · `Kommentar` · `Trade ID` · `Datum` · `Treffer`. The value column carries the
+account's reporting currency; `Wert in EUR` is the EUR case. Sort ascending on **Datum** to work
+oldest first.
+
+**Alle 90-100% Treffer ausblenden** also hides near-matches and leaves entries with no plausible
+counterpart. Use it for a first pass on a long backlog, then switch back: the 90-99% band is where
+fee-difference and timestamp-drift pairs hide.
+
+The footer `Treffer: Exakt: … | Hoch: … | Mittel: … | Niedrig: … | Kein Treffer: …` breaks the book
+down by match quality. **Kein Treffer** (no match) is the real size of the job; most others resolve
+once mislabelled pairs are corrected.
+
+**Search by amount, not by date.** The search box accepts a partial amount (`250 usdc`), which is far
+more distinctive than a timestamp when you look for the far leg of a transfer. It is also the
+quickest check that a fix landed: reload, search the amount again, and expect no hits.
+
+## Search box
+
+Observed in practice: the plain search box on `enter_coins.php` finds a row by its full trade ID or
+by a fragment of the transaction hash. The hash fragment is the more useful query, because it also
+finds a leg that was imported under a different ID.
+
+It does not always work: some imports use IDs that are not hashes, and a transaction CSV export may
+not include trade IDs ([`references/doc-index.md`](doc-index.md), "Backup And Export"). An empty
+result does not prove the row is missing: search with **Erweiterte Suche** by date, exchange,
+currency, type and amount, as "CoinTracking UI Search Constraints" in
+[`references/classification.md`](classification.md) describes. Verify the behaviour on the live page.
+
+## Erweiterte Suche (English UI: Advanced Search)
+
+The plain search box scans all columns at once; it cannot answer "what else happened on this ledger
+that day". **Erweiterte Suche** opens per-column search boxes, each with a **Smart / RegEx** toggle:
+
+`Type` · `Buy` · `Cur.` · `Sell` · `Cur.` · `Fee` · `Cur.` · `Exchange` · `Group` · `Comment` ·
+`Trade ID` · `Imported From` · `Add Date` · `Date`
+
+Use it to find the counterpart leg of a failed match. Useful combinations (example values):
+
+- `Date` = `07.06.2024` and `Exchange` = `OP`: everything on one chain's ledgers on one day.
+- `Cur.` = `WBTC` and `Exchange` = `OP`: does this wallet hold this token at all? Run this check
+  before you relabel a currency, so that a fix for one mismatch does not create another.
+- `Date` = `2024` and `Cur.` = `WBTC`: widen to a year when the day yields nothing.
+- RegEx mode on `Type` for alternatives, for example `Einzahlung|Auszahlung`.
+
+Partial dates work (`07.06.`, then the year). **Erweiterte Suche schließen** closes the row. Search
+`Hinzugefügt am` (Add Date) to isolate everything one importer backfilled in one run.
+
+## Inline editing
+
+With **Inline Bearbeitung: An** (bottom control bar), a click on a cell opens a popup with that field
+and an **Update** button (`Anzahl:` for an amount, `Datum der Transaktion:` with a date and time
+picker). Most transfer-pair fixes are such single-field corrections, and this is faster than the
+full dialog.
+
+## Adding a wallet importer for a chain
+
+Go to `Imports` and search the chain name. The form is at
+`https://cointracking.info/import/<chain>_address/`. Coverage is broad and includes small L2s, so
+check here before you conclude that a chain cannot be imported.
+
+| Field | Notes |
+|---|---|
+| **Wallet-Adresse** | Public address only. The page states that it grants no access to assets. |
+| **Check your … transactions** | `automatisch (1x/Tag)` (daily) or `manuell`. Automatic is the default and keeps the chain from drifting again. |
+| Direction | `Eingehende und ausgehende Transaktionen importieren` (both), or incoming or outgoing only. |
+| **Importiere eingehende / ausgehende Transaktionen als** | Defaults `Einzahlung` / `Auszahlung` (English UI: Deposit / Withdrawal). Correct for a plain wallet. |
+| **Börsenname** (optional) | Defaults to `<CHAIN> Transactions`. Set it to the account's existing convention, for example `<CHAIN> Wallet A`, so the new ledger sorts with the others. |
+| **Label**, **Start-Datum** (optional) | The start date limits how far back the import reaches. See "How to Set a Start Date" in [`references/doc-index.md`](doc-index.md). |
+| Email toggle | Sends a notice for each detected transfer. |
+
+Then click **Wallet importieren**. A banner tracks progress (`Transaktionen werden importiert von …`,
+then `Import abgeschlossen!`); see "Running imports discard open dialogs". Check the list again when
+it finishes: a whole cluster of entries often resolves at once.
+
+## Editing a transaction
+
+1. On `enter_coins.php`, enter the trade ID or the transaction hash in the search box and press
+   Enter. Use **Erweiterte Suche** when you need to filter by column (see "Search box").
+2. Tick the checkbox at the left of the matching row.
+3. Click **Editieren**. The **Transaktion bearbeiten** dialog opens.
+4. Set **Typ der Transaktion** from the dropdown (see "The transaction-type grid").
+5. If needed, set **Datum der Transaktion**, **Anzahl**, **Währung**, **Börse** and **Trade Gruppe**.
+6. Fill **Kommentar**, for example `Airdrop ohne Gegenleistung`.
+7. Click **Update**.
+
+The dialog's field groups change with the selected type. A one-sided type (for example
+`Airdrop (steuerfrei)`) shows one amount block plus `Transaktions Gebühr`. A two-sided type shows
+`Eingehend` / `Ausgehend` (`Kauf` / `Verkauf` for a Trade) plus `Trading Gebühren`. Two buttons sit
+under the amount block: **Asset Wert anpassen** (override the valuation) and **Als Spam markieren**
+(mark as spam; `SKILL.md` gives the English path `Transactions -> Mark as Spam`).
+
+### Running imports discard open dialogs
+
+Edit only when no import job runs. A background import that completes reloads the page and
+discards any open edit dialog without a warning. Check for the import-progress banner before you
+open a dialog, and do dialog work in the gaps between automatic import runs.
+
+### Marking spam and deleting
+
+**Als Spam markieren** flags the token itself, independent of the transaction's type.
+
+- The button is rendered per chain and **does not always appear on first load**. Reload the page
+  before you conclude that a chain does not support it. It is supported more widely than it first
+  appears.
+- **Marking as spam is also a bulk delete.** After the mark, CoinTracking reports how many
+  transactions the token has and offers to delete all of them, with a prompt of the form
+  `<TICKER> wurde als Spam markiert. Es gibt [<n>] zugehörige Transaktionen. Möchten Sie alle davon
+  löschen?`. Confirming deletes every row of that ticker, not only the row you opened.
+- **Before you mark or delete, check for a later disposal.** Search the ticker across all
+  transactions. If the token was ever sold or swapped, the receipt must stay: a delete leaves the
+  disposal with no acquisition and breaks the cost basis. Delete only when the search is empty.
+- Because the confirmation deletes all rows of the ticker, it is a destructive bulk edit: create a
+  backup first and get an explicit confirmation that names the ticker and each affected row by
+  trade ID plus import source.
+- **Löschen** deletes only the selected rows.
+
+After a delete, wait until the recalculation (`Recalculating…`, `Berechne neue Trades`, `Berechne die
+Trading Bilanz`) finishes before you judge the list. CoinTracking's spam articles are listed in
+[`references/doc-index.md`](doc-index.md) under "Data Validation".
+
+Row action buttons: `Neu` (new) · `Editieren` (edit) · `Duplizieren` (duplicate) ·
+`In Trade umwandeln` (convert to trade) · `Löschen` (delete) · `Gruppiert Editieren/Löschen`
+(grouped edit or delete; useful when several entries of the same spam token get the same
+treatment). `In Trade umwandeln` is only for a verified swap between different assets; see
+[`references/missing-transactions.md`](missing-transactions.md).
+
+### Programmatic bulk selection: the index-space trap
+
+These rules apply when an agent selects rows by running JavaScript in the logged-in page, with any
+tool. The table is a DataTables table, and its API has two index spaces:
+
+- `dt.rows().data().toArray()` returns rows in **current display order** (sort applied).
+- `dt.rows([i1, i2, …])` addresses **internal row indexes** (insertion order).
+
+Positions from `toArray()` passed to `dt.rows([...])` point at unrelated rows; a bulk delete with
+them deletes the wrong rows, and only a backup restore recovers them. The delete dialog states **how
+many** rows it deletes, never **which**, so its count does not catch this.
+
+Rules for every bulk selection:
+
+1. **Select with the selector-function form.** It is aligned by definition:
+   `dt.rows((i, data, node) => IDS.has(String(data.DT_RowId).replace('row_',''))).select()`
+2. **Check the content of the selection before any bulk action.** Before you trigger `Löschen` or
+   another bulk action, read the selection back and require **set equality with the target IDs**,
+   not only a matching count:
+   `dt.rows({selected:true}).data().toArray().map(r => String(r.DT_RowId).replace('row_',''))`.
+   Stop unless this set equals the target set exactly. Only then trigger the button, and check the
+   dialog count as a second gate.
+3. **Verify on a fresh page load.** After a delete, the same page instance can keep the deleted rows
+   in its client cache while the row count drops, so neither signal is reliable. Reload
+   `enter_coins.php` and wait for the table to load. On a large book the table can block the page's
+   main thread for minutes; probe `$.fn.DataTable.isDataTable('#trade_table')` before you query it.
+   Then verify by row-ID presence: every deleted ID is absent, and every kept ID is present.
+4. **Select only by `DT_RowId`.** `DT_RowId` (`row_<id>`) is stable across ordinary page loads and
+   equals CoinTracking's row ID. It is the only safe selection key. Never select by table position.
+5. **A backup restore reassigns row IDs.** After a restore in replace mode, many rows carry new
+   `DT_RowId` values, and every ID captured before the restore is void. Derive the targets again by a
+   content fingerprint: type, ticker, amount, wallet, date, transaction hash and `Importiert von`.
+   Require a one-to-one match before you select anything: each fingerprint matches exactly its
+   expected number of rows, and the number of distinct rows equals the target count. Duplicate
+   imports share every field except `Importiert von`, so a fingerprint without it cannot separate the
+   row to delete from the row to keep.
+6. **Restore in replace mode.** The restore dialog offers `Bestehende Transaktionen behalten`
+   (keep existing transactions, a merge) and `Bestehende Transaktionen vor der Wiederherstellung
+   löschen` (delete existing transactions before the restore, a replace). Use replace to recover a
+   known state. The merge behaviour against existing rows was not verified.
+
+### Duplizieren, for adding a related transaction
+
+To create a transaction that belongs with an existing one (an unwrap after a bridge arrival, a
+disposal after an outflow, a missing bridge leg), select the original and click **Duplizieren**, not
+**Neu**. The **Transaktion duplizieren** dialog opens with the original's timestamp, amount,
+currency, exchange and trade group, so you change only what differs. With **Neu** you type all of it
+again and risk a timestamp that sorts wrongly against the transaction it belongs to.
+
+Duplicate from the closest existing entry. For example, duplicate the far leg of a bridge from the
+arrival, so it inherits that timestamp, then change **Börse** to the source ledger.
+
+The **Währung** fields autocomplete against CoinTracking's full coin list, and popular tickers have
+long lists of bridged and wrapped variants. Typing `USDC` offers `USDCE` (Sonic Bridged USDC.e),
+`USDCE2` (Arbitrum Bridged), `USDCE3` (Stargate Bridged USDC Iota EVM), `USDCV`, `USDCN`, `USDCX`
+and more. Choose on purpose: a variant that the rest of the book does not use recreates the
+ticker mismatch that put the entry on the list.
+
+Recommended conventions for inserted transactions, with their reasons:
+
+- Trade group **`Bridge`** on both legs of a cross-chain movement, so that the pair stays traceable.
+- An inserted transaction is offset by exactly one second from the real event it attaches to, so it
+  sorts directly before or after that event.
+- The **bridge fee goes in the `Transaktions Gebühr` block on the withdrawal**, so the expense is
+  visible and not absorbed silently into the amounts.
+
+## The transaction-type grid
+
+The type dropdown expands into a grid of about four columns. Positions matter, because two entries
+have almost the same name and opposite treatment. Words in parentheses translate the meaning only.
+
+**Allgemeine Transaktionen**
+
+| Standard | Eingehend (incoming) | Ausgehend (outgoing) |
+|---|---|---|
+| Trade | Einnahme (income) | Ausgabe (English UI: Spend) |
+| Einzahlung (English UI: Deposit) | Geschenk / Trinkgeld (gift or tip received) | Spende (donation) |
+| Auszahlung (English UI: Withdrawal) | Belohnung / Bonus (reward or bonus) | Schenkung (gift given) |
+| | Staking | Gestohlen / Gehackt / Betrug (stolen, hacked, fraud) |
+| | Mining | Verlust (English UI: Lost) |
+| | **Airdrop** (taxable at receipt) | Sonstige Gebühr (English UI: Other Fee) |
+| | Einnahme (steuerfrei) (tax-free income) | Ausgabe (steuerfrei) (tax-free spend) |
+
+**Erweiterte Transaktionen**
+
+| Fortgeschritten | Margin, Derivate & Futures | Liquidity Mining | Loan & Collateral |
+|---|---|---|---|
+| Swap (steuerfrei) | Margin Gewinn | LP Rewards | Darlehen erhalten |
+| Transfer | Derivate / Futures Gewinn | Remove Liquidity | Collateral erhalten |
+| Masternode | Margin Verlust | Receive LP Token | Collateral gesendet |
+| Mining (kommerziell) | Margin Gebühr | Provide Liquidity | Darlehen zurückgezahlt |
+| Minting | Derivate / Futures Verlust | Return LP Token | Liquidation |
+| Dividenden Einnahme | Settlement Gebühr | | |
+| Lending Einnahme | Margin Trade | | |
+| Zinsen | Derivate / Futures Trade | | |
+| Sonstige Einnahme (English UI: Other Income) | | | |
+| **Airdrop (steuerfrei)** (not taxed at receipt) | | | |
+| Borrowing Gebühr | | | |
+| Sonstige Ausgabe | | | |
+
+The two airdrop types sit in different columns: plain **Airdrop** under *Eingehend*, and
+**Airdrop (steuerfrei)** under *Fortgeschritten*. The choice between them depends on the
+jurisdiction. Under one reading of German private-investor treatment, the tax-free type is the one
+for an unsolicited airdrop; [`references/missing-transactions.md`](missing-transactions.md) gives the
+reasoning. That is not tax advice: other jurisdictions and other readings differ, and a tax advisor
+decides borderline cases.
+
+The dialog shows a hint under the selected type. For `Airdrop (steuerfrei)` it reads *"Einen Airdrop
+erhalten, der nicht als steuerpflichtiges Ereignis behandelt wird"*. Use it to confirm the choice.
+
+## Verifying a fix landed
+
+Reload `missing_transactions.php`; the filters persist. A correctly reclassified entry drops off the
+list. If it is still there, the type still takes part in matching or the change did not save: check
+the entry before you assume the report is stale.
+
+## Scale
+
+CoinTracking suggests switching from CSP to SSP (server-side processing) above 10,000 trades. On a
+large book the list is slow: let pages settle before you read them, and prefer a narrow search to
+paging.

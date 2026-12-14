@@ -1,6 +1,6 @@
 # CoinTracking Cross-Check Rules
 
-Use this reference together with the `cointracking` skill.
+Use this reference together with the `cointracking` skill. To resolve unmatched deposits and withdrawals row by row, follow that skill's `references/missing-transactions.md`.
 
 ## Required Inputs
 
@@ -64,7 +64,7 @@ Evidence should be one of:
 
 - On-chain transfer exists but CoinTracking lacks one side: add missing Deposit/Withdrawal counterpart.
 - On-chain transfer is same token between owned wallets: match as internal transfer.
-- On-chain route changed token: classify as trade / bridge-and-swap.
+- On-chain route swapped into a different asset: insert a trade for the gross swap amount from explorer evidence and keep the bridge legs, with the bridge fee on the withdrawal. A wrap or unwrap of the same asset (WETH to ETH) is a non-taxable swap type (`Swap (steuerfrei)` in the German UI), not a trade.
 - On-chain spam/scam token: mark spam or delete only after confirmation.
 - CoinTracking duplicated one on-chain transfer: delete duplicate row, not both.
 - Token contract/ticker mismatch: correct ticker/asset mapping before editing amounts.
