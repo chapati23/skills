@@ -5,7 +5,8 @@
 // steps whose conclusion proves that the planted fault ran (`expectSteps`).
 //
 // Slice 1 builds these cases:
-//   a  clean            the jobs of a source change pass; workflows skips
+//   a  clean            the jobs of a source change pass; workflows skips. No shape runs a
+//                       counted test, except rust unless the base branch's test baseline has min_tests 0
 //   b  lint error       typescript: a file with a `debugger` statement and bad formatting;
 //                       python: a file with an unused import (F401) and bad formatting;
 //                       docs-repo: a shell script with a shellcheck error (SC2045)
@@ -127,6 +128,10 @@ const RS_CLEAN = [
   '}',
   '',
 ].join('\n');
+// Case a while the test baseline has min_tests 0: test-baseline fails as soon as one test
+// executes, so the file is an integration test target that compiles and holds no test. A run of
+// cargo-nextest 0.9.152 passed it with 0 tests in the JUnit report.
+const RS_CLEAN_NO_TEST = '//! ci-setup canary: an integration test target without a test.\n';
 // clippy denies the unused import (unused_imports under -D warnings), and rustfmt reports a
 // format difference. The file builds, and it holds no test, so the test steps still pass.
 const RS_LINT_FAULT = '//! ci-setup canary: a lint error.\nuse std::collections::HashMap;\nfn ci_setup_canary_lint( )->u32{1}\n';
@@ -165,7 +170,7 @@ const CASES = {
     shapes: {
       typescript: [{ path: 'src/ci-setup-canary.ts', content: TS_CLEAN }],
       python: [{ path: 'src/ci_setup_canary.py', content: PY_CLEAN }],
-      rust: [{ path: 'tests/ci_setup_canary.rs', content: RS_CLEAN, inCrate: true }],
+      rust: [{ path: 'tests/ci_setup_canary.rs', content: RS_CLEAN, zeroBaselineContent: RS_CLEAN_NO_TEST, inCrate: true }],
       'docs-repo': [{ path: 'scripts/ci-setup-canary.sh', content: SH_CLEAN }],
     },
     // A source file sets no workflows flag, so the workflows job skips.
@@ -350,7 +355,9 @@ function notRunReason(id, { forcedOffFlags, testRunner, shape, shapeChanges = []
 // `crate` (rust) is the crate directory for the case files under tests/ (`rustCaseCrate`):
 // undefined means the root, and null means that no crate can take them (cases a, b and d are
 // then not run).
-export function buildCase(id, { shape, layout, jobs, offJobs = [], forcedOffFlags = [], testRunner, crate } = {}) {
+// `minTests` is min_tests of the test baseline on the base branch, or null when unknown. With 0,
+// a change that has `zeroBaselineContent` plants that content (rust case a).
+export function buildCase(id, { shape, layout, jobs, offJobs = [], forcedOffFlags = [], testRunner, crate, minTests = null } = {}) {
   if (OUT_OF_SLICE.includes(id)) throw new Error(`case ${id} is out of slice 1`);
   const c = CASES[id];
   if (!c) throw new Error(`unknown case: ${id}`);
@@ -368,10 +375,11 @@ export function buildCase(id, { shape, layout, jobs, offJobs = [], forcedOffFlag
     expect[job] = off.includes(job) ? 'skipping' : bucket;
   }
   const notRun = notRunReason(id, { forcedOffFlags, testRunner, shape, shapeChanges, crate });
-  const changes = notRun ? [] : shapeChanges.map(({ inCrate, ...ch }) => ({
+  const changes = notRun ? [] : shapeChanges.map(({ inCrate, zeroBaselineContent, ...ch }) => ({
     ...ch,
     path: inCrate ? inCratePath(crate ?? '.', ch.path) : ch.path,
     ...(typeof ch.content === 'object' ? { content: ch.content[testRunner] } : {}),
+    ...(minTests === 0 && zeroBaselineContent !== undefined ? { content: zeroBaselineContent } : {}),
   }));
   const expectSteps = (c.expectSteps?.[shape]?.[layout] || [])
     .filter((s) => jobList.includes(s.job) && !off.includes(s.job))

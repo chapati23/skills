@@ -256,7 +256,8 @@ test('fixtures cover the required rows', () => {
     ['python', 'removed-pyproject'], ['python', 'dormant-on-base'], ['typescript', 'drift-cargo'],
     ['docs-repo', 'drift-cargo'], ['python', 'drift-cargo'], ['rust', 'drift-python'], ['rust', 'removed-cargo-toml'],
     ['rust', 'removed-lockfile'], ['rust', 'dormant-on-base'], ['rust', 'target-artefact'],
-    ['rust', 'protected-rust-configs']]) assert.ok(ids(shape).has(id), `${shape}: ${id}`);
+    ['rust', 'protected-rust-configs'], ['rust', 'member-test-markdown'], ['rust', 'member-src-markdown'],
+    ['rust', 'member-bench-example-data']]) assert.ok(ids(shape).has(id), `${shape}: ${id}`);
   for (const id of ['2.6-readme', '2.6-src', '2.6-workflow', '2.6-lockfile', '2.6-integration', '2.6-e2e',
     '2.6-draft-src', '2.6-empty-declared', '2.6-python-appears', 'e2e-app-router', 'e2e-ui-assets',
     'e2e-public-only']) assert.ok(ids('typescript').has(id), id);

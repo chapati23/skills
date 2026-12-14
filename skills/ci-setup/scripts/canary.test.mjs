@@ -476,6 +476,36 @@ test('start plants the rust case files in the first crate with autotests on, fou
   assert.equal(cli([...bare, '--crate', '../x'], { ...env, ...fake.env }).code, 2);
 });
 
+// Case a must not add the first counted test while the base branch's baseline has min_tests 0:
+// test-baseline then fails although CI works. Above 0 (or with no baseline), case a keeps its test.
+test('start plants rust case a without a test while the base baseline has min_tests 0', (t) => {
+  const dir = tmp(t);
+  const { env, origin, work } = makeRepos(dir);
+  fs.writeFileSync(path.join(work, '.git/hooks/pre-push'), '#!/bin/sh\nexit 0\n');
+  const fake = fakeGhSetup(dir, [
+    { match: ['pr', 'create'], stdout: 'https://github.com/o/r/pull/7\n' },
+    { match: ['pr', 'view'], stdout: '{}' },
+  ]);
+  const report = renderReport(dir, { shape: 'rust' });
+  const plant = (branch, minTests) => {
+    git(env, work, ['checkout', '-q', '-b', branch, 'main']);
+    fs.mkdirSync(path.join(work, '.github/ci'), { recursive: true });
+    fs.writeFileSync(path.join(work, '.github/ci/test-baseline.json'), JSON.stringify({ schema: 1, min_tests: minTests, max_skipped: 0 }));
+    git(env, work, ['add', '.']);
+    git(env, work, ['commit', '-q', '-m', 'baseline']);
+    git(env, work, ['push', '-q', 'origin', branch]);
+    const r = cli(['start', '--repo', REPO, '--base', branch, '--state', path.join(dir, `${branch}.json`), '--repo-dir', work,
+      '--shape', 'rust', '--layout', LAYOUTS.PUBLIC, '--crate', '.', '--render-report', report, '--case', 'a',
+      '--branch', `ci-setup/canary-${branch}`], { ...env, ...fake.env });
+    assert.equal(r.code, 0, r.stderr + JSON.stringify(r.out));
+    return git(env, dir, ['--git-dir', origin, 'show', `${r.out.sha}:tests/ci_setup_canary.rs`]);
+  };
+  const zero = plant('zero', 0);
+  assert.doesNotMatch(zero, /#\[test\]/);
+  assert.match(zero, /^\/\/! ci-setup canary: /);
+  assert.match(plant('above', 2), /#\[test\]/);
+});
+
 // The rust case files under the lint task's clippy and rustfmt commands, and case d under the
 // nextest filters of the test tasks. Skips without cargo clippy (and the nextest part without
 // cargo-nextest). The crate has no dependency, so cargo needs no network.
@@ -517,6 +547,47 @@ test('the Rust case files that must pass lint pass clippy (pedantic and nursery 
   assert.notEqual(lint.status, 0, 'case b must fail clippy');
   assert.match(lint.stderr, /unused import: `std::collections::HashMap`/);
   assert.notEqual(cargo('fmt', '--all', '--', '--check').status, 0, 'case b must fail rustfmt');
+});
+
+// Case a for a zero baseline in a crate without tests, through the test tasks' nextest
+// command and test-baseline.mjs with min_tests 0: the clean case passes, and the case a file of
+// a baseline above 0 fails test-baseline. Skips without cargo clippy or cargo-nextest.
+test('rust case a for a zero baseline passes lint, the integration step and test-baseline; the test variant fails test-baseline', (t) => {
+  for (const tool of ['clippy', 'nextest']) {
+    const probe = spawnSync('cargo', [tool, '--version'], { encoding: 'utf8' });
+    if (probe.error || probe.status !== 0) { t.skip(`cargo ${tool} not on PATH`); return; }
+  }
+  const dir = tmp(t);
+  fs.mkdirSync(path.join(dir, 'src'));
+  fs.mkdirSync(path.join(dir, '.github/ci'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[package]\nname = "canary_probe"\nversion = "0.1.0"\nedition = "2021"\n');
+  fs.writeFileSync(path.join(dir, 'src/lib.rs'), '//! Probe without tests.\n');
+  fs.copyFileSync(path.join(HERE, '../assets/templates/files/nextest.toml'), path.join(dir, '.github/ci/nextest.toml'));
+  fs.writeFileSync(path.join(dir, '.github/ci/test-baseline.json'), JSON.stringify({ schema: 1, min_tests: 0, max_skipped: 0 }));
+  const cargo = (...args) => spawnSync('cargo', args, {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: path.join(dir, 'target') },
+  });
+  const sel = ['--offline', '--workspace', '--all-features'];
+  const baseline = (minTests) => {
+    const [ch] = buildCase('a', { shape: 'rust', layout: LAYOUTS.PUBLIC, testRunner: 'nextest', minTests }).changes;
+    fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(dir, ch.path), ch.content);
+    const run = cargo('nextest', 'run', ...sel, '--config-file', '.github/ci/nextest.toml', '--profile', 'ci-setup',
+      '--no-fail-fast', '--no-tests=pass', '-E', 'kind(test)');
+    assert.equal(run.status, 0, run.stderr);
+    fs.mkdirSync(path.join(dir, 'reports'), { recursive: true });
+    fs.copyFileSync(path.join(dir, 'target/nextest/ci-setup/junit.xml'), path.join(dir, 'reports/junit-integration.xml'));
+    return spawnSync(process.execPath, [path.join(HERE, '../assets/ci/test-baseline.mjs'), 'reports/'], { cwd: dir, encoding: 'utf8' });
+  };
+  const clean = baseline(0);
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(clean.stderr, /^test-baseline: 0 executed, 0 skipped in 1 report files/m);
+  const lintAfter = cargo('clippy', ...sel, '--all-targets', '--', '-D', 'warnings', '-D', 'clippy::pedantic', '-D', 'clippy::nursery');
+  assert.equal(lintAfter.status, 0, lintAfter.stderr);
+  assert.equal(cargo('fmt', '--all', '--', '--check').status, 0);
+  const withTest = baseline(1);
+  assert.equal(withTest.status, 1, withTest.stderr);
+  assert.match(withTest.stderr, /1 tests executed, but the baseline has min_tests 0/);
 });
 
 test('the Python case files that must pass lint pass ruff with every rule; case b fails it (skips without ruff)', (t) => {
@@ -1319,6 +1390,10 @@ test('cases: rust files, crate placement and step expectations', () => {
   assert.deepEqual(Object.keys(rs('a').expect), JOBS.rust[LAYOUTS.PUBLIC]);
   assert.equal(rs('d').expect.test, 'fail');
   assert.match(rs('b', { forcedOffFlags: ['code'] }).notRun, /code flag off/);
+  // A zero test baseline: case a plants a target without a test; above 0 or unknown, a test.
+  assert.doesNotMatch(rs('a', { minTests: 0 }).changes[0].content, /#\[test\]/);
+  for (const minTests of [1, null]) assert.match(rs('a', { minTests }).changes[0].content, /#\[test\]/);
+  assert.equal(rs('d', { minTests: 0 }).changes[0].content, rs('d').changes[0].content);
 });
 
 test('rustCaseCrate picks the root package or the first member with autotests on', () => {

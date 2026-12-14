@@ -71,6 +71,7 @@ export const BODY_FILE = fileURLToPath(new URL('../assets/canary-pr-body.md', im
 const STATE_SCHEMA = 1;
 const RUN_FIELDS = 'databaseId,status,conclusion,event,workflowName,headSha';
 const DONE_STATES = ['completed', 'asserted', 'assert-failed'];
+export const BASELINE_FILE = '.github/ci/test-baseline.json';
 
 export class UsageError extends Error {}
 export class PreconditionError extends Error {}
@@ -199,6 +200,18 @@ export function buildCommit({ git, baseSha, parent, revertPaths, changes, messag
   }
 }
 
+// min_tests of the test baseline at rev, or null when the file is absent or not a baseline.
+export function baselineMinTests(git, rev) {
+  const entry = lsTree(git, rev, BASELINE_FILE);
+  if (!entry) return null;
+  try {
+    const n = JSON.parse(git(['cat-file', 'blob', entry.sha])).min_tests;
+    return Number.isInteger(n) && n >= 0 ? n : null;
+  } catch {
+    return null;
+  }
+}
+
 function prNumberFromUrl(text) {
   const m = /\/pull\/(\d+)/.exec(text);
   return m ? Number(m[1]) : null;
@@ -277,8 +290,14 @@ export function startCase(o) {
     baseSha = git(['rev-parse', 'FETCH_HEAD^{commit}']).trim();
   }
   const revertPaths = [...new Set((canary?.cases || []).flatMap((c) => c.paths || []))];
+  // The case runs against the baseline of the base branch: with min_tests 0, case a plants no
+  // counted test (canary-cases.mjs).
+  const { changes } = buildCase(caseId, {
+    ...caseOptions({ shape, layout, jobs: o.jobs || canary?.jobs, crate }, checks, testRunner),
+    minTests: baselineMinTests(git, baseSha),
+  });
   const sha = buildCommit({
-    git, baseSha, parent: prior ? prior.sha : baseSha, revertPaths, changes: built.changes,
+    git, baseSha, parent: prior ? prior.sha : baseSha, revertPaths, changes,
     message: `ci-setup canary: case ${caseId} (${built.name})\n\nDo not merge. The ci-setup skill closes this PR.`,
   });
   if (!canary) {
@@ -289,7 +308,7 @@ export function startCase(o) {
     canary.tests = testRunner;
     canary.crate = crate;
   }
-  const kase = { id: caseId, sha, run_id: null, run_ids: [], paths: built.changes.map((c) => c.path), state: 'pushing' };
+  const kase = { id: caseId, sha, run_id: null, run_ids: [], paths: changes.map((c) => c.path), state: 'pushing' };
   canary.cases.push(kase);
   saveState(statePath, state); // before the first push, so cleanup can find the branch
   try {

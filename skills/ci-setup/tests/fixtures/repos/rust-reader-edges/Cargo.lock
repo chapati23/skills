@@ -9,7 +9,21 @@ version = "0.1.0"
 [[package]]
 name = "leaf"
 version = "0.1.0"
+dependencies = [
+ "vendored",
+]
 
 [[package]]
 name = "legacy"
+version = "0.1.0"
+dependencies = [
+ "legacy-dev",
+]
+
+[[package]]
+name = "legacy-dev"
+version = "0.1.0"
+
+[[package]]
+name = "vendored"
 version = "0.1.0"

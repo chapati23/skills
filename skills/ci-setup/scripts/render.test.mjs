@@ -777,7 +777,7 @@ describe('render: rust', async () => {
     // The owner added a glob of their own; the Classifier's matcher reads it, not a string compare.
     kept.flags.code.push('docs/*.md');
     const keptText = `${JSON.stringify(kept, null, 2)}\n`;
-    const docs = ['README.md', 'crates/core/src/notes.md', 'docs/guide.md'];
+    const docs = ['README.md', 'crates/core/GUIDE.md', 'docs/guide.md'];
     const again = (text) => rust({ doc_markdown: docs }, [], { deps: realAssets(), repoFiles: { ...repoFiles, '.github/ci/classify.json': text } });
     const p = await again(keptText);
     assert.equal(p.code, 0, p.stderr);
@@ -786,10 +786,10 @@ describe('render: rust', async () => {
     const d = p.report.decisions.filter((x) => x.key === 'doc_markdown');
     assert.equal(d.length, 1);
     assert.equal(d[0].needs_review, true);
-    assert.match(d[0].value, /does not set the code flag for crates\/core\/src\/notes\.md: .*by hand: "crates\/core\/src\/notes\.md"$/);
+    assert.match(d[0].value, /does not set the code flag for crates\/core\/GUIDE\.md: .*by hand: "crates\/core\/GUIDE\.md"$/);
     // The pattern that the decision names makes the Classifier flag the file as code.
-    kept.flags.code.push('crates/core/src/notes.md');
-    assert.equal(classifyPaths(['crates/core/src/notes.md'], kept, null).flags.code, true);
+    kept.flags.code.push('crates/core/GUIDE.md');
+    assert.equal(classifyPaths(['crates/core/GUIDE.md'], kept, null).flags.code, true);
     const fixed = await again(JSON.stringify(kept));
     const ok = fixed.report.decisions.find((x) => x.key === 'doc_markdown');
     assert.equal(ok.needs_review, undefined);
@@ -797,7 +797,7 @@ describe('render: rust', async () => {
     // A kept file that the Classifier cannot read is named too.
     const bad = (await again('{ "flags": ')).report.decisions.find((x) => x.key === 'doc_markdown');
     assert.equal(bad.needs_review, true);
-    assert.match(bad.value, /cannot read it .*"README\.md", "crates\/core\/src\/notes\.md", "docs\/guide\.md"$/);
+    assert.match(bad.value, /cannot read it .*"README\.md", "crates\/core\/GUIDE\.md", "docs\/guide\.md"$/);
   });
   test('a cargo-deny config of the repo is kept: no deny.toml, and the decision says what the audit skips', async () => {
     const p = await rust({ deny_configs: [{ path: '.config/deny.toml', sections: ['advisories', 'licenses'], ignore: 1 }] }, [], { repoFiles: { ...repoFiles, '.config/deny.toml': '[advisories]\n' } });

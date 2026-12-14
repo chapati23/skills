@@ -3,7 +3,7 @@
 // follow ci-setup/CONTEXT.md.
 
 import { posix } from 'node:path';
-import { readText, runGit, GIT_TIMEOUT_MS } from './signals.mjs';
+import { readText, runGit, GIT_TIMEOUT_MS, SKIP_DIRS } from './signals.mjs';
 import { parseToml } from './toml-lite.mjs';
 
 // The only build target of the CI runner (ubuntu-24.04 on x86_64).
@@ -20,6 +20,11 @@ export const EDITION_FLOOR = { 2015: '1.0.0', 2018: '1.31.0', 2021: '1.56.0', 20
 export const DENY_CONFIGS = ['deny.toml', '.deny.toml', '.cargo/deny.toml', '.config/deny.toml'];
 const AUDIT_CONFIGS = ['audit.toml', '.cargo/audit.toml'];
 const DEP_TABLES = ['dependencies', 'dev-dependencies', 'build-dependencies'];
+// Cargo before the 2024 edition also reads dev_dependencies and build_dependencies, also under
+// [target.<cfg>]. When both spellings exist in one table, it reads the hyphenated one ("is
+// redundant with", a warning). The 2024 edition rejects the underscore names. Runs of cargo
+// 1.100.1 with cargo metadata (editions 2015, 2018, 2021 and 2024).
+const DEP_TABLE_ALIASES = { 'dev-dependencies': 'dev_dependencies', 'build-dependencies': 'build_dependencies' };
 // The [lib] crate types that cargo test --doc tests. A lib target with only other types (cdylib,
 // staticlib, dylib) gets "doc tests are not supported", and with no other lib in the selection
 // cargo exits 101 ("no library targets found"). Runs of cargo 1.100.1.
@@ -132,13 +137,21 @@ function inherited(value, wsPackage, key) {
   return null;
 }
 
+// The dependency tables of the given kinds in a manifest and in each of its [target.<cfg>]
+// tables, in either spelling (DEP_TABLE_ALIASES).
+function kindTables(toml, kinds) {
+  const pick = (t, kind) => (isTable(t[kind]) ? t[kind] : t[DEP_TABLE_ALIASES[kind]]);
+  const tables = kinds.map((k) => pick(toml, k));
+  if (isTable(toml.target)) {
+    for (const spec of Object.values(toml.target)) if (isTable(spec)) tables.push(...kinds.map((k) => pick(spec, k)));
+  }
+  return tables.filter(isTable);
+}
+
 // Every dependency table of a manifest: the three kinds, per target, and (in the root) the
 // workspace dependencies, [patch.<source>] and [replace].
 function dependencyTables(toml) {
-  const tables = DEP_TABLES.map((t) => toml[t]);
-  if (isTable(toml.target)) {
-    for (const spec of Object.values(toml.target)) if (isTable(spec)) tables.push(...DEP_TABLES.map((t) => spec[t]));
-  }
+  const tables = kindTables(toml, DEP_TABLES);
   if (isTable(toml.workspace)) tables.push(toml.workspace.dependencies);
   if (isTable(toml.patch)) tables.push(...Object.values(toml.patch));
   tables.push(toml.replace);
@@ -176,12 +189,8 @@ function dependencyFacts(dir, toml) {
 // membership: the three kinds, also per target. An inherited { workspace = true } takes the
 // path of [workspace.dependencies] in the root manifest, which resolves against the root.
 function pathDependencies(dir, toml, wsDeps) {
-  const tables = DEP_TABLES.map((t) => toml[t]);
-  if (isTable(toml.target)) {
-    for (const spec of Object.values(toml.target)) if (isTable(spec)) tables.push(...DEP_TABLES.map((t) => spec[t]));
-  }
   const out = [];
-  for (const table of tables.filter(isTable)) {
+  for (const table of kindTables(toml, DEP_TABLES)) {
     for (const [name, spec] of Object.entries(table)) {
       if (!isTable(spec)) continue;
       if (typeof spec.path === 'string') out.push(repoPath(dir, spec.path));
@@ -192,12 +201,14 @@ function pathDependencies(dir, toml, wsDeps) {
 }
 
 // Every manifest that the build reads: the root, the members that [workspace] lists, and the
-// path dependencies inside the repo, followed from each of them. Cargo adds a path dependency
+// path dependencies inside the repo, followed from each of them. A path dependency is read from
+// disk, also below a directory that the tree scan skips (vendor/, target/): in a workspace,
+// cargo metadata (cargo 1.100.1) lists such a crate as a member. Cargo adds a path dependency
 // of a member to the workspace unless exclude covers it (runs of cargo 1.100.1 with cargo
 // metadata: also a dev-dependency, a target-specific one, one inherited from
 // [workspace.dependencies], and one of an implicit member; not one reached only through an
 // excluded crate). Returns [dir, toml, member] rows, the root first.
-function collectManifests(files, read, rootToml, ws, memberDirs) {
+function collectManifests(read, rootToml, ws, memberDirs) {
   const exclude = (Array.isArray(ws?.exclude) ? ws.exclude : []).filter((e) => typeof e === 'string').map(normEntry);
   const excluded = (d) => exclude.some((e) => d === e || d.startsWith(`${e}/`));
   const wsDeps = isTable(ws?.dependencies) ? ws.dependencies : null;
@@ -218,7 +229,6 @@ function collectManifests(files, read, rootToml, ws, memberDirs) {
   while (queue.length > 0) {
     const [dir, toml, member] = queue.shift();
     for (const dep of pathDependencies(dir, toml, wsDeps)) {
-      if (!files.includes(under(dep, 'Cargo.toml'))) continue;
       const depToml = rows.get(dep)?.[1] ?? read(under(dep, 'Cargo.toml'));
       if (depToml) visit(dep, depToml, Boolean(ws) && member && !excluded(dep));
     }
@@ -230,12 +240,7 @@ function collectManifests(files, read, rootToml, ws, memberDirs) {
 // two kinds that Cargo resolves for a package outside the workspace: dependencies and
 // build-dependencies, not dev-dependencies.
 function ownDependencyTables(toml, all) {
-  const kinds = all ? DEP_TABLES : ['dependencies', 'build-dependencies'];
-  const tables = kinds.map((t) => toml[t]);
-  if (isTable(toml.target)) {
-    for (const spec of Object.values(toml.target)) if (isTable(spec)) tables.push(...kinds.map((t) => spec[t]));
-  }
-  return tables.filter(isTable);
+  return kindTables(toml, all ? DEP_TABLES : ['dependencies', 'build-dependencies']);
 }
 
 // The [patch] and [replace] targets inside the repository that are neither a member nor a path
@@ -253,7 +258,11 @@ function ownDependencyTables(toml, all) {
 // Returns dependencyFacts-shaped rows.
 function patchTargetFacts(files, read, rootToml, lock, rows) {
   const known = new Set(rows.map(([dir]) => dir));
-  const unused = new Set((Array.isArray(lock?.patch?.unused) ? lock.patch.unused : []).filter(isTable).map((p) => String(p.name)));
+  // Cargo.lock records an unused patch by name and version ([[patch.unused]], no source); two
+  // keys can patch two versions of one crate, and only one of them may be unused (a run of cargo
+  // 1.100.1). A package without a version is 0.0.0 there.
+  const patchId = (name, version) => `${name} ${typeof version === 'string' ? version : '0.0.0'}`;
+  const unused = new Set((Array.isArray(lock?.patch?.unused) ? lock.patch.unused : []).filter(isTable).map((p) => patchId(p.name, p.version)));
   const replaced = new Set((Array.isArray(lock?.package) ? lock.package : [])
     .filter((p) => isTable(p) && typeof p.replace === 'string').map((p) => p.replace.split(' ')[0]));
   const configFile = ['.cargo/config', '.cargo/config.toml'].find((f) => files.includes(f)) ?? null;
@@ -308,7 +317,8 @@ function patchTargetFacts(files, read, rootToml, lock, rows) {
   for (const [dir, kind, key] of targets) {
     // A [replace] key is a package ID spec such as "foo:1.0.0"; an unused one is never read.
     if (kind === 'replace' && !replaced.has(key.replace(/^.*#/, '').split(/[:@]/)[0])) continue;
-    visit(dir, kind === 'replace' || !unused.has(read(under(dir, 'Cargo.toml'))?.package?.name));
+    const pkg = read(under(dir, 'Cargo.toml'))?.package;
+    visit(dir, kind === 'replace' || !(isTable(pkg) && unused.has(patchId(pkg.name, pkg.version))));
   }
   return out;
 }
@@ -316,16 +326,17 @@ function patchTargetFacts(files, read, rootToml, lock, rows) {
 // Does the package have a lib target that cargo test --doc can test? A [lib] table (its path
 // may differ from src/lib.rs), or src/lib.rs unless autolib is off; and a crate type from
 // DOCTEST_CRATE_TYPES, which a missing crate-type and proc-macro = true give.
-function doctestLib(files, dir, toml, pkg) {
+function doctestLib(has, dir, toml, pkg) {
   const lib = isTable(toml.lib) ? toml.lib : null;
-  if (!lib && (pkg.autolib === false || !files.includes(under(dir, 'src/lib.rs')))) return false;
+  if (!lib && (pkg.autolib === false || !has(under(dir, 'src/lib.rs')))) return false;
   if (!lib) return true;
   if (lib['proc-macro'] === true || lib.proc_macro === true) return true;
   const types = lib['crate-type'] ?? lib.crate_type;
   return !Array.isArray(types) || types.some((t) => DOCTEST_CRATE_TYPES.includes(t));
 }
 
-function memberFacts(files, dir, toml, wsPackage) {
+// has(rel): does the repo hold the file (hasFile in rustFacts)?
+function memberFacts(has, dir, toml, wsPackage) {
   const pkg = isTable(toml.package) ? toml.package : {};
   const tests = Array.isArray(toml.test) ? toml.test.filter(isTable) : [];
   const edition = inherited(pkg.edition, wsPackage, 'edition');
@@ -333,7 +344,7 @@ function memberFacts(files, dir, toml, wsPackage) {
     path: dir,
     name: typeof pkg.name === 'string' ? pkg.name : null,
     // A lib target that cargo test --doc can test (doctestLib).
-    lib: doctestLib(files, dir, toml, pkg),
+    lib: doctestLib(has, dir, toml, pkg),
     // Does cargo build tests/*.rs as test targets? Yes, unless autotests = false. In the 2015
     // edition (also when no edition is set), one [[test]] table turns that discovery off.
     autotests: typeof pkg.autotests === 'boolean' ? pkg.autotests : !(tests.length > 0 && (edition === null || edition === '2015')),
@@ -460,8 +471,10 @@ const TEST_ATTR = /#\[\s*(?:[A-Za-z_][\w]*::)*test\b/;
 // Cargo feature>, feature(...))], which --all-features turns on.
 const FEATURE_ATTR = /#!\[\s*(?:feature\s*\(|cfg_attr\s*\([^\]]*?\bfeature\s*=[^\]]*?\bfeature\s*\()/;
 // doc = include_str!("path") (also a raw string, r"path"), relative to the file, or
-// doc = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/path")), relative to the crate.
-const DOC_INCLUDE = /\bdoc\s*=\s*include_str!\s*\(\s*(?:(?:r#*)?"([^"\\]+)"#*|concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"\\]+)"\s*\))\s*\)/g;
+// doc = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/path")), relative to the crate. Each
+// call may span lines, and include_str!, concat! and env! may end their arguments with a comma
+// (a run of Rust 1.100.1 compiled each form, and cargo test --doc ran the included doc tests).
+const DOC_INCLUDE = /\bdoc\s*=\s*include_str!\s*\(\s*(?:(?:r#*)?"([^"\\]+)"#*|concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*,?\s*\)\s*,\s*"([^"\\]+)"\s*,?\s*\))\s*,?\s*\)/g;
 
 // A string literal on one line, or a line comment. The string comes first, so that a // inside a
 // string (a URL) does not cut the line.
@@ -538,10 +551,13 @@ export function rustFacts(root, files, warnings, { git = false, seeded = new Set
   } catch (err) {
     memberErrors.push(err.message);
   }
-  const all = collectManifests(files, read, rootToml, ws, memberDirs);
+  const all = collectManifests(read, rootToml, ws, memberDirs);
   // The root and the workspace members; the other rows are path dependencies that are not members.
   const manifests = all.filter(([, , member]) => member);
-  const members = manifests.filter(([, t]) => isTable(t.package)).map(([dir, t]) => memberFacts(files, dir, t, wsPackage));
+  // A file below a directory that the tree scan skips is looked up on disk (collectManifests).
+  const hasFile = (rel) => files.includes(rel)
+    || (rel.split('/').slice(0, -1).some((d) => SKIP_DIRS.includes(d)) && readText(root, rel) !== null);
+  const members = manifests.filter(([, t]) => isTable(t.package)).map(([dir, t]) => memberFacts(hasFile, dir, t, wsPackage));
   const lock = files.includes('Cargo.lock') ? read('Cargo.lock') : null;
   const deps = [...all.map(([dir, t]) => dependencyFacts(dir, t)), ...patchTargetFacts(files, read, rootToml, lock, all)];
   const editions = members.map((m) => m.edition).filter((e) => e in EDITION_FLOOR);

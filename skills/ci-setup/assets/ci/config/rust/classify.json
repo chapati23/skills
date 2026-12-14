@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "flags": {
-    "code": ["src/**", "tests/**", "benches/**", "examples/**", "**/*.rs", "**/Cargo.toml", "Cargo.lock", "**/target/**",
+    "code": ["**/src/**", "**/tests/**", "**/benches/**", "**/examples/**", "**/*.rs", "**/Cargo.toml", "Cargo.lock", "**/target/**",
              "rust-toolchain", "rust-toolchain.toml", "**/clippy.toml", "**/.clippy.toml", "**/rustfmt.toml", "**/.rustfmt.toml",
              ".cargo/**", "**/build.rs"],
     "docs": ["**/*.md", "**/*.mdx"],

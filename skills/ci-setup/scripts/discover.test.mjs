@@ -693,6 +693,67 @@ test('rust: [patch] and [replace] targets inside the repo are read as far as Car
   assert.match(check({ ...replace, 'Cargo.lock': replaced }).unsupported_reason, /outer in vendor\/foo\/Cargo\.toml/);
 });
 
+test('rust: an unused patch matches by name and version: another version of the crate under another key stays used', (t) => {
+  // A run of cargo 1.100.1: two [patch.crates-io] keys patched itoa 1.0.99 and 0.4.99, and
+  // Cargo.lock listed only 0.4.99 under [[patch.unused]] (name and version, no source).
+  const pkg = (version, deps = '') => `[package]\nname = "foo"\nversion = "${version}"\nedition = "2021"\n${deps}`;
+  const outside = '\n[dependencies]\nouter = { path = "../../../outside" }\n';
+  const check = (v1Deps, v2Deps, unusedVersion) => discover({
+    repoDir: tree(t, {
+      'Cargo.toml': '[package]\nname = "root"\nversion = "1.0.0"\nedition = "2021"\n\n[dependencies]\nfoo = "1"\n\n[patch.crates-io]\nfoo1 = { path = "vendor/foo1", package = "foo" }\nfoo2 = { path = "vendor/foo2", package = "foo" }\n',
+      'Cargo.lock': `version = 4\n\n[[package]]\nname = "root"\nversion = "1.0.0"\n\n[[patch.unused]]\nname = "foo"\nversion = "${unusedVersion}"\n`,
+      'src/lib.rs': '', 'vendor/foo1/Cargo.toml': pkg('1.0.0', v1Deps), 'vendor/foo1/src/lib.rs': '',
+      'vendor/foo2/Cargo.toml': pkg('2.0.0', v2Deps), 'vendor/foo2/src/lib.rs': '',
+    }),
+    facts: facts('public-free'), now: NOW,
+  }).unsupported_reason;
+  assert.match(check(outside, '', '2.0.0'), /outer in vendor\/foo1\/Cargo\.toml/);
+  assert.equal(check('', outside, '2.0.0'), null);
+  assert.match(check('', outside, '1.0.0'), /outer in vendor\/foo2\/Cargo\.toml/);
+});
+
+test('rust: the legacy table names dev_dependencies and build_dependencies count as the hyphenated ones', (t) => {
+  // Runs of cargo metadata (cargo 1.100.1): editions 2015 to 2021 read both names, also under
+  // [target.<cfg>]; with both spellings in one table, Cargo reads only the hyphenated one.
+  const pkg = (name, deps = '') => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n${deps}`;
+  const crate = (name, deps) => ({ [`${name}/Cargo.toml`]: pkg(name, deps), [`${name}/src/lib.rs`]: '' });
+  const run = (rootDeps, more = {}) => discover({
+    repoDir: tree(t, { 'Cargo.toml': pkg('root', `\n[workspace]\n${rootDeps}`), 'Cargo.lock': 'version = 4\n', 'src/lib.rs': '', ...crate('a'), ...crate('b'), ...more }),
+    facts: facts('public-free'), now: NOW,
+  });
+  const members = (d) => d.facts.rust.members.map((m) => m.path);
+  assert.deepEqual(members(run('\n[dev_dependencies]\na = { path = "a" }\n')), ['.', 'a']);
+  assert.deepEqual(members(run('\n[target.\'cfg(unix)\'.build_dependencies]\nb = { path = "b" }\n')), ['.', 'b']);
+  assert.deepEqual(members(run('\n[dev-dependencies]\na = { path = "a" }\n\n[dev_dependencies]\nb = { path = "b" }\n')), ['.', 'a']);
+  const outside = '\n[build_dependencies]\nouter = { path = "../../outside" }\n';
+  assert.match(run('\n[dependencies]\nc = { path = "c" }\n', crate('c', outside)).unsupported_reason, /outer in c\/Cargo\.toml/);
+  assert.match(run('\n[target.\'cfg(unix)\'.dev_dependencies]\nr = { version = "1", registry = "other" }\n').unsupported_reason,
+    /registry other than crates\.io \(the dependency r in Cargo\.toml\)/);
+  // A used [patch] target resolves its build_dependencies too.
+  const patched = run('\n[patch.crates-io]\nfoo = { path = "vendor/foo" }\n', {
+    'vendor/foo/Cargo.toml': pkg('foo', outside.replace('../../outside', '../../../outside')), 'vendor/foo/src/lib.rs': '',
+  });
+  assert.match(patched.unsupported_reason, /outer in vendor\/foo\/Cargo\.toml/);
+});
+
+test('rust: a path dependency below a directory that the tree scan skips is read from disk', (t) => {
+  // Runs of cargo 1.100.1: in a workspace, cargo metadata lists the path dependency vendor/local
+  // as a member; in a single package it is no member, cargo metadata --no-deps passes, and
+  // cargo generate-lockfile fails on its path dependency outside the repo.
+  const pkg = (name, deps = '') => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n${deps}`;
+  const files = (ws, localDeps = '') => ({
+    'Cargo.toml': pkg('root', `${ws}\n[dependencies]\nlocal = { path = "vendor/local" }\n`), 'Cargo.lock': 'version = 4\n', 'src/lib.rs': '',
+    'vendor/local/Cargo.toml': pkg('local', localDeps), 'vendor/local/src/lib.rs': '',
+  });
+  const run = (f) => discover({ repoDir: tree(t, f), facts: facts('public-free'), now: NOW });
+  const ws = run(files('\n[workspace]\n'));
+  assert.equal(ws.stop, null, JSON.stringify(ws.stop));
+  assert.deepEqual(ws.facts.rust.members.map((m) => [m.path, m.lib]), [['.', true], ['vendor/local', true]]);
+  const single = run(files('', '\n[dependencies]\nouter = { path = "../../../outside" }\n'));
+  assert.deepEqual(single.facts.rust.members.map((m) => m.path), ['.']);
+  assert.match(single.unsupported_reason, /outer in vendor\/local\/Cargo\.toml \(path = "\.\.\/\.\.\/\.\.\/outside"\)/);
+});
+
 test('rust: source facts: tests behind a platform cfg, crate-level feature attributes, Markdown that rustdoc compiles', (t) => {
   const pkg = (name) => `[package]\nname = "${name}"\nversion = "0.1.0"\nedition = "2021"\n`;
   const files = {
@@ -715,6 +776,37 @@ test('rust: source facts: tests behind a platform cfg, crate-level feature attri
   // cfg_attr(docsrs, ...) needs a cfg that CI does not set; cfg_attr(feature = ...) is on with --all-features.
   assert.deepEqual(r.nightly_features, ['benches/b.rs', 'crates/core/src/lib.rs']);
   assert.deepEqual(r.doc_markdown, ['CHANGELOG.md', 'README.md', 'crates/core/GUIDE.md', 'crates/core/src/notes.md']);
+});
+
+// The include forms of a run of Rust 1.100.1 (cargo test --doc ran each file's doc test): a
+// trailing comma in include_str!, concat! and env!, and calls that rustfmt spreads over lines.
+test('rust: Markdown that rustdoc compiles through include calls with trailing commas or over several lines', (t) => {
+  const files = {
+    'Cargo.toml': '[package]\nname = "x"\nversion = "0.1.0"\nedition = "2021"\n', 'Cargo.lock': 'version = 4\n',
+    'src/lib.rs': [
+      '#![doc = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md",))]',
+      '#[doc = include_str!("../docs/a.md",)]',
+      'pub mod a {}',
+      '#[doc = include_str!(',
+      '    concat!(',
+      '        env!("CARGO_MANIFEST_DIR"),',
+      '        "/docs/b.md",',
+      '    ),',
+      ')]',
+      'pub mod b {}',
+      '#[doc = include_str!(',
+      '    "../docs/c.md",',
+      ')]',
+      'pub mod c {}',
+      '#[doc = include_str!(concat!(env!("CARGO_MANIFEST_DIR",), "/docs/d.md"))]',
+      'pub mod d {}',
+      '',
+    ].join('\n'),
+    'README.md': '# x\n', 'docs/a.md': '# a\n', 'docs/b.md': '# b\n', 'docs/c.md': '# c\n', 'docs/d.md': '# d\n', 'docs/e.md': '# e\n',
+  };
+  const d = discover({ repoDir: tree(t, files), facts: facts('public-free'), now: NOW });
+  assert.equal(d.stop, null, JSON.stringify(d.stop));
+  assert.deepEqual(d.facts.rust.doc_markdown, ['README.md', 'docs/a.md', 'docs/b.md', 'docs/c.md', 'docs/d.md']);
 });
 
 test('rust: on a re-run the deny.toml that the first run seeded is not the repo\'s own config', (t) => {
