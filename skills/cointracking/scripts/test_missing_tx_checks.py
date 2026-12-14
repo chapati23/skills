@@ -298,5 +298,107 @@ class ReviewRoundThreeTests(unittest.TestCase):
         self.assertEqual({r['Bucket'] for r in d.values()}, {'research-hyperliquid'})
 
 
+HASH_5 = '0x' + 'c5' * 32
+
+
+class ReviewRoundFourTests(unittest.TestCase):
+    # Two mechanical swap-and-bridge pairs, hours apart: CT 1401-1402 and CT 1403-1404.
+    # EUR at date: 1240.00 out, 1228.50 in (0.93 % apart); 515.00 out, 511.80 in (0.62 % apart).
+    TWO_PAIRS = [
+        row(1401, '11.06.2025 07:05:00', 'Withdrawal', '0.42', 'TKD', '1240.00', 'ETH Wallet A'),
+        row(1402, '11.06.2025 07:14:00', 'Deposit', '1230', 'TKE', '1228.50', 'BASE Wallet A'),
+        row(1403, '11.06.2025 15:40:00', 'Withdrawal', '0.18', 'TKF', '515.00', 'OP Wallet B'),
+        row(1404, '11.06.2025 15:52:00', 'Deposit', '512', 'TKG', '511.80', 'AETH Wallet B')]
+
+    def assert_pairs_consistent(self, d):
+        # Every numeric pair link points back, and no action names a CT ID that is not the row's partner.
+        for cid, r in d.items():
+            pair = r['Paired with CT ID']
+            if pair.isdigit():
+                self.assertEqual(d[pair]['Paired with CT ID'], cid)
+            for other in (o for o in d if o not in (cid, pair)):
+                self.assertNotIn(f'CT {other}', r['Proposed action'], (cid, r['Proposed action']))
+
+    def test_mechanical_run_has_two_swap_and_bridge_pairs(self):
+        d = by_id(run(self.TWO_PAIRS))
+        self.assertEqual([d[c]['Paired with CT ID'] for c in ('1401', '1402', '1403', '1404')],
+                         ['1402', '1401', '1404', '1403'])
+        self.assertEqual({r['Bucket'] for r in d.values()}, {'swap-and-bridge'})
+        self.assertIn('CT 1403', d['1404']['Proposed action'])
+
+    def test_override_that_changes_the_partner_gives_it_the_partner_action(self):
+        over = [['1401', 'swap-and-bridge', 'Lane 3: edit this withdrawal into a Trade', 'explorer read', 'high',
+                 '1404']]
+        d = by_id(run(self.TWO_PAIRS, overrides=over))
+        self.assertEqual((d['1401']['Paired with CT ID'], d['1404']['Paired with CT ID']), ('1404', '1401'))
+        self.assertEqual(d['1404']['Bucket'], 'swap-and-bridge')
+        self.assertIn('CT 1401', d['1404']['Proposed action'])
+        self.assertNotIn('1403', d['1404']['Proposed action'])
+        # The rows that lost their partners leave the pairing and go to research.
+        for cid, old in (('1402', '1401'), ('1403', '1404')):
+            self.assertEqual(d[cid]['Paired with CT ID'], '')
+            self.assertTrue(d[cid]['Bucket'].startswith('research-'), d[cid]['Bucket'])
+            self.assertNotIn('1401', d[cid]['Proposed action'])
+            self.assertNotIn('1404', d[cid]['Proposed action'])
+            self.assertIn(f'mechanical partner CT {old}', d[cid]['Evidence'])
+        self.assert_pairs_consistent(d)
+
+    def test_override_row_with_empty_action_and_a_new_partner_drops_the_old_text(self):
+        # The deposit's mechanical action names CT 1403; the override pairs it with CT 1401.
+        d = by_id(run(self.TWO_PAIRS, overrides=[['1404', 'swap-and-bridge', '', 'explorer read', '', '1401']]))
+        self.assertEqual(d['1401']['Paired with CT ID'], '1404')
+        self.assertNotIn('1403', d['1404']['Proposed action'])
+        self.assert_pairs_consistent(d)
+
+    def test_override_with_the_mechanical_partner_keeps_its_action(self):
+        over = [['1401', 'swap-and-bridge', 'Lane 3: edit this withdrawal into a Trade', 'explorer read', 'high',
+                 '1402'],
+                ['1403', 'swap-and-bridge', '', 'explorer read', '', '1404']]  # an empty action, the same pair
+        d = by_id(run(self.TWO_PAIRS, overrides=over))
+        self.assertTrue(d['1402']['Proposed action'].startswith('Keep this arrival deposit'))
+        self.assertTrue(d['1403']['Proposed action'].startswith('Pattern C'), d['1403']['Proposed action'])
+        self.assertIn('CT 1401', d['1402']['Proposed action'])
+        self.assertEqual((d['1403']['Paired with CT ID'], d['1404']['Paired with CT ID']), ('1404', '1403'))
+        self.assert_pairs_consistent(d)
+
+    # 75 TKR leaves Wallet A. 75 TKR comes back to Wallet A 6 minutes later (a refund, same hash),
+    # and 75 TKR arrives on Wallet B 25 minutes later.
+    OUT = row(1411, '23.09.2025 18:30:00', 'Withdrawal', '75', 'TKR', '150.00', 'ETH Wallet A',
+              tid=f'{ADDRESS}-TKR-{HASH_5}-W')
+    REFUND = row(1412, '23.09.2025 18:36:00', 'Deposit', '75', 'TKR', '150.00', 'ETH Wallet A',
+                 tid=f'{ADDRESS}-TKR-{HASH_5}-D')
+    OTHER = row(1413, '23.09.2025 18:55:00', 'Deposit', '75', 'TKR', '150.00', 'OP Wallet B')
+
+    def test_refund_on_the_same_wallet_competes_with_the_cross_wallet_deposit(self):
+        d = by_id(run([self.OUT, self.REFUND, self.OTHER]))
+        for cid in ('1411', '1412', '1413'):
+            self.assertTrue(d[cid]['Bucket'].startswith('research-'), (cid, d[cid]['Bucket']))
+            self.assertEqual(d[cid]['Paired with CT ID'], '')
+            self.assertIn('CT 1411, 1412, 1413', d[cid]['Evidence'])
+            self.assertIn('check the explorer', d[cid]['Evidence'])
+
+    def test_deposit_with_a_same_wallet_and_a_cross_wallet_withdrawal_pairs_nothing(self):
+        # 60 TKS leaves Wallet B at 09:10 and Wallet A at 09:20; 60 TKS arrives on Wallet A at 09:25.
+        rows = [row(1421, '02.10.2025 09:10:00', 'Withdrawal', '60', 'TKS', '84.00', 'OP Wallet B'),
+                row(1422, '02.10.2025 09:20:00', 'Withdrawal', '60', 'TKS', '84.00', 'ETH Wallet A'),
+                row(1423, '02.10.2025 09:25:00', 'Deposit', '60', 'TKS', '84.00', 'ETH Wallet A')]
+        d = by_id(run(rows))
+        for cid in ('1421', '1422', '1423'):
+            self.assertTrue(d[cid]['Bucket'].startswith('research-'), (cid, d[cid]['Bucket']))
+            self.assertIn('CT 1421, 1422, 1423', d[cid]['Evidence'])
+
+    def test_one_cross_wallet_candidate_without_a_refund_still_pairs(self):
+        d = by_id(run([self.OUT, self.OTHER]))
+        self.assertEqual(d['1411']['Bucket'], 'transfer-pair')
+        self.assertEqual(d['1411']['Confidence'], 'high')
+        self.assertEqual(d['1413']['Paired with CT ID'], '1411')
+
+    def test_same_wallet_in_and_out_alone_still_goes_to_research(self):
+        d = by_id(run([self.OUT, self.REFUND]))
+        for cid in ('1411', '1412'):
+            self.assertTrue(d[cid]['Bucket'].startswith('research-'), d[cid]['Bucket'])
+            self.assertIn('same wallet in-and-out', d[cid]['Evidence'])
+
+
 if __name__ == '__main__':
     unittest.main()

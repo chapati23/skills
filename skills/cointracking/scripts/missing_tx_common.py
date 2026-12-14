@@ -347,6 +347,52 @@ def keep_best(best, key, score, row):
         cur[1].append(row)
 
 
+def mutual_pairs(wds, best_w, best_d, same_wallet):
+    """Pairs whose best cross-wallet candidates are mutual and unique, and the competing groups.
+    A same-wallet candidate (a refund or a round trip) competes too: its group pairs nothing."""
+    pairs, ties = [], []
+    for w in wds:
+        if w['CT ID'] not in best_w:
+            continue
+        s, ds = best_w[w['CT ID']]
+        ws = best_d[ds[0]['CT ID']][1]
+        if len(ds) > 1:
+            group = [w, *ds]
+        elif len(ws) > 1:
+            group = [ds[0], *ws]
+        elif ws[0] is w:
+            group = [w, ds[0]]
+        else:
+            continue
+        local = [o for r in group for _, o in same_wallet.get(r['CT ID'], [])]
+        if len(group) == 2 and not local:
+            pairs.append((w, ds[0], s))
+        else:
+            ties.append(group + local)
+    return pairs, ties
+
+
+REPAIRED_ACTION = "The override changed this row's pair: give the row its own action in overrides.csv"
+
+
+def override_fields(o, base, evidence, pair):
+    """Action, evidence and confidence of a row that an override claims. A non-empty override field
+    wins. An empty one keeps the mechanical value only while the pair stays the mechanical one,
+    because a mechanical text can name the old partner."""
+    old = base.get('Paired with CT ID', '')
+    if old != pair:
+        base = {'Proposed action': REPAIRED_ACTION, 'Evidence': f"mechanical result {base.get('Bucket') or 'none'}"
+                + (f', paired with CT {old}' if old else '') + '; replaced by the override'}
+    return (o['Proposed action'] or base.get('Proposed action', ''), evidence or base.get('Evidence', ''),
+            o['Confidence'] or base.get('Confidence', ''))
+
+
+def orphan_note(old, new):
+    """Evidence for a row whose mechanical partner an override claimed."""
+    now = f"now pairs with {'CT ' + new if new.isdigit() else new}" if new else 'is now un-paired'
+    return f'its mechanical partner CT {old} {now} by an override; this row needs its own verdict'
+
+
 def variant_action(w, d):
     """Action for two different tickers with one alias, and whether confidence is capped at medium."""
     a, b = w['Cur.'], d['Cur.']

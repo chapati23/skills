@@ -26,8 +26,9 @@ from missing_tx_common import BUCKET_ORDER  # noqa: F401 (re-exported for caller
 from missing_tx_common import (ALIAS_DUP_ACTION, CLASSIFIED_GOOD, TYPE_DIRECTION, VARIANT_ACTION, LedgerIndex,
                                acquisitions_note, alias_sym, apply_status, close, de_minimis_action, eur_text, ids,
                                keep_best, leg_matches, load_applied, load_ledger, load_missing, load_overrides,
-                               native_coins, no_spam_action, pattern_c_actions, print_summary, priced,
-                               same_ticker, seconds, short, tx_key, variant_action, write_decision)
+                               mutual_pairs, native_coins, no_spam_action, orphan_note, override_fields,
+                               pattern_c_actions, print_summary, priced, same_ticker, seconds, short, tx_key,
+                               variant_action, write_decision)
 
 DEFAULT_DE_MINIMIS_EUR = 5.0
 FULL_EVIDENCE_EUR = 50.0
@@ -98,15 +99,20 @@ class Classifier:
         for p, cid in partners.items():
             o, base = self.overrides[cid], self.baseline.get(p, {})
             ev = f'paired by the override of CT {cid}' + (f"; {o['Evidence']}" if o['Evidence'] else '')
-            act = base.get('Proposed action') if base.get('Bucket') == o['Bucket'] else PARTNER_ACTION.format(cid)
+            own = base.get('Bucket') == o['Bucket'] and base.get('Paired with CT ID') == cid
+            act = base.get('Proposed action') if own else PARTNER_ACTION.format(cid)
             self.mark_override(rows[p], {**o, 'Proposed action': act}, ev, cid)
+        # A row whose mechanical partner an override claimed loses that pairing: research, no link.
+        claimed = {r['CT ID']: r['Paired with CT ID'] for r in self.results}
+        for m in self.open_rows():
+            old = self.baseline.get(m['CT ID'], {}).get('Paired with CT ID', '')
+            if old in claimed:
+                self.research(m, orphan_note(old, claimed[old]))
 
     def mark_override(self, m, o, evidence, pair):
-        # A non-empty override field wins; an empty one keeps the mechanical value. The pair
-        # field is authoritative even when empty: an override can un-pair a row.
-        base = self.baseline.get(m['CT ID'], {})
-        self.mark(m, o['Bucket'], o['Proposed action'] or base.get('Proposed action', ''),
-                  evidence or base.get('Evidence', ''), o['Confidence'] or base.get('Confidence', ''), pair)
+        # The pair field is authoritative even when empty: an override can un-pair a row.
+        act, ev, conf = override_fields(o, self.baseline.get(m['CT ID'], {}), evidence, pair)
+        self.mark(m, o['Bucket'], act, ev, conf, pair)
 
     def hyperliquid(self):
         # CoinTracking's generic address importer has no Hyperliquid L1 awareness and can book
@@ -212,7 +218,8 @@ class Classifier:
 
     def match(self, score):
         """Pair open withdrawals and deposits on different wallets whose best candidates are
-        mutual and unique. score(w, d) gives a number (lower is better) or None."""
+        mutual and unique and have no same-wallet candidate. score(w, d) gives a number (lower is
+        better) or None."""
         wds, dps = self.open_rows('Withdrawal'), self.open_rows('Deposit')
         best_w, best_d, same_wallet = {}, {}, defaultdict(list)
         for w in wds:
@@ -228,25 +235,15 @@ class Classifier:
                     continue
                 keep_best(best_w, w['CT ID'], s, d)
                 keep_best(best_d, d['CT ID'], s, w)
-        pairs, ties = [], []
-        for w in wds:
-            if w['CT ID'] not in best_w:
-                continue
-            s, ds = best_w[w['CT ID']]
-            ws = best_d[ds[0]['CT ID']][1]
-            if len(ds) > 1:
-                ties.append([w, *ds])
-            elif len(ws) > 1:
-                ties.append([ds[0], *ws])
-            elif ws[0] is w:
-                pairs.append((w, ds[0], s))
-        return pairs, ties, same_wallet
+        return (*mutual_pairs(wds, best_w, best_d, same_wallet), same_wallet)
 
     def settle(self, label, ties, same_wallet):
         """Send ties and same-wallet in-and-out rows of one check to research."""
         for group in ties:
+            local = any(r['CT ID'] in same_wallet for r in group)
+            note = '; a same-wallet in-and-out competes: round trip or transfer, check the explorer' if local else ''
             for r in (r for r in group if not r['_bucket']):
-                self.research(r, f'ambiguous {label}: competing rows CT {ids(group)}; not picked by row order')
+                self.research(r, f'ambiguous {label}: competing rows CT {ids(group)}; not picked by row order{note}')
         for links in same_wallet.values():
             m = links[0][0]
             if not m['_bucket']:

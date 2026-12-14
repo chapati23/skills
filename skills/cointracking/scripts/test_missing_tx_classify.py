@@ -266,8 +266,9 @@ class WorkdirFileTests(unittest.TestCase):
             self.assertEqual(d[cid]['Paired with CT ID'], '')
             self.assertEqual(d[cid]['Bucket'], 'research-full-evidence')
             self.assertEqual(d[cid]['Status'], 'adjudicated')
-        # An empty override field keeps the mechanical value.
-        self.assertIn('timestamps/exchanges', d['101']['Proposed action'])
+        # An empty action keeps the mechanical value only while the pair stays the mechanical one.
+        self.assertNotIn('Pair legs', d['101']['Proposed action'])
+        self.assertIn('give the row its own action', d['101']['Proposed action'])
 
     def test_one_sided_unpair_clears_the_back_link(self):
         # Corrected (D7.8): the old test asserted that 102 kept its stale link to 101.
