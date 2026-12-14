@@ -5,7 +5,7 @@
 // steps whose conclusion proves that the planted fault ran (`expectSteps`).
 //
 // Slice 1 builds these cases:
-//   a  clean            every job passes (skippable jobs may skip)
+//   a  clean            the jobs of a source change pass; workflows skips
 //   b  lint error       typescript: a file with a `debugger` statement and bad formatting;
 //                       python: a file with an unused import (F401) and bad formatting;
 //                       docs-repo: a shell script with a shellcheck error (SC2045)
@@ -25,9 +25,13 @@
 // The enabled checks come from the render report: a job whose Change flag the Classifier
 // forces off (`jobs.forced_off_flags`, for example `code` in an empty repo with a Declared
 // stack, or `e2e` without Playwright) or that the report lists in `jobs.unproven` always
-// skips. A case expects `skipping` for such a job, and never lists it in `mustRun`. Cases b, d
-// and f prove a code job, so they do not run while `code` is forced off: `buildCase` returns
-// them with `notRun` set, and the caller reports them as not run (unproven).
+// skips. A case expects `skipping` for such a job, and never lists it in `mustRun`. Cases b and
+// d prove a code job, so they do not run while `code` is forced off: `buildCase` returns them
+// with `notRun` set, and the caller reports them as not run (unproven). Case f proves the
+// workflows job, so it runs then too (a dormant stack): the code jobs skip, and each step that
+// needs a forced-off flag must conclude `skipped`.
+// Each case expects what the Classifier does for its files: `assert` accepts no skip where
+// a case expects `pass`.
 //
 // Assumptions that other generated files must meet:
 // - The seeded Vitest `unit` project includes `src/**/*.test.ts` (case d).
@@ -60,11 +64,9 @@ export const JOB_FLAGS = { test: 'code', e2e: 'e2e', workflows: 'workflows' };
 export const TEST_RUNNERS = ['vitest', 'jest', 'pytest', 'nextest'];
 
 // Cases that prove a code job. They need the `code` flag.
-const NEEDS_CODE = ['b', 'd', 'f'];
+const NEEDS_CODE = ['b', 'd'];
 
 // Jobs that CI-OK accepts as skipped (report section "2.4 The ci-ok job": the `$flag` map).
-// For these jobs an expected `pass` also accepts `skipping`, unless the case lists the job in
-// `mustRun`. Every other job (classify, lint, check, ci-ok) must report exactly what is expected.
 export function skippableJobs(layout) {
   if (layout === LAYOUTS.PUBLIC) return ['test', 'e2e', 'workflows'];
   if (layout === LAYOUTS.PRIVATE) return ['e2e'];
@@ -148,7 +150,9 @@ const SH_LINT_FAULT = '#!/usr/bin/env bash\nfor f in $(ls ./*.md); do echo "$f";
 const DOC_PAGE = '# ci-setup canary\n\nThis file belongs to a Canary PR. The skill closes the PR and deletes it.\n';
 const WORKFLOW_COMMENT = '# ci-setup canary: workflow touch\n';
 
-const step = (job, name, conclusion) => ({ job, step: name, conclusion });
+// `flag`: a step that runs only when this Change flag is true. While the Classifier forces the
+// flag off, the step must conclude `skipped`.
+const step = (job, name, conclusion, flag = null) => ({ job, step: name, conclusion, ...(flag ? { flag } : {}) });
 // The private layout runs every stack task in one step, so the step proof there is weaker:
 // check:base passed (the install of mise and the tools worked) and check:stack failed.
 const PRIVATE_STACK_FAILS = [step('check', 'check:base', 'success'), step('check', 'check:stack', 'failure')];
@@ -164,8 +168,9 @@ const CASES = {
       rust: [{ path: 'tests/ci_setup_canary.rs', content: RS_CLEAN, inCrate: true }],
       'docs-repo': [{ path: 'scripts/ci-setup-canary.sh', content: SH_CLEAN }],
     },
+    // A source file sets no workflows flag, so the workflows job skips.
     expect: {
-      [LAYOUTS.PUBLIC]: { classify: 'pass', lint: 'pass', test: 'pass', e2e: 'pass', workflows: 'pass', [CI_OK_JOB]: 'pass' },
+      [LAYOUTS.PUBLIC]: { classify: 'pass', lint: 'pass', test: 'pass', e2e: 'pass', workflows: 'skipping', [CI_OK_JOB]: 'pass' },
       [LAYOUTS.PRIVATE]: { check: 'pass', e2e: 'pass', [CI_OK_JOB]: 'pass' },
     },
     mustRun: [],
@@ -264,15 +269,15 @@ const CASES = {
     expectSteps: {
       typescript: {
         [LAYOUTS.PUBLIC]: [step('workflows', 'workflow lint', 'success'), step('test', 'unit', 'success')],
-        [LAYOUTS.PRIVATE]: [step('check', 'check:base', 'success'), step('check', 'check:stack', 'success')],
+        [LAYOUTS.PRIVATE]: [step('check', 'check:base', 'success'), step('check', 'check:stack', 'success', 'code')],
       },
       python: {
         [LAYOUTS.PUBLIC]: [step('workflows', 'workflow lint', 'success'), step('test', 'unit', 'success')],
-        [LAYOUTS.PRIVATE]: [step('check', 'check:base', 'success'), step('check', 'check:stack', 'success')],
+        [LAYOUTS.PRIVATE]: [step('check', 'check:base', 'success'), step('check', 'check:stack', 'success', 'code')],
       },
       rust: {
         [LAYOUTS.PUBLIC]: [step('workflows', 'workflow lint', 'success'), step('test', 'unit', 'success')],
-        [LAYOUTS.PRIVATE]: [step('check', 'check:base', 'success'), step('check', 'check:stack', 'success')],
+        [LAYOUTS.PRIVATE]: [step('check', 'check:base', 'success'), step('check', 'check:stack', 'success', 'code')],
       },
     },
     mustRun: ['test', 'e2e', 'workflows'],
@@ -369,7 +374,8 @@ export function buildCase(id, { shape, layout, jobs, offJobs = [], forcedOffFlag
     ...(typeof ch.content === 'object' ? { content: ch.content[testRunner] } : {}),
   }));
   const expectSteps = (c.expectSteps?.[shape]?.[layout] || [])
-    .filter((s) => jobList.includes(s.job) && !off.includes(s.job));
+    .filter((s) => jobList.includes(s.job) && !off.includes(s.job))
+    .map((s) => (s.flag && forcedOffFlags.includes(s.flag) ? { ...s, conclusion: 'skipped' } : s));
   return {
     id,
     name: c.name,
@@ -392,14 +398,8 @@ export function compareBuckets(built, actual) {
   for (const job of built.jobs) {
     const expected = built.expect[job];
     const got = actual[job] ?? 'missing';
-    let ok = got === expected;
-    let reason = null;
-    if (!ok && expected === 'pass' && got === 'skipping'
-        && built.skippable.includes(job) && !built.mustRun.includes(job)) {
-      ok = true;
-      reason = 'skipped; CI-OK accepts a skip for this job';
-    }
-    if (!ok) reason = `expected ${expected}, got ${got}`;
+    const ok = got === expected;
+    const reason = ok ? null : `expected ${expected}, got ${got}`;
     results.push({ job, expected, actual: got, ok, reason });
   }
   return { ok: results.every((r) => r.ok), results };

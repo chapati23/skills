@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { GhError, makeGh } from './lib/gh.mjs';
 import { EXIT, GITHUB_ACTIONS_APP_ID } from './lib/constants.mjs';
 import {
-  actionPatterns, activate, apply, buildPlan, deepSubset, isDefiniteRefusal, main, parseArgs, planSha256, readback,
+  actionPatterns, activate, apply, buildPlan, deepSubset, isDefiniteRefusal, isTransientReadError, main, parseArgs, planSha256, readback,
   rollback, snapshot, RULESET_NAME, UsageError,
 } from './settings.mjs';
 
@@ -332,6 +332,9 @@ test('a repo with no commits gets a bootstrap commit before the ruleset', () => 
   const ignored = Buffer.from(ignore.body.content, 'base64').toString('utf8').split('\n');
   for (const p of ['reports/', 'test-results/', 'playwright-report/', '.claude/worktrees/']) assert.ok(ignored.includes(p), `.gitignore lists ${p}`);
   assert.equal(readme.reversible, false);
+  // One commit per file: each message names its own file only.
+  assert.equal(readme.body.message, 'Add README.md (ci-setup bootstrap commit)');
+  assert.equal(ignore.body.message, 'Add .gitignore (ci-setup bootstrap commit)');
   assert.ok(ids.indexOf('bootstrap-gitignore') < ids.indexOf('ruleset'));
   const cs = plan.steps.find((s) => s.id === 'code-scanning-default-setup');
   assert.equal(cs.available, false);
@@ -667,6 +670,22 @@ test('activate exits 3 when no ruleset exists', () => {
   const r = activate(fake.gh, { repo: 'o/r', sha: SHA40 });
   assert.equal(r.code, EXIT.PRECONDITION);
   assert.equal(fake.writes().length, 0);
+});
+
+test('activate exits 3 with one line when GitHub answers 403 for rulesets (private repo on Free)', () => {
+  const fake = fakeGitHub(activateState([PUSH_RUN], GREEN));
+  const refuse = (stderr) => makeGh({ run: (args, input, opts) => (args[2] === 'GET' && args[3] === `${R}/rulesets`
+    ? { status: 1, stdout: '', stderr } : fake.run(args, input, opts)) });
+  const r = activate(refuse('gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)\n'), { repo: 'o/r', sha: SHA40 });
+  assert.equal(r.code, EXIT.PRECONDITION, JSON.stringify(r));
+  assert.match(r.error, /^nothing can be required on this plan: .*make the repo public or move to a paid plan/);
+  assert.doesNotMatch(r.error, /\n/);
+  assert.equal(fake.writes().length, 0);
+  // Any other failure of the read is not this condition.
+  assert.throws(() => activate(refuse('gh: Server Error (HTTP 500)\n'), { repo: 'o/r', sha: SHA40 }), /HTTP 500/);
+  // A 403 without GitHub's plan text (a rate limit, a token without permission) is not the plan.
+  assert.throws(() => activate(refuse('gh: API rate limit exceeded for user ID 1. (HTTP 403)\n'), { repo: 'o/r', sha: SHA40 }), /rate limit/);
+  assert.throws(() => activate(refuse('gh: Resource not accessible by integration (HTTP 403)\n'), { repo: 'o/r', sha: SHA40 }), /not accessible/);
 });
 
 test('activate fails when the branch rules lack the code-owner rule', () => {
@@ -1204,4 +1223,119 @@ test('an unknown option is a usage error and runs nothing', (t) => {
   assert.equal(code, EXIT.INCOMPLETE);
   assert.match(err.text, /--dry-run/);
   assert.equal(fake.calls.length, 0);
+});
+
+// ------------------------------------------------------------------ live-run findings
+
+test('private repo: the fork-PR step asks only for what GitHub stores while fork runs are off', (t) => {
+  const plan = buildPlan({ facts: facts({ visibility: 'private' }), discovery });
+  const P = `${R}/actions/permissions/fork-pr-workflows-private-repos`;
+  const state = initialState();
+  state[P] = { status: 200, data: { run_workflows_from_fork_pull_requests: true, send_write_tokens_to_workflows: false,
+    send_secrets_and_variables: false, require_approval_for_fork_pr_workflows: true } };
+  const fake = fakeGitHub(state);
+  // GitHub answers 204 but stores require_approval false while fork runs are off (seen live, twice).
+  const run = (args, input, o) => {
+    const out = fake.run(args, input, o);
+    if (args[2] === 'PUT' && args[3] === P && fake.state[P].data.run_workflows_from_fork_pull_requests === false) {
+      fake.state[P].data.require_approval_for_fork_pr_workflows = false;
+    }
+    return out;
+  };
+  const gh = makeGh({ run });
+  const r = apply(gh, plan, path.join(tmp(t), 'snap'), { approved: true });
+  assert.equal(r.code, EXIT.OK, JSON.stringify(r));
+  assert.equal(r.results.find((x) => x.id === 'fork-pr-workflows-private-repos').result, 'applied');
+  const row = readback(gh, plan).results.find((x) => x.id === 'fork-pr-workflows-private-repos');
+  assert.equal(row.matches, true, JSON.stringify(row));
+});
+
+test('a snapshot never stores the temp_clone_token of a private repo', (t) => {
+  const plan = buildPlan({ facts: facts({ visibility: 'private' }), discovery });
+  const state = initialState();
+  const token = 'not-a-real-clone-token-value';
+  state[R].data.temp_clone_token = token;
+  const fake = fakeGitHub(state);
+  const dir = path.join(tmp(t), 'snap');
+  assert.equal(snapshot(fake.gh, plan, dir).code, EXIT.OK);
+  const text = fs.readFileSync(path.join(dir, 'repo-merge-settings.json'), 'utf8');
+  assert.ok(!text.includes('temp_clone_token') && !text.includes(token), text);
+  assert.equal(JSON.parse(text).data.allow_merge_commit, true, 'the other fields stay for the restore');
+  // apply takes its own snapshot when the directory has none.
+  const dir2 = path.join(tmp(t), 'snap2');
+  apply(fake.gh, plan, dir2, { approved: true });
+  for (const f of fs.readdirSync(dir2)) assert.ok(!fs.readFileSync(path.join(dir2, f), 'utf8').includes(token), f);
+});
+
+// A gh whose answers to `key` ("METHOD path") follow `answers` (an HTTP status, or null for no
+// HTTP answer), then come from the fake. attempts(key) counts every call of `key`.
+function flakyGh(fake, key, answers) {
+  const left = [...answers];
+  let count = 0;
+  const run = (args, input, o) => {
+    if (`${args[2]} ${args[3]}` === key) {
+      count += 1;
+      if (left.length) {
+        const s = left.shift();
+        if (s === null) throw new GhError(`gh api ${key} timed out after 60000 ms`, { args, timedOut: true });
+        return { status: 1, stdout: `HTTP/2.0 ${s} X\n\n{"message":"No server is currently available"}`, stderr: '' };
+      }
+    }
+    return fake.run(args, input, o);
+  };
+  return { gh: makeGh({ run }), attempts: () => count };
+}
+
+function planFileFor(t, plan) {
+  const dir = tmp(t);
+  const file = path.join(dir, 'plan.json');
+  fs.writeFileSync(file, JSON.stringify(plan));
+  return { dir, file };
+}
+
+test('a read that fails with a 5xx or without an answer is tried again with a growing wait', (t) => {
+  const plan = buildPlan({ facts: facts(), discovery, renderReport: report });
+  const { dir, file } = planFileFor(t, plan);
+  const flaky = flakyGh(fakeGitHub(), `GET ${R}`, [503, null]);
+  const waits = [];
+  const code = main(['snapshot', '--plan', file, '--dir', path.join(dir, 'snap')],
+    { gh: flaky.gh, sleep: (ms) => waits.push(ms), stderr: { write() {} } });
+  assert.equal(code, EXIT.OK);
+  // Two failed answers, then the third attempt reads the value (other steps read the same path).
+  assert.ok(flaky.attempts() >= 3);
+  assert.equal(waits.length, 2);
+  assert.ok(waits[1] > waits[0], `growing waits: ${waits}`);
+});
+
+test('apply fails after 3 failed attempts of a read and writes nothing', (t) => {
+  const plan = buildPlan({ facts: facts(), discovery, renderReport: report });
+  const { dir, file } = planFileFor(t, plan);
+  const fake = fakeGitHub();
+  const flaky = flakyGh(fake, `GET ${R}`, [503, 502, 500, 503]);
+  let err = '';
+  const code = main(['apply', '--plan', file, '--snapshot-dir', path.join(dir, 'snap'), '--approved'],
+    { gh: flaky.gh, sleep: () => {}, stderr: { write(s) { err += s; } } });
+  assert.equal(code, EXIT.FAIL);
+  assert.equal(flaky.attempts(), 3);
+  assert.match(err, /3 attempts/);
+  assert.deepEqual(fake.writes(), []);
+});
+
+test('a write that fails with a 5xx is never retried', (t) => {
+  const plan = buildPlan({ facts: facts(), discovery, renderReport: report });
+  const { dir, file } = planFileFor(t, plan);
+  const fake = fakeGitHub();
+  const flaky = flakyGh(fake, `PUT ${R}/actions/permissions`, [503, 503, 503]);
+  const code = main(['apply', '--plan', file, '--snapshot-dir', path.join(dir, 'snap'), '--approved'],
+    { gh: flaky.gh, sleep: () => {}, stderr: { write() {} } });
+  assert.equal(code, EXIT.FAIL);
+  // One write; the rollback restores the step with one more PUT from the snapshot.
+  assert.ok(flaky.attempts() <= 2, `PUT attempts: ${flaky.attempts()}`);
+});
+
+test('a 4xx read is final', () => {
+  assert.equal(isTransientReadError(new GhError('x', { status: 503 })), true);
+  assert.equal(isTransientReadError(new GhError('x', { timedOut: true })), true);
+  assert.equal(isTransientReadError(new GhError('x', { status: 404 })), false);
+  assert.equal(isTransientReadError(new GhError('x', { stderr: 'gh: Not Found (HTTP 404)' })), false);
 });

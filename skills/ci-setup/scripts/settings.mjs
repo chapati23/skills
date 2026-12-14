@@ -386,7 +386,8 @@ export function buildPlan({ facts, discovery, renderReport = null, agent: agentA
       steps.push(makeStep({
         id, title: `Bootstrap commit: add ${file} to the default branch`,
         method: 'PUT', path: p, kind: 'file', reversible: false,
-        body: { message: files.message, content: Buffer.from(text, 'utf8').toString('base64') },
+        // One commit per file, so each commit message names only its own file.
+        body: { message: `Add ${file} (ci-setup bootstrap commit)`, content: Buffer.from(text, 'utf8').toString('base64') },
         desired: { exists: true }, read: { path: p },
         risk: 'The only direct push to the default branch that the skill makes. A rollback does not remove it.',
         benefit: 'The repo gets a default branch, so the Setup PR has a base.',
@@ -468,6 +469,40 @@ export function buildPlan({ facts, discovery, renderReport = null, agent: agentA
 // ---------------------------------------------------------------- live state
 
 const READ_ALLOW = [403, 404, 409, 422];
+
+// A read (GET) that fails with a 5xx answer or with no HTTP answer (a timeout, a transport
+// error) is tried again: at most READ_ATTEMPTS attempts, with a growing wait between them.
+// A write is never retried here: apply's journal decides what a write with an unknown outcome
+// means. A 4xx answer is final.
+export const READ_ATTEMPTS = 3;
+export const READ_RETRY_WAITS_MS = [2000, 5000];
+
+function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+
+export function isTransientReadError(e) {
+  if (!(e instanceof GhError)) return false;
+  // A paginated read reports no status; gh prints "HTTP 404" and the like in stderr for a 4xx.
+  if (e.status === null) return !/\bHTTP 4\d\d\b/.test(e.stderr || '');
+  return e.status >= 500;
+}
+
+export function withReadRetry(gh, { sleep = sleepSync, attempts = READ_ATTEMPTS, waits = READ_RETRY_WAITS_MS } = {}) {
+  const api = (method, p, opts = {}) => {
+    if (method !== 'GET') return gh.api(method, p, opts);
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return gh.api(method, p, opts);
+      } catch (e) {
+        if (!isTransientReadError(e)) throw e;
+        if (attempt >= attempts) {
+          throw new GhError(`${e.message} (${attempts} attempts)`, { status: e.status, stderr: e.stderr, args: e.args, timedOut: e.timedOut });
+        }
+        sleep(waits[Math.min(attempt - 1, waits.length - 1)]);
+      }
+    }
+  };
+  return { ...gh, api };
+}
 
 export function readState(gh, step) {
   const r = step.read;
@@ -555,9 +590,18 @@ function writeJson(file, value) {
   fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 }
 
+// Fields of a GitHub answer that a snapshot never stores. GET /repos/{o}/{r} of a private repo
+// returns temp_clone_token, a short-lived clone token: no restore needs it.
+const UNSTORED_FIELDS = ['temp_clone_token'];
+
+function storable(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return data;
+  return Object.fromEntries(Object.entries(data).filter(([k]) => !UNSTORED_FIELDS.includes(k)));
+}
+
 function takeSnapshot(gh, step, dir, now) {
   const state = readState(gh, step);
-  const snap = { schema: 1, step: step.id, method: 'GET', path: step.read.path, taken_at: now(), ...state };
+  const snap = { schema: 1, step: step.id, method: 'GET', path: step.read.path, taken_at: now(), ...state, data: storable(state.data) };
   writeJson(snapPath(dir, step.id), snap);
   return snap;
 }
@@ -918,7 +962,18 @@ export function activate(gh, { repo, sha, rulesetName = RULESET_NAME }) {
   if (!ci.ok) {
     return { code: EXIT.PRECONDITION, error: `no passing ${CI_OK_JOB} job in a push run of ${CI_WORKFLOW_PATH} on ${branch} at ${head}: ${ci.why}` };
   }
-  const list = gh.api('GET', `${R}/rulesets`, { paginate: true }).data || [];
+  let list;
+  try {
+    list = gh.api('GET', `${R}/rulesets`, { paginate: true }).data || [];
+  } catch (e) {
+    // A private repo on GitHub Free: GitHub answers 403 ("Upgrade to GitHub Pro or make this
+    // repository public to enable this feature."). A condition of the repo, not a failure. Any
+    // other 403 (a rate limit, a token without permission) is not this condition: rethrow it.
+    const text = String(e.stderr ?? e.message);
+    if (!/\(HTTP 403\)/.test(text) || !/Upgrade to GitHub Pro or make this repository public/.test(text)) throw e;
+    return { code: EXIT.PRECONDITION,
+      error: 'nothing can be required on this plan: GitHub answers 403 for rulesets (a private repo on GitHub Free); the owner can make the repo public or move to a paid plan, then run activate again' };
+  }
   const hit = list.find((x) => x?.name === rulesetName);
   if (!hit) {
     return { code: EXIT.PRECONDITION, error: `no ruleset named "${rulesetName}": nothing can be required on this plan, or the settings apply did not run` };
@@ -963,6 +1018,8 @@ Common flags: --json (machine output on stdout), --help.
 sha256); apply and rollback refuse a directory made for another repo or plan (exit 3). After a
 rebuilt plan, keep the old plan file and directory until rollback with them reports success, then
 start a new directory for the new plan.
+A read (GET) that fails with a 5xx answer or with no HTTP answer is tried up to 3 times, with a
+growing wait; a write is never retried.
 An unknown option exits 2.
 Exit codes: 0 ok, 1 failed, 2 incomplete, 3 precondition not met.
 `;
@@ -1033,7 +1090,7 @@ function proseResult(cmd, r) {
   return lines.join('\n');
 }
 
-export function main(argv, { gh, stdout = process.stdout, stderr = process.stderr } = {}) {
+export function main(argv, { gh, sleep, stdout = process.stdout, stderr = process.stderr } = {}) {
   if (argv.length === 1 && argv[0] === '--help') { stderr.write(HELP); return EXIT.OK; }
   let parsed;
   try { parsed = parseArgs(argv); } catch (e) { stderr.write(`${e.message}\n${HELP}`); return EXIT.INCOMPLETE; }
@@ -1061,7 +1118,7 @@ export function main(argv, { gh, stdout = process.stdout, stderr = process.stder
     }
     if (cmd === 'activate') {
       need(opts, 'repo', 'sha');
-      const r = activate(gh || makeGh(), { repo: opts.repo, sha: opts.sha, rulesetName: opts['ruleset-name'] || RULESET_NAME });
+      const r = activate(withReadRetry(gh || makeGh(), { sleep }), { repo: opts.repo, sha: opts.sha, rulesetName: opts['ruleset-name'] || RULESET_NAME });
       emit(r, proseResult(cmd, r));
       return r.code;
     }
@@ -1078,7 +1135,7 @@ export function main(argv, { gh, stdout = process.stdout, stderr = process.stder
     if (!handlers[cmd]) throw new UsageError(`unknown subcommand ${cmd}`);
     const run = handlers[cmd]();
     const r = opts.approved || cmd !== 'apply'
-      ? run(loadJsonArg(opts.plan, 'plan'), gh || makeGh())
+      ? run(loadJsonArg(opts.plan, 'plan'), withReadRetry(gh || makeGh(), { sleep }))
       : run();
     emit(r, proseResult(cmd, r));
     return r.code;

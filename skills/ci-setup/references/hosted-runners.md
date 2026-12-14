@@ -46,9 +46,18 @@ A public PR run uses 3 to 6 `ci.yml` jobs, plus CodeQL default setup (one job pe
 | macOS | Free | $0.062 per minute |
 | Artifact and Packages storage | — | 500 MB; $0.25 per GB-month above |
 
-Budget arithmetic (not a GitHub figure): $12 buys about 2,000 Linux x64 minutes. A run with two 4-minute jobs and a 1-minute `ci-ok` costs 9 minutes, so about 220 such runs fit in a month.
+Budget arithmetic (not a GitHub figure): $12 buys about 2,000 Linux x64 minutes. A run with two 4-minute jobs and a 1-minute `ci-ok` costs 9 minutes, so about 220 such runs fit in a month. Each title or body edit of a PR runs the whole `ci.yml` again (`general.md`, "Title and body edits"), and on a private repo that run is billed like a push to the PR.
 
-Canary estimate for the confirmation on a private repo: runs times jobs times rounded minutes times $0.006.
+Canary estimate for the confirmation on a private repo: runs times jobs times rounded minutes times $0.006. No script prints it: compute it from this section. On 2026-12-14 every live job of a small private Python repo took under one minute (17 to 24 s for `check`, 3 to 5 s for `ci-ok`), so each rounded up to 1 minute. An estimate of 3 rounded minutes per job is then an upper bound.
+
+Billed minutes cannot be read back with the usual owner token (seen on 2026-12-14, private repo on Free): `GET /repos/<o/r>/actions/runs/<id>/timing` returned 0 billable milliseconds for every job of 8 runs, and the billing usage API (`GET /users/<login>/settings/billing/usage`) answered 404 because it needs the `user` scope.
+
+GitHub also starts runs that the plan, the per-event job counts and the canary estimate do not list (seen on 2026-12-14 in a private Python repo on Free, all with event `dynamic` on hosted runners):
+
+- Turning on Dependabot alerts (settings step `vulnerability-alerts`) started one "Dependency Graph" run on the default branch (one job, 62 s).
+- The merge of the Setup PR, which adds `.github/dependabot.yml`, started two "Dependabot Updates" runs on the default branch at once, one per entry. Each later scheduled update of an entry runs the same way (not timed live).
+
+Whether these runs are billed could not be read back (see above). GitHub documentation (read 2026-12-14) says they are not: "Running Dependabot on standard GitHub-hosted or self-hosted runners does not count towards your included GitHub Actions minutes" (https://docs.github.com/en/code-security/concepts/supply-chain-security/dependabot-on-actions), and Dependabot graph jobs, which GitHub runs for Go and Python, do "not incur charges for GitHub Actions minutes", while automatic dependency submission for other ecosystems "counts toward your GitHub Actions minutes" (https://docs.github.com/en/code-security/concepts/supply-chain-security/dependency-graph-data).
 
 ## Schedules
 

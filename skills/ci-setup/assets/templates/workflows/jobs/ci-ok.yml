@@ -1,5 +1,5 @@
 ci-ok:
-  name: ${{ __PR_TEXT_EDIT__ && '__TEXT_EDIT_CHECK__' || 'ci-ok' }}
+  name: ci-ok
   if: always()
   needs: __CI_OK_NEEDS__
   runs-on: __RUNNER_CI_OK__
@@ -19,7 +19,6 @@ ci-ok:
         echo "::error title=ci-ok::PR from an outside fork: the owner reviews it and merges it with the admin bypass"
         exit 1
     - name: Evaluate needed jobs
-      if: ${{ !__PR_TEXT_EDIT__ }}
       env:
         NEEDS: ${{ toJSON(needs) }}
         DRAFT: ${{ github.event.pull_request.draft }}

@@ -30,8 +30,11 @@
   ],
   "rows": [
     {"id": "ignored-test-output", "name": "test and coverage output sets no flag",
-     "paths": ["reports/junit-unit.xml", "test-results/run/trace.zip", "coverage/lcov.info"],
+     "paths": ["test-results/run/trace.zip", "coverage/lcov.info"],
      "expect": {"code": false, "e2e": false, "docs": false, "workflows": false, "deps": false}},
+    {"id": "tracked-report", "name": "a committed file under reports/ is an unknown path and fails open, so test-baseline runs and fails on it",
+     "paths": ["reports/junit-unit.xml"],
+     "expect": {"code": true, "e2e": false, "docs": true, "workflows": true, "deps": true}},
     {"id": "target-artefact", "name": "a committed target/ artefact sets code: target/ is never ignored",
      "paths": ["target/debug/app", "crates/core/target/release/libcore.rlib"],
      "expect": {"code": true, "e2e": false, "docs": false, "workflows": false, "deps": false}},

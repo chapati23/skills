@@ -14,7 +14,7 @@
     "deps": ["Cargo.lock"]
   },
   "requires_base": ["code", "deps"],
-  "ignore": ["LICENSE", "LICENSE.*", ".gitignore", "reports/**", "test-results/**", "playwright-report/**", "coverage/**"],
+  "ignore": ["LICENSE", "LICENSE.*", ".gitignore", "test-results/**", "playwright-report/**", "coverage/**"],
   "warn_languages": {
     "typescript": ["package.json", "tsconfig*.json", "**/*.{ts,tsx}"],
     "python": ["**/*.py", "pyproject.toml", "uv.lock", "requirements*.txt"],

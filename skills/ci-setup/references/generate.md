@@ -33,7 +33,11 @@ message (SKILL.md, "Stop report").
    `dev_dependencies` is empty. Install nothing and create no `package.json`,
    `pyproject.toml` or `Cargo.toml`:
    the Classifier keeps the stack jobs off until the user adds the stack files,
-   and a manifest made here would turn them on for a repo with no code.
+   and a manifest made here would turn them on for a repo with no code. The
+   report lists the dev tools that the user adds with the manifest, with the
+   versions from `versions.json`, under `dormant_dev_tools`; phase 10 reports them.
+   A dormant Rust stack lists none there: `mise.toml` pins Rust, cargo-nextest
+   and cargo-deny, so the user adds no dev tool with `Cargo.toml`.
    Otherwise, when `dev_dependencies` is not empty, add each entry as an exact
    devDependency with the detected package manager. List the entries with
    `jq -r '.dev_dependencies[] | "\(.name)@\(.version)"' <report>`
@@ -57,6 +61,16 @@ message (SKILL.md, "Stop report").
    ```
    mise lock --platform linux-x64,<local platform>
    ```
+   The seeded `mise.toml` sets `lockfile = true`. So when step 3 ran
+   `mise exec`, mise already installed the tools and wrote `mise.lock` and
+   the sidecars below, with an entry for every platform that mise knows. This
+   step then rewrites `mise.lock` and keeps those entries. The committed
+   `mise.lock` then covers all of them, not only the two platforms that the
+   command names. On 2026-12-14 that was `linux-arm64`, `linux-arm64-musl`,
+   `linux-x64`, `linux-x64-musl`, `macos-arm64`, `macos-x64` and
+   `windows-x64`. When step 3 ran nothing (a dormant stack, or no dev
+   dependencies), this step writes the first `mise.lock`; which platforms it
+   then holds was not checked live. CI reads the `linux-x64` entry.
    For each npm tool (`npm:markdownlint-cli2` in every repo) `mise lock` also
    writes a sidecar lockfile under `.mise/locks/<tool>/<version>/`. CI runs
    `mise install --locked`, which fails without it ("dependency sidecar ...: No

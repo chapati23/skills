@@ -17,15 +17,13 @@ repository settings.
 Report section, stage and decision labels (Q, C, Z ids) refer to an
 unpublished design report and are labels only.
 
-**Status (2026-11-26):** three live runs on public repos on GitHub Free
-proved the skill: a TypeScript repo (phases 1 to 11), a repo built
-as `docs-repo` from a Declared stack of `docs` over code (phases 1 to 11), and
-a README-only repo with a Declared stack of `docs` (phases 1 to 11).
-`references/validation.md` ("Live proof") lists what is proven and what is
-not. Those runs predate the expression name of `ci-ok`: until a new live run, matching the required check by its evaluated name is unproven on every event, activation included. Still unproven live: the `private-compact` layout, a repo with no
-commits, the Agent account, the `python` shape (built 2026-12-14; its
-tasks ran locally, no live run yet) and the `rust` shape (built 2026-12-14;
-its tasks ran locally on macOS arm64, no live run yet). Report every defect a run shows, and never
+**Status (2026-12-14):** live runs on GitHub Free proved the skill through
+phases 1 to 11 on public repos (TypeScript; `docs-repo` from a Declared stack
+of `docs`, over code and README-only; Python; no commits with a Declared stack
+of `python`) and on a private Python repo (`private-compact`), and through
+phases 1 to 10 on a public Rust workspace. `references/validation.md` ("Live
+proof") lists the runs and what is proven and not; the Agent account is still
+unproven live. Report every defect a run shows, and never
 present a result that the report marks as unproven as proven.
 
 ## Terms
@@ -171,7 +169,7 @@ phase. Then:
 2. Keep the settings that a successful `apply` wrote. Do not roll them back.
    The ruleset stays disabled. When `apply` itself exits 1, it has already
    restored the steps it wrote. Run `settings.mjs rollback` once, and only
-   when its `not_rolled_back` list is not empty (phase 7).
+   when its `not_rolled_back` list is not empty. To go on, see `references/settings-apply.md`.
 3. When the Setup PR does not exist yet, leave the local clone as "Leave the
    clone clean" below says.
 4. Go to phase 10 and report the phase, the command and its result.
@@ -203,7 +201,7 @@ branch: skip them after a stop on the dirty tree or a failed `git switch`
    `package.json` or `pyproject.toml`). Do not restore them and do not switch. Report each path;
    the user decides. Leave untracked outputs of the install and test tasks
    (`node_modules/`, `.venv/`, `target/`, `reports/`, `.mise/locks/`, a
-   lockfile that `install` wrote) in place and list them in the report.
+   lockfile that `install` wrote) in place and list them in the report. After a stop in phase 7, the next run resumes on the branch or moves them aside (`references/settings-apply.md`).
 3. When no tracked file changed, run `git switch -` to go back to the original
    branch. A repo with no commits has no original branch (phase 1 created
    `ci-setup/setup` as an orphan branch, and `git switch -` fails there):
@@ -230,13 +228,13 @@ Prepare one commit for discover, render and the copy to read:
 mkdir -p <state>
 git fetch origin
 git status --porcelain
-git switch -c ci-setup/setup origin/<default>
+git switch --no-track -c ci-setup/setup origin/<default>   # no upstream: phase 8 refuses a tracking branch
 node <skill>/scripts/discover.mjs --repo-dir . --online --repo <o/r> --facts-out <state>/facts.json --out <state>/discovery.json
 ```
 
 - `git status --porcelain` must print nothing. A dirty tree stops the run.
 - `git switch` fails when `ci-setup/setup` already exists, for example from an
-  unmerged Setup PR. That stops the run.
+  unmerged Setup PR or a stop in phase 7. That stops the run. After a stop in phase 7 (a dirty tree from its outputs too), continue as `references/settings-apply.md` says.
 - A repo with no commits has no `origin/<default>`
   (`git ls-remote --heads origin` prints nothing). Run
   `git switch --orphan ci-setup/setup` instead.
@@ -247,9 +245,8 @@ node <skill>/scripts/discover.mjs --repo-dir . --online --repo <o/r> --facts-out
   - `unsupported`: print the stop message in "What this version supports".
   - `archived`: the repo is archived.
   - `scan-truncated`: the repo has more files than the scan reads (200000
-    from `git ls-files`, 20000 for the file-system walk), so no stack can be
-    chosen from the partial list. `shape` is `unknown`. Report the stop with
-    its `details`; do not guess a stack.
+    from `git ls-files`, 20000 for the file-system walk); `shape` is
+    `unknown`. Report the stop with its `details`; do not guess a stack.
 - `needs_question: true` (an empty repo): ask once, "What is this repo for,
   and which languages will it use?" Map the answer to `typescript`, `python`,
   `rust` or `docs` (two of `typescript`, `python` and `rust` are polyglot
@@ -306,8 +303,8 @@ Show the plan in plain prose and one table. Build it from `<report>` and
 `<state>/plan.json`:
 
 - each workflow and job, what it does, its main benefit and its main cost;
-- jobs per event type (`per_event`: docs-only PR, source PR, push, title or
-  body edit, nightly) against the 20-job account cap;
+- jobs per event type (`per_event`: docs-only PR, source PR, push, nightly;
+  a title or body edit runs the PR's jobs again) against the 20-job account cap;
 - each settings step with its method and path, and each step that is
   `available: false` with its `skip_reason`;
 - every feature that GitHub cannot enforce on this visibility and plan
@@ -322,8 +319,8 @@ Show the plan in plain prose and one table. Build it from `<report>` and
   `dependabot.yml`), an existing CODEOWNERS file that render merged the
   protected-path block into (the decision lists the earlier rules that block
   overrides), or a kept config under another file name;
-- on a private repo, the canary cost estimate: runs times jobs times rounded
-  minutes times 0.006 USD (Linux x64 price on 2026-11-25);
+- on a private repo, the canary cost estimate, which no script prints: compute it from
+  `references/hosted-runners.md` ("Costs"): runs times jobs times rounded minutes times 0.006 USD (Linux x64 price on 2026-11-25);
 - the Canary PR exception: `canary.mjs` opens the Canary PR with
   `gh pr create`, not through the `ship-pr` skill (see phase 9);
 - the manual steps (`manual`), which the skill cannot run.
@@ -361,12 +358,12 @@ job that sets up mise also fails without it. `lint-workflows` runs actionlint, `
 
 ### 6. Baseline Gate
 
-Run the Gate on the unchanged repo code, seed the test baseline, ask the
-zero-test question or the baseline question when a result calls for it, and
-commit the files. Before you start this phase, read
-`references/baseline-gate.md` in full. It holds the commands, the questions
-and the commit list; reading it is required. It also says what the Markdown lint
-does for symlinked skill directories and prompt files.
+Seed the test baseline, stage the files of the commit list with `git add`,
+run the Gate on the unchanged repo code, ask the zero-test question or the
+baseline question when a result calls for it, then commit the staged files.
+First read `references/baseline-gate.md` in full. It holds the commands, the
+questions and the commit list; reading it is required. It also says what the
+Markdown lint does for symlinked skill directories and prompt files.
 
 ### 7. Settings apply
 
@@ -387,9 +384,9 @@ Then read the run conclusions of the branch, not only the PR checks:
 gh run list --branch ci-setup/setup --json databaseId,conclusion,event,workflowName,headSha
 ```
 
-Every run must conclude `success`. Read the newest `ci.yml` run that is not a
-title-or-body-edit run: a body edit of the Setup PR adds a `ci.yml` run in
-which only the renamed `ci-ok` job (`no CI run (title or body edit)`) runs.
+Every run must conclude `success`, except a run that a newer run of the PR
+cancelled (a push, or a title or body edit, during the run). Read the newest
+`ci.yml` run that was not cancelled.
 In lockfile mode, one job of that run must log "Using locked action versions from the workflow's lockfile"
 (`gh run view <id> --log`). `nightly.yml` runs only on `schedule` and
 `workflow_dispatch`, so it cannot run from the Setup PR branch. Phase 11
@@ -411,7 +408,8 @@ Report, in this order: what changed; what failed, and the phase where the run
 stopped; what this plan and visibility cannot enforce; the Setup PR link;
 each canary case with its head SHA, run id and result (or "not run
 (unproven)" with the reason); jobs per event type; each unproven job and each
-forced-off flag; the manual checklist below with exact commands.
+forced-off flag; for a dormant stack, each dev tool with its version that the
+user adds with the first manifest (`dormant_dev_tools`); the manual checklist below with exact commands.
 
 - When the Setup PR exists (phase 8 opened it): ask the user to merge the
   Setup PR and to run `/ci-setup activate`.
@@ -479,7 +477,9 @@ and `gh workflow enable nightly.yml` after 60 idle days.
 Verified on 2026-11-25; check again before you quote them: the plan gates on
 GitHub Free (`references/security.md`), runner labels, limits and prices
 (`references/hosted-runners.md`), the `gh-actions-lock` pin v0.4.1, the
-GitHub Actions app id 15368 and the API version 2026-03-10. `versions.mjs`
+GitHub Actions app id 15368 and the API version 2026-03-10. Seen on 2026-12-14:
+mise marks its registry entry `actionlint` deprecated and names the fork `jactionlint`;
+the owner decides whether to switch. `versions.mjs`
 resolves tool versions at run time. Never copy a version from a reference
 into a template.
 

@@ -8,7 +8,7 @@ import { GATE_MAP, JOBS, LOCK_EXTENSION, LOCK_EXTENSION_SHA256, MANAGED_HEADER }
 import { CI_PATH, NIGHTLY_PATH, fillTemplate, renderWorkflows, requiredKeys } from './render-workflows.mjs';
 import { readWorkflow } from './yaml-lite.mjs';
 import { checkInvariants } from './invariants.mjs';
-import { evaluateIf, evaluateValue } from '../../tests/gh-expression.mjs';
+import { evaluateValue } from '../../tests/gh-expression.mjs';
 
 const SHA = (c) => c.repeat(40);
 const VERSIONS = {
@@ -100,14 +100,14 @@ test('ci-ok flag map is built from the job list', () => {
 test('per-event job counts follow report section 2.6', () => {
   const counts = Object.fromEntries(CASES.map(([s, l]) => [`${s} ${l}`, render(discovery(s, l)).jobs.per_event]));
   assert.deepEqual(counts, {
-    'typescript public-parallel': { docs_only: 3, source: 5, push: 6, text_edit: 1, nightly: 3 },
-    'typescript private-compact': { docs_only: 2, source: 3, push: 3, text_edit: 1, nightly: 3 },
-    'docs-repo public-parallel': { docs_only: 3, source: 3, push: 4, text_edit: 1, nightly: 0 },
-    'docs-repo private-compact': { docs_only: 2, source: 2, push: 2, text_edit: 1, nightly: 0 },
-    'python public-parallel': { docs_only: 3, source: 4, push: 5, text_edit: 1, nightly: 2 },
-    'python private-compact': { docs_only: 2, source: 2, push: 2, text_edit: 1, nightly: 2 },
-    'rust public-parallel': { docs_only: 3, source: 4, push: 5, text_edit: 1, nightly: 2 },
-    'rust private-compact': { docs_only: 2, source: 2, push: 2, text_edit: 1, nightly: 2 },
+    'typescript public-parallel': { docs_only: 3, source: 5, push: 6, nightly: 3 },
+    'typescript private-compact': { docs_only: 2, source: 3, push: 3, nightly: 3 },
+    'docs-repo public-parallel': { docs_only: 3, source: 3, push: 4, nightly: 0 },
+    'docs-repo private-compact': { docs_only: 2, source: 2, push: 2, nightly: 0 },
+    'python public-parallel': { docs_only: 3, source: 4, push: 5, nightly: 2 },
+    'python private-compact': { docs_only: 2, source: 2, push: 2, nightly: 2 },
+    'rust public-parallel': { docs_only: 3, source: 4, push: 5, nightly: 2 },
+    'rust private-compact': { docs_only: 2, source: 2, push: 2, nightly: 2 },
   });
 });
 
@@ -117,7 +117,7 @@ test('empty repo with a Declared stack gets the declared shape, guarded installs
   const ci = readWorkflow(r.files.get(CI_PATH));
   assert.deepEqual(Object.keys(ci.jobs), JOBS.typescript['public-parallel']);
   assert.deepEqual(r.jobs.unproven, ['test', 'e2e']);
-  assert.deepEqual(r.jobs.per_event, { docs_only: 3, source: 3, push: 4, text_edit: 1, nightly: 3 });
+  assert.deepEqual(r.jobs.per_event, { docs_only: 3, source: 3, push: 4, nightly: 3 });
   for (const [id, job] of Object.entries(ci.jobs)) {
     for (const step of job.steps) {
       if (!/mise run (install|check:stack)/.test(step.run ?? '')) continue;
@@ -350,8 +350,8 @@ test('CI jobs call exactly the GATE_MAP tasks, one step per task', () => {
 test('concurrency matches report section 2.1', () => {
   const r = render(discovery('typescript', 'public-parallel'));
   const ci = readWorkflow(r.files.get(CI_PATH));
-  assert.equal(ci.concurrency.group, "${{ github.workflow }}-${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) && format('pr-{0}', github.event.pull_request.number) || github.run_id }}");
-  assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) }}");
+  assert.equal(ci.concurrency.group, "${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}");
+  assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
   const n = readWorkflow(r.files.get(NIGHTLY_PATH));
   assert.equal(n.concurrency.group, '${{ github.workflow }}-${{ github.run_id }}');
   assert.equal(n.concurrency['cancel-in-progress'], false);
@@ -374,33 +374,24 @@ const EDIT_EVENTS = {
   push: ['push', { ref: 'refs/heads/main' }],
   dispatch: ['workflow_dispatch', { inputs: {} }],
 };
-const TEXT_EDITS = ['title edit', 'body edit'];
-
-test('edited events: a base change runs in full; a title or body edit cancels nothing and posts no ci-ok', () => {
+test('edited events: a title or body edit runs like every other pull_request event', () => {
   for (const [shape, layout] of CASES) {
     const ci = readWorkflow(render(discovery(shape, layout)).files.get(CI_PATH));
     const flagsJob = layout === 'public-parallel' ? 'classify' : 'check';
     const evaluateStep = ci.jobs['ci-ok'].steps.find((s) => s.name === 'Evaluate needed jobs');
-    // Every other job needs the flags job and has no status function, so it skips when the flags
-    // job skips; ci-ok alone runs with always().
-    for (const [id, job] of Object.entries(ci.jobs)) {
-      if (id === 'ci-ok' || id === flagsJob) continue;
-      assert.ok([job.needs].flat().includes(flagsJob), `${shape} ${layout} ${id} needs ${flagsJob}`);
-      assert.doesNotMatch(String(job.if ?? ''), /always\(|failure\(|cancelled\(/, `${shape} ${layout} ${id}`);
-    }
+    // Nothing in ci.yml reads the action of the event: the flags job and the evaluate step run on
+    // every event, and ci-ok has its literal name, so each new check suite holds a real ci-ok.
+    assert.equal(ci.jobs[flagsJob].if, undefined, `${shape} ${layout}`);
+    assert.equal(evaluateStep.if, undefined, `${shape} ${layout}`);
+    assert.equal(ci.jobs['ci-ok'].name, 'ci-ok', `${shape} ${layout}`);
+    assert.equal(ci.jobs['ci-ok'].if, 'always()', `${shape} ${layout}`);
     for (const [label, [eventName, event]] of Object.entries(EDIT_EVENTS)) {
       const ctx = { github: { workflow: 'ci', run_id: 4242, event_name: eventName, event } };
       const where = `${shape} ${layout} ${label}`;
       if (eventName === 'pull_request') assert.ok(ci.on.pull_request.types.includes(event.action), where);
-      const textEdit = TEXT_EDITS.includes(label);
-      const prGroup = eventName === 'pull_request' && !textEdit;
+      const prGroup = eventName === 'pull_request';
       assert.equal(evaluateValue(ci.concurrency.group, ctx), prGroup ? 'ci-pr-7' : 'ci-4242', where);
       assert.equal(evaluateValue(ci.concurrency['cancel-in-progress'], ctx), prGroup, where);
-      assert.equal(evaluateIf(ci.jobs[flagsJob].if, ctx), !textEdit, where);
-      assert.equal(evaluateIf(evaluateStep.if, ctx), !textEdit, where);
-      const names = Object.values(ci.jobs).map((j) => String(evaluateValue(j.name, ctx)).toLowerCase());
-      assert.equal(names.filter((n) => n === 'ci-ok').length, textEdit ? 0 : 1, `${where}: ${names}`);
-      assert.equal(evaluateValue(ci.jobs['ci-ok'].name, ctx) === 'ci-ok', !textEdit, where);
     }
   }
 });
@@ -585,6 +576,144 @@ test('classify step: a pull request that removes pyproject.toml of an active sta
     assert.equal(out.code, 'true', 'the install step must run and fail, not skip');
     assert.equal(out.deps, 'true');
     assert.match(res.stderr, /::warning title=ci-setup::the code flag stays on: pyproject\.toml/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('classify step: a push gives the previous head as push_base when it is a commit; base stays empty on a push', (t) => {
+  for (const c of ['bash', 'git', 'jq']) if (!commandExists(c)) { t.skip(`${c} not on PATH`); return; }
+  const step = readWorkflow(render(discovery('python', 'public-parallel')).files.get(CI_PATH))
+    .jobs.classify.steps.find((s) => s.id === 'flags');
+  assert.equal(step.env.PUSH_BEFORE, '${{ github.event.before }}');
+  const dir = mkdtempSync(join(tmpdir(), 'ci-setup-classify-push-'));
+  try {
+    const repo = join(dir, 'repo');
+    const runnerTemp = join(dir, 'runner');
+    mkdirSync(join(repo, '.github', 'ci'), { recursive: true });
+    mkdirSync(runnerTemp);
+    copyFileSync(new URL('../../assets/ci/classify.mjs', import.meta.url), join(repo, '.github/ci/classify.mjs'));
+    copyFileSync(new URL('../../assets/ci/config/python/classify.json', import.meta.url), join(repo, '.github/ci/classify.json'));
+    writeFileSync(join(repo, '.github/ci-setup.json'), JSON.stringify({ protected_paths: [] }));
+    for (const f of ['pyproject.toml', 'uv.lock', 'README.md']) writeFileSync(join(repo, f), 'x\n');
+    const env = {
+      PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'),
+      GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid',
+    };
+    writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+    const git = (...args) => {
+      const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8', timeout: 20_000 });
+      assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    git('init', '-q', '-b', 'main');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'before');
+    const before = git('rev-parse', 'HEAD');
+    writeFileSync(join(repo, 'README.md'), 'y\n');
+    git('commit', '-q', '-am', 'pushed');
+    const run = (stepEnv) => {
+      const output = join(dir, 'github-output');
+      writeFileSync(output, '');
+      const res = spawnSync('bash', ['-e', '-c', step.run], {
+        cwd: repo, encoding: 'utf8', timeout: 30_000, env: { ...env, RUNNER_TEMP: runnerTemp, GITHUB_OUTPUT: output, ...stepEnv },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      return Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((l) => l.split('=')));
+    };
+    const pushed = run({ EVENT: 'push', PUSH_BEFORE: before });
+    assert.equal(pushed.push_base, before, 'the scan reads the pushed range');
+    assert.equal(pushed.base, '', 'a secrets task that reads only SCAN_BASE scans the whole tree');
+    assert.equal(pushed.code, 'true', 'a push still turns every flag on');
+    assert.equal(pushed.docs, 'true');
+    // A push that creates the branch, a previous head that the checkout lacks, no value, and an
+    // event that is not a push: no base, so the scan reads the whole tree.
+    for (const stepEnv of [{ EVENT: 'push', PUSH_BEFORE: '0'.repeat(40) }, { EVENT: 'push', PUSH_BEFORE: 'f'.repeat(40) },
+      { EVENT: 'push', PUSH_BEFORE: '' }, { EVENT: 'workflow_dispatch', PUSH_BEFORE: before }]) {
+      assert.deepEqual([run(stepEnv).base, run(stepEnv).push_base], ['', ''], JSON.stringify(stepEnv));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The run line of the secrets task in every shape's template before SCAN_PUSH_BASE (commit 2a55b1c).
+// A re-run of ci-setup keeps an existing mise.toml, so a repo set up then keeps this task while
+// render regenerates ci.yml. The owned workflow must stay correct with it.
+const OLDER_SECRETS_RUN = 'if [ -n "${SCAN_BASE:-}" ]; then git log -n 0 --remerge-diff "${SCAN_BASE}..HEAD" >/dev/null && gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff ${SCAN_BASE}..HEAD"; else gitleaks dir --redact --exit-code 1 .; fi';
+
+// The run line of the secrets task in the current template of a shape (a TOML literal string).
+function secretsRun(shape) {
+  const text = readFileSync(new URL(`../../assets/templates/files/mise.${shape}.toml`, import.meta.url), 'utf8');
+  return /\n\[tasks\.secrets\]\n(?:[^[][^\n]*\n)*?run = '([^'\n]*)'\n/.exec(text)[1];
+}
+
+test('push: the scan step env of the rendered ci.yml keeps the whole-tree scan of an older secrets task, and the current task scans the range and the tree', (t) => {
+  for (const c of ['bash', 'git', 'jq', 'sh']) if (!commandExists(c)) { t.skip(`${c} not on PATH`); return; }
+  const dir = mkdtempSync(join(tmpdir(), 'ci-setup-older-secrets-'));
+  try {
+    const env = {
+      PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'),
+      GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid',
+    };
+    writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+    // A stub gitleaks records each scan by its subcommand.
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    const log = join(dir, 'gitleaks.log');
+    writeFileSync(join(bin, 'gitleaks'), `#!/bin/sh\necho "$1" >> '${log}'\n`, { mode: 0o755 });
+    let n = 0;
+    for (const [shape, layout] of CASES) {
+      const repo = join(dir, `r${n++}`);
+      const runnerTemp = join(repo, '..', `t${n}`);
+      mkdirSync(join(repo, '.github', 'ci'), { recursive: true });
+      mkdirSync(runnerTemp);
+      copyFileSync(new URL('../../assets/ci/classify.mjs', import.meta.url), join(repo, '.github/ci/classify.mjs'));
+      copyFileSync(new URL(`../../assets/ci/config/${shape}/classify.json`, import.meta.url), join(repo, '.github/ci/classify.json'));
+      writeFileSync(join(repo, '.github/ci-setup.json'), JSON.stringify({ protected_paths: [] }));
+      writeFileSync(join(repo, 'README.md'), 'x\n');
+      const git = (...args) => {
+        const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8', timeout: 20_000 });
+        assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+      git('init', '-q', '-b', 'main');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'before');
+      const before = git('rev-parse', 'HEAD');
+      writeFileSync(join(repo, 'README.md'), 'y\n');
+      git('commit', '-q', '-am', 'pushed');
+      // The flags step of the rendered ci.yml, run as GitHub Actions runs it on a push.
+      const ci = readWorkflow(render(discovery(shape, layout)).files.get(CI_PATH));
+      const flagsJob = layout === 'private-compact' ? 'check' : 'classify';
+      const flags = ci.jobs[flagsJob].steps.find((s) => s.id === 'flags');
+      const output = join(runnerTemp, 'github-output');
+      writeFileSync(output, '');
+      const res = spawnSync('bash', ['-e', '-c', flags.run], {
+        cwd: repo, encoding: 'utf8', timeout: 30_000,
+        env: { ...env, EVENT: 'push', PUSH_BEFORE: before, RUNNER_TEMP: runnerTemp, GITHUB_OUTPUT: output },
+      });
+      assert.equal(res.status, 0, res.stderr);
+      const out = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((l) => l.split('=')));
+      // The env of the step that runs the secret scan, with each output reference resolved.
+      const scanStep = Object.values(ci.jobs).flatMap((j) => j.steps ?? []).find((s) => /mise run (secrets|check:base)\b/.test(s?.run ?? ''));
+      const scanEnv = Object.fromEntries(Object.entries(scanStep.env ?? {}).map(([k, v]) => {
+        const m = /^\$\{\{ (?:steps\.flags|needs\.classify)\.outputs\.([a-z_]+) \}\}$/.exec(v);
+        assert.ok(m, `${shape} ${layout}: ${k}: ${v}`);
+        return [k, out[m[1]] ?? ''];
+      }));
+      const scans = (run) => {
+        rmSync(log, { force: true });
+        const r = spawnSync('sh', ['-c', '-e', run], {
+          cwd: repo, encoding: 'utf8', timeout: 30_000,
+          env: { ...env, PATH: `${bin}:${process.env.PATH}`, GITHUB_EVENT_NAME: 'push', ...scanEnv },
+        });
+        assert.equal(r.status, 0, `${shape} ${layout}: ${r.stderr}`);
+        return readFileSync(log, 'utf8').trim().split('\n');
+      };
+      assert.deepEqual(scans(OLDER_SECRETS_RUN), ['dir'], `${shape} ${layout}: the older task scans the whole tree`);
+      assert.deepEqual(scans(secretsRun(shape)), ['git', 'dir'], `${shape} ${layout}: the current task scans the range, then the tree`);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -3,7 +3,7 @@
     schedule:
       interval: weekly
     cooldown:
-      default-days: 7
+      default-days: __COOLDOWN_DAYS__
     groups:
       npm-production:
         dependency-type: production

@@ -1,5 +1,4 @@
 {
-  "message": "Add README and .gitignore (ci-setup bootstrap commit)",
   "files": {
     "README.md": "# __REPO_NAME__\n",
     ".gitignore": "# Dependencies and build output\nnode_modules/\ndist/\ncoverage/\n.venv/\ntarget/\n\n# Test reports: the test tasks write them; they never belong in a commit\nreports/\ntest-results/\nplaywright-report/\n\n# Agent worktrees\n.claude/worktrees/\n\n# Python bytecode, packaging metadata and coverage data\n__pycache__/\n*.pyc\n*.egg-info/\n.coverage\nhtmlcov/\n\n# Local environment: commit .env.example, never .env\n.env\n.env.*\n!.env.example\n\n# Editors and OS\n.DS_Store\n.idea/\n.vscode/\n"

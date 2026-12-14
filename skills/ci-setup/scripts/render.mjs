@@ -19,7 +19,8 @@
 // (Python: uv.lock) lacks; a Rust repo gets its tools from mise.toml and lists none.
 // `dormant_stack` is true for an empty repo with a Declared TypeScript, Python or Rust stack and no
 // root package.json, pyproject.toml or Cargo.toml; `dev_dependencies` is then empty, so setup
-// creates none of them.
+// creates none of them, and `dormant_dev_tools` lists the dev tools with the versions that the
+// user adds with the manifest.
 // Exit codes: 0 ok, 1 failed (invariant errors), 2 incomplete (bad usage or input, or an
 // organization-owned repo without --owner), 3 precondition not met (discovery stopped,
 // unsupported shape, no Declared stack, or a Rust repo whose rust-version or edition needs a
@@ -29,7 +30,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codeownersMatcher } from '../assets/ci/classify.mjs';
-import { EXIT, MANIFEST_PATH, OWNED_WORKFLOWS } from './lib/constants.mjs';
+import { EXIT, JOBS, MANIFEST_PATH, OWNED_WORKFLOWS } from './lib/constants.mjs';
 import { checkInvariants } from './lib/invariants.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import {
@@ -281,6 +282,8 @@ export function planRepoFiles(repoFiles, agentsSection, repoDir) {
 // .gitignore (assets/api/bootstrap.json) lists them; an existing .gitignore that lacks one gets
 // a needs_review decision, because classify.mjs --local counts untracked files as changes.
 export const GITIGNORE_ENTRIES = ['reports/', 'test-results/', 'playwright-report/', '.claude/worktrees/'];
+// The Playwright outputs of the e2e job. A shape without that job does not ask for them.
+export const PLAYWRIGHT_GITIGNORE_ENTRIES = ['test-results/', 'playwright-report/'];
 // The Python shape adds the files that a test run or an editable install writes: bytecode
 // (the Classifier counts it as code, because Python can import it), packaging metadata and
 // coverage data.
@@ -291,9 +294,11 @@ export const PYTHON_GITIGNORE_ENTRIES = ['__pycache__/', '*.pyc', '*.egg-info/',
 export const RUST_GITIGNORE_ENTRIES = ['target/'];
 
 export function gitignoreEntries(stack) {
-  if (stack === 'python') return [...GITIGNORE_ENTRIES, ...PYTHON_GITIGNORE_ENTRIES];
-  if (stack === 'rust') return [...GITIGNORE_ENTRIES, ...RUST_GITIGNORE_ENTRIES];
-  return GITIGNORE_ENTRIES;
+  const hasE2eJob = Object.values(JOBS[stack] ?? {}).some((ids) => ids.includes('e2e'));
+  const entries = hasE2eJob ? GITIGNORE_ENTRIES : GITIGNORE_ENTRIES.filter((e) => !PLAYWRIGHT_GITIGNORE_ENTRIES.includes(e));
+  if (stack === 'python') return [...entries, ...PYTHON_GITIGNORE_ENTRIES];
+  if (stack === 'rust') return [...entries, ...RUST_GITIGNORE_ENTRIES];
+  return entries;
 }
 
 // Lines that cover an entry under another common spelling (GitHub's Python template writes
@@ -432,6 +437,7 @@ export async function runRender(args, deps, io) {
     written: errors.length ? [] : [...all.keys()].sort(),
     dev_dependencies: rf.dev_dependencies ?? [],
     dormant_stack: rf.dormant_stack === true,
+    dormant_dev_tools: rf.dormant_dev_tools ?? [],
     skipped_existing: plan.skipped,
     merged_existing: plan.merged,
     decisions,
