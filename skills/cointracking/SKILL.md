@@ -1,9 +1,16 @@
 ---
 name: cointracking
-description: 'Reconcile CoinTracking books or inspect import health, exports, duplicates, balances, and report readiness. Use for bookkeeping close and accounting diagnostics. Excludes resolving individual unmatched transfers.'
+description: 'Reconcile CoinTracking books and resolve unmatched deposits and withdrawals. Use for a bookkeeping close, import health, exports, duplicates, balances and report readiness, and for missing-transaction investigations: transfer pairing, bridge and wrap mismatches, swap-and-bridge, airdrop and spam classification, and bulk backlogs. Excludes tax advice and exact on-chain state at a block or date, which the onchain-reconcile skill covers.'
 ---
 
 # CoinTracking
+
+## Choose The Mode
+
+- **Bookkeeping close and diagnostics**: imports, validation, duplicates, balances, spam and tax-report readiness. Follow the Core Workflow below. Load `references/workflows.md`, and `references/classification.md`, `references/german-reporting.md`, `references/onchain-reconciliation.md`, `references/mcp.md` or `references/doc-index.md` as the task needs.
+- **Missing-transaction resolution (transfer pairing)**: resolve rows of the Missing Transactions report one by one or as a backlog. Load `references/missing-transactions.md` first. Load `references/transfer-patterns.md` when a row matches a known pattern, `references/chains.md` for explorers and trade IDs, `references/ui-map.md` for click paths, and `references/bulk-workflow.md` for more than a few dozen rows. For rows of a `HYPE` Börse, also load `references/hyperliquid-import.md`.
+
+A close that finds unmatched transfers switches to the second mode for those rows, then returns to the close.
 
 ## Operating Model
 
@@ -35,13 +42,14 @@ For monthly or quarterly accounting close:
 3. Validate transaction hygiene:
    - `Reports -> Checks -> Validate Transactions`: fix red errors first, then orange warnings.
    - `Reports -> Checks -> Duplicate Transactions`: review duplicate sources before deletion.
-   - `Reports -> Checks -> Missing Transactions`: prioritize unmatched or low-confidence transfers.
+   - `Reports -> Checks -> Missing Transactions`: prioritize unmatched or low-confidence transfers; resolve them with `references/missing-transactions.md`.
    - `Analysis -> Transactions -> Double-Entry List`: export CSV/Excel and inspect ledger warnings or unusual imbalances.
 4. Reconcile balances:
    - Compare `Balance Check`, `API Live Data`, `Balance by Exchange`, exchange statements, and on-chain balances.
    - Treat missing live reported balances as inconclusive, not clean.
 5. Remove spam:
    - Verify suspicious token hashes/contracts on the relevant explorer.
+   - Before any delete, search the ticker for a later disposal; keep the receipt of a token that was ever sold. Marking as spam can delete every row of the ticker, which is a destructive bulk edit.
    - Use `Tools -> Spam Center` or `Transactions -> Mark as Spam` so spam does not re-import.
    - Use importer start dates when old deleted entries keep returning.
 6. Export diagnostic data and run the audit script:
@@ -71,13 +79,36 @@ python3 "<skill-root>/scripts/cointracking_csv_audit.py" /path/to/export-folder 
 
 Read the generated Markdown summary before opening raw CSVs. If the script reports candidate row numbers, inspect just those rows with `python`, `csvcut`, `xsv`, or a small one-off filter.
 
+## Missing-Transaction Scripts
+
+For a bulk backlog, the scripts read exports from a private working directory that the user chooses outside the skill. Run data (exports, overrides, decisions, the board) stays there, never in the skill.
+
+```bash
+python3 "<skill-root>/scripts/missing_tx_classify.py" --missing <missing-transactions.csv> --ledger <trade-table.json> --workdir <dir> [--de-minimis-eur N]
+python3 "<skill-root>/scripts/missing_tx_guard.py" <dir>/decision.csv [<dir>/overrides.csv]
+python3 "<skill-root>/scripts/missing_tx_board.py" --decision <dir>/decision.csv --out <dir>/board.html
+```
+
+- `missing_tx_classify.py` joins the missing-transactions export to the ledger export and writes `<dir>/decision.csv`. It reads `<dir>/overrides.csv` (row verdicts) and `<dir>/applied.txt` (one decision-row ID per line, `#` comments; rows already applied in CoinTracking) when they exist.
+- `missing_tx_guard.py` validates the schema of one or more `decision.csv` or `overrides.csv` files. A missing `overrides.csv` is optional and only noted. The other two scripts import it.
+- `missing_tx_board.py` renders every bucket of `decision.csv` as an HTML approval board with proposed actions and explorer links.
+- `missing_tx_common.py` holds the shared loaders, ticker and chain rules and the `decision.csv` writer; the classifier imports it.
+
+`references/bulk-workflow.md` gives the full run and the approval gate.
+
 ## References
 
 Load only the reference needed for the task:
 
 - `references/workflows.md`: monthly/quarterly close checklist, cleanup order, and guidance on when to use MCP, the browser, or exports.
 - `references/doc-index.md`: searchable index of researched CoinTracking quick-start and knowledgebase articles.
-- `references/classification.md`: transaction classification patterns, missing-transaction actions, spam/NFT/bridge/LP/staking heuristics, and UI lookup constraints.
+- `references/classification.md`: meaning of transaction types, airdrop and wrap types, spam/NFT/bridge/LP/staking heuristics, and UI lookup constraints.
+- `references/missing-transactions.md`: per-row resolution of unmatched deposits and withdrawals: effort by value, filters, trade-ID anatomy, counterpart search, origin tracing, type choice, approval and apply.
+- `references/transfer-patterns.md`: worked recipes for recurring cases such as wrap mismatches, mass distributions, swap-and-bridge, un-imported chains, spam NFTs and intent swaps.
+- `references/chains.md`: Börse prefix to explorer mapping, trade-ID parsing, contract names, fringe chains, historical prices, and the Hyperliquid L1 and HyperEVM split.
+- `references/ui-map.md`: German UI pages, filters, advanced search, edit dialog, type grid, spam and delete, and safe bulk selection.
+- `references/bulk-workflow.md`: offline classification and bulk apply for large backlogs, with the scripts above.
+- `references/hyperliquid-import.md`: Hyperliquid import paths and the cleanup of mis-booked `HYPE` rows.
 - `references/german-reporting.md`: Germany-focused reporting notes, German UI labels, CSV import format, timezone/number-format gotchas, and tax-report readiness caveats.
 - `references/onchain-reconciliation.md`: negative-balance and on-chain verification methodology for double-entry/trade-list investigations; use `$onchain-reconcile` for exact on-chain state lookups.
 
