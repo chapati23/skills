@@ -35,7 +35,10 @@ This file holds the steps of SKILL.md phase 4 ("4. Generate").
    Use the first line for pnpm, the second for npm and the third for a Python
    repo. `uv add --dev` adds each tool to the `dev` dependency group of
    `pyproject.toml` and updates `uv.lock`. The frozen or locked install in CI
-   needs the updated manifest and lockfile.
+   needs the updated manifest and lockfile. For a Python repo, render chose
+   each version for the lower bound of `requires-python`; a `needs_review`
+   decision `dev_dependency_python` names each tool whose version it could not
+   check, and `uv add` can fail for such a tool.
 4. Write `mise.lock` for the CI platform and the local platform (for example
    `macos-arm64`). It pins the exact release and checksum of each tool.
    ```

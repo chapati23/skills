@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "flags": {
-    "code": ["src/**", "tests/**", "**/*.py", "**/*.pyi", "**/*.ipynb", "pyproject.toml", "uv.lock", ".python-version",
+    "code": ["src/**", "tests/**", "**/*.py", "**/*.pyi", "**/*.ipynb", "**/__pycache__/**", "**/*.pyc", "pyproject.toml", "uv.lock", ".python-version",
              "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
              "pyrightconfig.json", "pyrefly.toml", "setup.cfg", "setup.py", "requirements*.txt"],
     "docs": ["**/*.md", "**/*.mdx"],
@@ -13,8 +13,8 @@
     "code": ["pyproject.toml"],
     "deps": ["uv.lock"]
   },
-  "ignore": ["LICENSE", "LICENSE.*", ".gitignore", "reports/**", "test-results/**", "playwright-report/**", "coverage/**",
-             "**/__pycache__/**", "**/*.pyc"],
+  "requires_base": ["code", "deps"],
+  "ignore": ["LICENSE", "LICENSE.*", ".gitignore", "reports/**", "test-results/**", "playwright-report/**", "coverage/**"],
   "warn_languages": {
     "typescript": ["package.json", "tsconfig*.json", "**/*.{ts,tsx}"],
     "rust": ["Cargo.toml", "**/*.rs"],

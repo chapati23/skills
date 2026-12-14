@@ -8,7 +8,7 @@
     [ "$EVENT" = pull_request ] && base="$PR_BASE"
     if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
       git diff --name-only -z --no-renames "$base...HEAD" > "$RUNNER_TEMP/changed.txt"
-      node .github/ci/classify.mjs < "$RUNNER_TEMP/changed.txt" > "$RUNNER_TEMP/flags.json"
+      node .github/ci/classify.mjs --stdin --base "$base" < "$RUNNER_TEMP/changed.txt" > "$RUNNER_TEMP/flags.json"
       node .github/ci/classify.mjs --protected < "$RUNNER_TEMP/changed.txt"
     else
       base=""

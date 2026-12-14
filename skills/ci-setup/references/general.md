@@ -46,13 +46,14 @@ concurrency:
 ## Change flags and the Classifier
 
 - Flags: `code`, `e2e`, `docs`, `workflows`, `deps`.
-- `.github/ci/classify.mjs` reads `.github/ci/classify.json`. Config keys: `flags` (globs per flag), `always_all` (a match turns every flag on), `requires` (a flag is forced false while no tracked file matches), `ignore`, `warn_languages`, and `gate` (the task map for the local Gate).
+- `.github/ci/classify.mjs` reads `.github/ci/classify.json`. Config keys: `flags` (globs per flag), `always_all` (a match turns every flag on), `requires` (a flag is forced false while no tracked file matches), `requires_base` (the flags of `requires` that stay on when the base of the comparison has a matching file), `ignore`, `warn_languages`, and `gate` (the task map for the local Gate).
 - `ignore` holds the paths that never set a flag, among them the test output paths `reports/**`, `test-results/**`, `playwright-report/**` and `coverage/**`.
 - Fail open: an unknown path, an empty diff, a missing base SHA, a git error or a git call past its 60 s deadline turns every flag on.
 - Pull requests diff `base.sha...head.sha` (three dots, `git diff --name-only -z --no-renames`, so a non-ASCII path reaches the Classifier unquoted). Push, schedule and dispatch use `--all`.
 - `--all` turns every flag on, then `requires` forces off a flag whose files the repo lacks. The render report lists these flags as `jobs.forced_off_flags`.
 - `--languages` prints a non-failing `::warning` for a language that has files but no job. `--protected` prints a `::notice` for each changed protected path.
 - `requires` keeps Declared-stack jobs skipped in an empty repo. The report marks them unproven.
+- For a flag in `requires_base` (`code` and `deps` in the TypeScript and Python shapes), `requires` forces the flag off only while the stack is dormant on the base too. When a file of the base matches the flag's `requires` patterns and no file at the head does, the change removed the stack's required files (for example `package.json` or `pyproject.toml`): the flag stays on, so the install step fails loudly, and the Classifier prints a non-failing `::warning` on stderr that names the files. The base is `base.sha` on a pull request (the classify step passes it with `--stdin --base`) and the merge-base in `--local` mode (the Gate). Without a readable base (`--all` on push, schedule and dispatch, or a fail-open result), only the head counts: a push that removes those files forces the flag off. A re-run keeps an existing `.github/ci/classify.mjs`, like every seeded file. A setup that was built before this rule therefore keeps its old Classifier, which accepts `--stdin --base` and ignores the base. To get the rule, delete `.github/ci/classify.mjs` on the setup branch and run render again.
 - In this version `lint` and `test` run whenever their stack file exists (public layout). The flags decide `e2e`, `workflows`, the docs-only skip and `deps`.
 
 ## The Gate
@@ -106,7 +107,7 @@ Why two layouts: hosted minutes are free on public repos, so parallel jobs cost 
 - `timeout-minutes` on every job: classify 5, lint 15, test 20, e2e 30, workflows 10, check 20, ci-ok 5.
 - `persist-credentials: false` on every checkout.
 - Caches: restore in every job, save only from `lint` (private: `check`) on a push to the default branch. The TypeScript cache paths and key follow the package manager (`ts.md`, "Toolchain"). A Python repo also caches the uv cache, keyed by `uv.lock`, and the saving job runs `uv cache prune --ci` right before the save (`python.md`, "Cache").
-- Untracked test output and agent worktrees must not count as changes: the Classifier ignores the test output paths, and the bootstrap `.gitignore` lists `reports/`, `test-results/`, `playwright-report/` and `.claude/worktrees/` (`security.md`, settings step 12).
+- Untracked test output and agent worktrees must not count as changes: the Classifier ignores the test output paths, and the bootstrap `.gitignore` lists `reports/`, `test-results/`, `playwright-report/` and `.claude/worktrees/` (`security.md`, settings step 12). It also lists the Python outputs `__pycache__/`, `*.pyc`, `*.egg-info/`, `.coverage` and `htmlcov/`. The Python Classifier sets `code` for `__pycache__/` and `*.pyc` paths, because Python can import committed bytecode.
 - Protected paths include every tool config that a task reads (`security.md`, "Protected paths"), and the `ci-ok` trusted-author step has invariants that render checks (`security.md`, "Fork PRs").
 - Seeded configs: `.markdownlint-cli2.yaml` (`gitignore: true`, MD013 and MD041 off) for the `lint-docs` task, `markdownlint-cli2 '**/*.md' '#**/node_modules'`. A repo with a Renovate config gets no `.github/dependabot.yml` (`security.md`, "Protected paths").
 - One matrix cell on PRs. No macOS on PRs.

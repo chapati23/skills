@@ -11,7 +11,7 @@ import { FLAGS, GATE_MAP, PROTECTED_PATHS } from './lib/constants.mjs';
 import {
   FLAGS as CLASSIFY_FLAGS, classifyPaths, codeownersMatcher, escapeData, escapeProperty,
   globMatch, globToRegExp, languageWarnings, protectedNotices, runFixtures, splitPaths,
-  workflowCommand,
+  validateConfig, workflowCommand,
 } from '../assets/ci/classify.mjs';
 import { lintSkill, main as lintMain, parseFrontmatter } from '../assets/ci/lint-skills.mjs';
 import { adaptClassifierConfig, protectedPaths } from './lib/render-files.mjs';
@@ -185,14 +185,19 @@ for (const shape of SHAPES) {
   });
 }
 
-test('python stack: each config that ruff, mypy, pytest, pyright or pyrefly reads before pyproject.toml is protected', () => {
+test('python stack: each config that ruff, mypy, pytest, pyright, pyrefly or ty reads before pyproject.toml is protected', () => {
   const paths = protectedPaths('python');
+  // setup.cfg ([mypy], [tool:pytest]) and tox.ini ([pytest]) hold mypy and pytest settings.
   const configs = ['ruff.toml', '.ruff.toml', 'src/pkg/ruff.toml', 'mypy.ini', '.mypy.ini', 'pytest.toml', '.pytest.toml',
-    'pytest.ini', '.pytest.ini', 'pyrightconfig.json', 'pyrefly.toml', '.markdownlint-cli2.yaml', 'mise.toml'];
+    'pytest.ini', '.pytest.ini', 'pyrightconfig.json', 'pyrefly.toml', 'ty.toml', 'setup.cfg', 'tox.ini',
+    '.markdownlint-cli2.yaml', 'mise.toml'];
   for (const file of configs) assert.ok(paths.some((p) => codeownersMatcher(p)(file)), `${file} is not protected`);
   // Dependency manifests and lockfiles stay unprotected (security.md), and so do other stacks' configs.
   for (const file of ['pyproject.toml', 'uv.lock', 'biome.json', 'tsconfig.json', '.shellcheckrc']) {
     assert.ok(!paths.some((p) => codeownersMatcher(p)(file)), `${file} is protected`);
+  }
+  for (const stack of ['typescript', 'docs-repo']) {
+    for (const file of ['setup.cfg', 'tox.ini']) assert.ok(!protectedPaths(stack).some((p) => codeownersMatcher(p)(file)), `${stack}: ${file}`);
   }
 });
 
@@ -221,6 +226,8 @@ test('fixtures cover the required rows', () => {
     'dotfile', 'unknown-path', 'declared-no-files', 'drift-cargo', 'drift-acknowledged', 'protected-agents-md',
     'protected-biome', 'base-push', 'base-pr', 'ignored-test-output'];
   for (const shape of SHAPES) for (const id of common) assert.ok(ids(shape).has(id), `${shape}: ${id}`);
+  for (const [shape, id] of [['typescript', 'removed-package-json'], ['typescript', 'dormant-on-base'],
+    ['python', 'removed-pyproject'], ['python', 'dormant-on-base']]) assert.ok(ids(shape).has(id), `${shape}: ${id}`);
   for (const id of ['2.6-readme', '2.6-src', '2.6-workflow', '2.6-lockfile', '2.6-integration', '2.6-e2e',
     '2.6-draft-src', '2.6-empty-declared', '2.6-python-appears', 'e2e-app-router', 'e2e-ui-assets',
     'e2e-public-only']) assert.ok(ids('typescript').has(id), id);
@@ -262,6 +269,23 @@ test('drift warning text: v1 language and Appendix A language', () => {
     '::warning title=ci-setup::rust files found, but CI has no rust job. Run /ci-setup again to add one.',
     '::warning title=ci-setup::go files found, but CI has no go job. not supported by ci-setup v1.',
   ]);
+});
+
+test('requires_base: only the listed flags stay on when the base has their files', () => {
+  const config = readJson(cfgPath('typescript'));
+  const tracked = ['README.md', 'src/a.ts'];
+  const base = [...tracked, 'package.json', 'pnpm-lock.yaml', 'playwright.config.ts'];
+  const all = classifyPaths(['package.json', 'pnpm-lock.yaml', 'playwright.config.ts'], config, tracked, { baseTracked: base });
+  assert.deepEqual(all.kept.map((k) => k.flag).sort(), ['code', 'deps']);
+  assert.equal(all.flags.e2e, false);
+  // Without the key no flag stays on: requires reads the head only.
+  const { requires_base: _drop, ...noKeep } = config;
+  const off = classifyPaths(['package.json'], noKeep, tracked, { baseTracked: base });
+  assert.deepEqual(off.kept, []);
+  assert.equal(off.flags.code, false);
+  // The key names flags that requires lists.
+  assert.throws(() => validateConfig({ ...config, requires_base: ['docs'] }), /requires_base/);
+  assert.throws(() => validateConfig({ ...config, requires_base: 'code' }), /requires_base/);
 });
 
 test('requires is skipped when the tracked list is unknown (fail open)', () => {
@@ -339,6 +363,47 @@ test('CLI --local: a missing ref behaves like --all; a real ref diffs the workin
   assert.match(out.stdout, new RegExp(`^base=${git(root, 'rev-parse', 'main')}$`, 'm'), 'github-output prints the merge-base');
   const gone = runClassify(['--config', cfgPath('typescript'), '--local', '--base-ref', 'origin/nope', '--format', 'github-output'], { cwd: root });
   assert.match(gone.stdout, /^base=$/m, 'no base when the ref is missing');
+});
+
+test('CLI CI mode (--stdin --base): removing pyproject.toml of an active stack keeps code and deps on and warns', (t) => {
+  const root = initRepo(t, ['pyproject.toml', 'uv.lock', 'README.md', 'src/demo/__init__.py', 'tests/test_demo.py']);
+  const base = git(root, 'rev-parse', 'HEAD');
+  git(root, 'rm', '-q', 'pyproject.toml', 'uv.lock');
+  git(root, 'commit', '-q', '-m', 'drop the manifest');
+  const input = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames', `${base}...HEAD`], { cwd: root, env: GIT_ENV, encoding: 'utf8' });
+  const r = runClassify(['--config', cfgPath('python'), '--stdin', '--base', base], { cwd: root, input });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { code: true, e2e: false, docs: true, workflows: true, deps: true });
+  assert.match(r.stderr, /^::warning title=ci-setup::the code flag stays on: pyproject\.toml exists on the base but not at the head/m);
+  assert.match(r.stderr, /^::warning title=ci-setup::the deps flag stays on: uv\.lock exists on the base/m);
+  // Without a base the Classifier cannot tell a removed stack from a dormant one: today's rule.
+  const noBase = runClassify(['--config', cfgPath('python'), '--stdin'], { cwd: root, input });
+  assert.deepEqual(JSON.parse(noBase.stdout), { code: false, e2e: false, docs: true, workflows: true, deps: false });
+  assert.doesNotMatch(noBase.stderr, /::warning/);
+});
+
+test('CLI CI mode (--stdin --base): a stack that is dormant on the base too stays off, with no warning', (t) => {
+  const root = initRepo(t, ['README.md', '.gitignore', 'mise.toml']);
+  const base = git(root, 'rev-parse', 'HEAD');
+  write(root, 'README.md', 'changed\n');
+  write(root, '.github/workflows/ci.yml', 'on: push\n');
+  git(root, 'add', '-A');
+  git(root, 'commit', '-q', '-m', 'workflow');
+  const r = runClassify(['--config', cfgPath('python'), '--stdin', '--base', base], { cwd: root, input: 'README.md\n.github/workflows/ci.yml\n' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { code: false, e2e: false, docs: true, workflows: true, deps: false });
+  assert.doesNotMatch(r.stderr, /::warning/);
+});
+
+test('CLI --local: removing package.json in the working tree keeps code on; stdout stays key=value', (t) => {
+  const root = initRepo(t, ['package.json', 'pnpm-lock.yaml', 'README.md', 'src/a.ts']);
+  git(root, 'checkout', '-q', '-b', 'work');
+  git(root, 'rm', '-q', 'package.json');
+  const r = runClassify(['--config', cfgPath('typescript'), '--local', '--base-ref', 'main', '--format', 'github-output'], { cwd: root });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /^code=true$/m);
+  assert.ok(r.stdout.trim().split('\n').every((l) => /^[a-z0-9_]+=/.test(l)), 'a warning on stdout would break the Gate and GITHUB_OUTPUT');
+  assert.match(r.stderr, /^::warning title=ci-setup::the code flag stays on: package\.json exists on the base/m);
 });
 
 test('CLI --languages: Cargo.toml warns, exit 0, writes the step summary; acknowledged stays quiet', (t) => {

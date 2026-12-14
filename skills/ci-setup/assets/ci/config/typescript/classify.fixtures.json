@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "comment": "Classifier fixture rows for the typescript shape. Run: node .github/ci/classify.mjs --test. Row modes: diff (default), all, git-error, languages, protected. `tracked` is the default tracked file list; a row may override it.",
+  "comment": "Classifier fixture rows for the typescript shape. Run: node .github/ci/classify.mjs --test. Row modes: diff (default), all, git-error, languages, protected. `tracked` is the default tracked file list; a row may override it. A diff row may give base_tracked (the files of the base) and expect_kept (the flags that requires keeps on because the base has their files).",
   "tracked": [
     ".github/ci-setup.json",
     ".github/ci/classify.json",
@@ -25,8 +25,8 @@
     "eslint.config.*", ".eslintrc*", "jest.config.*", "vite.config.*",
     ".markdownlint*", ".markdownlint-cli2.*", ".shellcheckrc", ".editorconfig",
     "ruff.toml", "pytest.ini", "mypy.ini", ".ruff.toml", ".mypy.ini", "pytest.toml", ".pytest.toml",
-    ".pytest.ini", "pyrightconfig.json", "pyrefly.toml", "clippy.toml", "rustfmt.toml", "deny.toml",
-    "rust-toolchain.toml"
+    ".pytest.ini", "pyrightconfig.json", "pyrefly.toml", "ty.toml", "setup.cfg", "tox.ini", "clippy.toml",
+    "rustfmt.toml", "deny.toml", "rust-toolchain.toml"
   ],
   "rows": [
     {"id": "ignored-test-output", "name": "test and coverage output under reports/, test-results/, playwright-report/ and coverage/ sets no flag",
@@ -70,6 +70,24 @@
      "mode": "all",
      "tracked": ["README.md", ".gitignore", ".github/workflows/ci.yml", ".github/ci/classify.json", "mise.toml"],
      "expect": {"code": false, "e2e": false, "docs": true, "workflows": true, "deps": false}},
+    {"id": "removed-package-json", "name": "a change that removes package.json and the lockfile of an active stack keeps code and deps on (the base has them)",
+     "paths": ["package.json", "pnpm-lock.yaml"],
+     "tracked": ["README.md", "src/index.ts", ".github/workflows/ci.yml"],
+     "base_tracked": ["README.md", "package.json", "pnpm-lock.yaml", "src/index.ts", ".github/workflows/ci.yml"],
+     "expect": {"code": true, "e2e": false, "docs": true, "workflows": true, "deps": true},
+     "expect_kept": ["code", "deps"]},
+    {"id": "removed-playwright-config", "name": "a change that removes playwright.config.ts turns e2e off: requires_base lists only code and deps",
+     "paths": ["playwright.config.ts"],
+     "tracked": ["README.md", "package.json", "pnpm-lock.yaml", "src/index.ts"],
+     "base_tracked": ["README.md", "package.json", "pnpm-lock.yaml", "src/index.ts", "playwright.config.ts"],
+     "expect": {"code": true, "e2e": false, "docs": false, "workflows": false, "deps": false},
+     "expect_kept": []},
+    {"id": "dormant-on-base", "name": "a Declared stack that is dormant on the base too: requires forces code, e2e and deps false",
+     "paths": [".github/workflows/ci.yml"],
+     "tracked": ["README.md", ".gitignore", ".github/workflows/ci.yml", "mise.toml"],
+     "base_tracked": ["README.md", ".gitignore", ".github/workflows/ci.yml", "mise.toml"],
+     "expect": {"code": false, "e2e": false, "docs": true, "workflows": true, "deps": false},
+     "expect_kept": []},
     {"id": "declared-no-files-pr", "name": "Declared stack with no files: requires also applies after always_all",
      "paths": [".github/workflows/ci.yml", "mise.toml"],
      "tracked": ["README.md", ".gitignore", ".github/workflows/ci.yml", "mise.toml"],

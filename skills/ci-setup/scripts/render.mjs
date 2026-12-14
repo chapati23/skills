@@ -16,7 +16,7 @@
 // existing CODEOWNERS (the first of .github/, the root and docs/, as GitHub reads them) gets the
 // protected-path rules as a `# ci-setup:start` / `# ci-setup:end` block at its end; the report
 // lists it under merged_existing. `dev_dependencies` lists the tools the tasks call that package.json
-// (Python: pyproject.toml) lacks.
+// (Python: uv.lock) lacks.
 // `dormant_stack` is true for an empty repo with a Declared TypeScript or Python stack and no root
 // package.json or pyproject.toml; `dev_dependencies` is then empty, so setup creates neither.
 // Exit codes: 0 ok, 1 failed (invariant errors), 2 incomplete (bad usage or input, or an
@@ -27,13 +27,13 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSy
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { codeownersMatcher } from '../assets/ci/classify.mjs';
-import { EXIT, MANIFEST_PATH, OWNED_WORKFLOWS } from './lib/constants.mjs';
+import { EXIT, MANIFEST_PATH, OWNED_WORKFLOWS, stackMigrationDeletes } from './lib/constants.mjs';
 import { checkInvariants } from './lib/invariants.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import {
   buildManifest, CODEOWNERS_END, CODEOWNERS_LOCATIONS, CODEOWNERS_START, findTokens, isCopiedAsset,
   mergeAgentsMd, mergeClaudeMd, mergeCodeowners, renderRepoFiles, requiredKeys as fileKeys,
-  resolveStack, stackTasks, stripCodeownersBlock, unavailableFeatures,
+  resolveStack, STACK_SEEDED_FILES, stackTasks, stripCodeownersBlock, unavailableFeatures,
 } from './lib/render-files.mjs';
 import { renderWorkflows, requiredKeys as workflowKeys } from './lib/render-workflows.mjs';
 
@@ -116,6 +116,7 @@ function buildOptions(args, discovery, declared, repoDir) {
   return {
     package_json: readPackageJson(repoDir),
     pyproject_toml: readPyproject(repoDir),
+    uv_lock: readIfExists(join(repoDir, 'uv.lock')),
     now: args.now ?? new Date().toISOString(),
     pinning: args.pinning ?? 'lockfile',
     owner_login: args.owner ?? discovery.repo?.owner ?? null,
@@ -274,13 +275,26 @@ export function planRepoFiles(repoFiles, agentsSection, repoDir) {
 // .gitignore (assets/api/bootstrap.json) lists them; an existing .gitignore that lacks one gets
 // a needs_review decision, because classify.mjs --local counts untracked files as changes.
 export const GITIGNORE_ENTRIES = ['reports/', 'test-results/', 'playwright-report/', '.claude/worktrees/'];
+// The Python shape adds the files that a test run or an editable install writes: bytecode
+// (the Classifier counts it as code, because Python can import it), packaging metadata and
+// coverage data.
+export const PYTHON_GITIGNORE_ENTRIES = ['__pycache__/', '*.pyc', '*.egg-info/', '.coverage', 'htmlcov/'];
 
-// The entries of GITIGNORE_ENTRIES that a .gitignore text does not list. A line matches with or
-// without a leading `/`, a trailing `/` or a trailing `/**`. Negations are not read.
-export function missingGitignoreEntries(text) {
+export function gitignoreEntries(stack) {
+  return stack === 'python' ? [...GITIGNORE_ENTRIES, ...PYTHON_GITIGNORE_ENTRIES] : GITIGNORE_ENTRIES;
+}
+
+// Lines that cover an entry under another common spelling (GitHub's Python template writes
+// *.py[cod]).
+const GITIGNORE_ALIASES = { '*.pyc': [/^\*\.py\[[a-z]*c[a-z]*\]$/] };
+
+// The entries that a .gitignore text does not list (default: GITIGNORE_ENTRIES). A line matches
+// with or without a leading `/`, a trailing `/` or a trailing `/**`. Negations are not read.
+export function missingGitignoreEntries(text, entries = GITIGNORE_ENTRIES) {
   const norm = (s) => s.trim().replace(/^\//, '').replace(/\/\*\*$/, '').replace(/\/$/, '');
-  const have = new Set(String(text).split(/\r?\n/).filter((l) => l.trim() && !l.startsWith('#')).map(norm));
-  return GITIGNORE_ENTRIES.filter((e) => !have.has(norm(e)));
+  const lines = String(text).split(/\r?\n/).filter((l) => l.trim() && !l.startsWith('#')).map(norm);
+  const have = new Set(lines);
+  return entries.filter((e) => !have.has(norm(e)) && !(GITIGNORE_ALIASES[e] ?? []).some((re) => lines.some((l) => re.test(l))));
 }
 
 // Task names that an existing mise.toml does not define.
@@ -362,10 +376,19 @@ export async function runRender(args, deps, io) {
     const missing = missingMiseTasks(readFileSync(join(repoDir, 'mise.toml'), 'utf8'), stackTasks(rf.stack));
     decisions.push({ key: 'mise.toml', value: missing.length ? `kept the existing mise.toml; it lacks the tasks ${missing.join(', ')}` : 'kept the existing mise.toml; it defines every task', source: 'detected', needs_review: missing.length > 0 });
   }
+  // An earlier run recorded another stack. Render keeps every seeded file that exists, so the
+  // files of the old stack would stay next to the new workflows.
+  const recorded = discovery.recorded_stack ?? null;
+  if (recorded && recorded !== rf.stack) {
+    const stale = STACK_SEEDED_FILES.filter((p) => plan.skipped.includes(p));
+    decisions.push(stale.length
+      ? { key: 'stack_migration', value: `.github/ci-setup.json records the stack ${recorded}, and this run builds ${rf.stack}; render kept ${stale.join(', ')} of the ${recorded} setup, which do not fit the ${rf.stack} workflows. Delete ${stackMigrationDeletes(recorded, stale).join(', ')} on the setup branch, then render again`, source: 'detected', needs_review: true }
+      : { key: 'stack_migration', value: `the stack changes from ${recorded} to ${rf.stack}; no seeded file of the ${recorded} setup is left`, source: 'detected' });
+  }
   const gitignore = readIfExists(join(repoDir, '.gitignore'));
-  const ignoreMissing = gitignore == null ? [] : missingGitignoreEntries(gitignore);
+  const ignoreMissing = gitignore == null ? [] : missingGitignoreEntries(gitignore, gitignoreEntries(rf.stack));
   if (ignoreMissing.length) {
-    decisions.push({ key: '.gitignore', value: `the existing .gitignore lacks ${ignoreMissing.join(', ')}; add them, or test reports and agent worktrees count as changed paths`, source: 'detected', needs_review: true });
+    decisions.push({ key: '.gitignore', value: `the existing .gitignore lacks ${ignoreMissing.join(', ')}; add them, or the local Gate counts these generated files as changed paths and an agent can commit them`, source: 'detected', needs_review: true });
   }
 
   const ownedFiles = {};

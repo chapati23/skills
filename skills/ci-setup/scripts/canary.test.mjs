@@ -425,7 +425,31 @@ test('start plants a pytest test for a Python repo found by discovery, with no -
   assert.equal(r.code, 0, r.stderr + JSON.stringify(r.out));
   assert.equal(r.out.not_run ?? false, false, JSON.stringify(r.out));
   const text = git(env, dir, ['--git-dir', origin, 'show', `${r.out.sha}:tests/test_ci_setup_canary.py`]);
-  assert.match(text, /^    assert 1 == 2$/m);
+  assert.match(text, /^    pytest\.fail\("ci-setup canary: this test fails on purpose"\)$/m);
+});
+
+test('the Python case files that must pass lint pass ruff with every rule; case b fails it (skips without ruff)', (t) => {
+  const probe = spawnSync('ruff', ['--version'], { encoding: 'utf8' });
+  if (probe.error || probe.status !== 0) { t.skip('ruff not on PATH'); return; }
+  const dir = tmp(t);
+  const files = {};
+  for (const id of ['a', 'b', 'd']) {
+    for (const ch of buildCase(id, { shape: 'python', layout: LAYOUTS.PUBLIC, testRunner: 'pytest' }).changes) {
+      fs.mkdirSync(path.dirname(path.join(dir, ch.path)), { recursive: true });
+      fs.writeFileSync(path.join(dir, ch.path), ch.content);
+      files[id] = ch.path;
+    }
+  }
+  fs.writeFileSync(path.join(dir, 'pyproject.toml'), '[project]\nname = "canary"\nversion = "0.1.0"\nrequires-python = ">=3.12"\n');
+  const ruff = (...args) => spawnSync('ruff', [...args, '--no-cache'], { cwd: dir, encoding: 'utf8' });
+  // D203/D213 conflict with D211/D212; CPY001 asks for a copyright header.
+  const strict = ['--select', 'ALL', '--ignore', 'D203,D213,CPY001'];
+  for (const id of ['a', 'd']) {
+    const lint = ruff('check', ...strict, files[id]);
+    assert.equal(lint.status, 0, `${id}: ${lint.stdout}`);
+    assert.equal(ruff('format', '--check', files[id]).status, 0, id);
+  }
+  assert.notEqual(ruff('check', files.b).status, 0, 'case b must fail lint');
 });
 
 test('start refuses a branch without a canary prefix', (t) => {
@@ -882,6 +906,13 @@ test('cases: slice-1 ids, shapes and expectations per layout', () => {
   const pytestD = buildCase('d', { shape: 'python', layout: LAYOUTS.PUBLIC, testRunner: 'pytest' });
   assert.equal(pytestD.changes[0].path, 'tests/test_ci_setup_canary.py');
   assert.match(pytestD.changes[0].content, /^def test_ci_setup_canary_fails_on_purpose\(\) -> None:$/m);
+  // Strict rule sets: no comparison of constants or magic value (PLR0133, PLR2004), and a PEP 723
+  // block, which ruff's INP001 skips, in each Python file that must pass lint.
+  assert.doesNotMatch(pytestD.changes[0].content, /\bassert\b/);
+  for (const id of ['a', 'd']) {
+    const b = buildCase(id, { shape: 'python', layout: LAYOUTS.PUBLIC, testRunner: 'pytest' });
+    assert.match(b.changes[0].content, /^# \/\/\/ script\n# dependencies = \[\]\n# \/\/\/\n"""/, id);
+  }
   assert.deepEqual(pytestD.expectSteps.map((s) => `${s.job}/${s.step}/${s.conclusion}`), ['test/install/success', 'test/unit/failure']);
   // A runner that the shape has no test for: the case is not run, never pushed with no content.
   assert.match(buildCase('d', { shape: 'python', layout: LAYOUTS.PUBLIC, testRunner: 'vitest' }).notRun, /plants no vitest test in a python repo/);

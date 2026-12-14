@@ -452,6 +452,53 @@ test('classify step: a non-ASCII changed path reaches the Classifier unquoted', 
   }
 });
 
+test('classify step: a pull request that removes pyproject.toml of an active stack keeps code and deps on', (t) => {
+  for (const c of ['bash', 'git', 'jq']) if (!commandExists(c)) { t.skip(`${c} not on PATH`); return; }
+  const step = readWorkflow(render(discovery('python', 'public-parallel')).files.get(CI_PATH))
+    .jobs.classify.steps.find((s) => s.id === 'flags');
+  const dir = mkdtempSync(join(tmpdir(), 'ci-setup-classify-step-'));
+  try {
+    const repo = join(dir, 'repo');
+    const runnerTemp = join(dir, 'runner');
+    mkdirSync(join(repo, '.github', 'ci'), { recursive: true });
+    mkdirSync(join(repo, 'src'));
+    mkdirSync(runnerTemp);
+    copyFileSync(new URL('../../assets/ci/classify.mjs', import.meta.url), join(repo, '.github/ci/classify.mjs'));
+    copyFileSync(new URL('../../assets/ci/config/python/classify.json', import.meta.url), join(repo, '.github/ci/classify.json'));
+    writeFileSync(join(repo, '.github/ci-setup.json'), JSON.stringify({ protected_paths: [] }));
+    for (const f of ['pyproject.toml', 'uv.lock', 'src/app.py']) writeFileSync(join(repo, f), 'x\n');
+    const env = {
+      PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'),
+      GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid',
+    };
+    writeFileSync(env.GIT_CONFIG_GLOBAL, '');
+    const git = (...args) => {
+      const r = spawnSync('git', args, { cwd: repo, env, encoding: 'utf8', timeout: 20_000 });
+      assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    git('init', '-q', '-b', 'main');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'base');
+    const base = git('rev-parse', 'HEAD');
+    git('rm', '-q', 'pyproject.toml', 'uv.lock');
+    git('commit', '-q', '-m', 'drop the manifest');
+    const output = join(dir, 'github-output');
+    writeFileSync(output, '');
+    const res = spawnSync('bash', ['-e', '-c', step.run], {
+      cwd: repo, encoding: 'utf8', timeout: 30_000,
+      env: { ...env, EVENT: 'pull_request', PR_BASE: base, RUNNER_TEMP: runnerTemp, GITHUB_OUTPUT: output },
+    });
+    assert.equal(res.status, 0, res.stderr);
+    const out = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map((l) => l.split('=')));
+    assert.equal(out.code, 'true', 'the install step must run and fail, not skip');
+    assert.equal(out.deps, 'true');
+    assert.match(res.stderr, /::warning title=ci-setup::the code flag stays on: pyproject\.toml/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('actionlint accepts every rendered workflow', (t) => {
   if (!commandExists('actionlint')) { t.skip('actionlint not on PATH'); return; }
   const dir = mkdtempSync(join(tmpdir(), 'ci-setup-workflows-'));

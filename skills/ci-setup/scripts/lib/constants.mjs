@@ -13,6 +13,18 @@ export const MANAGED_HEADER = '# Managed by ci-setup; see .github/ci-setup.json'
 // Only these files are hash-owned. Every other generated file is seeded once and then
 // belongs to the repo: humans and agents edit mise.toml, biome.json, AGENTS.md and the
 // baselines on purpose, so a hash mismatch there must never block a re-run.
+// Seeded files whose content depends on the stack. render keeps each one that exists, so a
+// change of stack needs them deleted first (decision stack_migration, discover stop).
+export const STACK_SEEDED_FILES = ['mise.toml', '.github/ci/classify.json', '.github/ci/classify.fixtures.json',
+  '.github/dependabot.yml'];
+
+// The files to delete on the setup branch before a change of stack away from `recorded`: the
+// seeded files (`seeded`, by default all of them), mise.lock, and the skill lint script that
+// only the docs-repo stack uses.
+export function stackMigrationDeletes(recorded, seeded = STACK_SEEDED_FILES) {
+  return [...seeded, 'mise.lock', ...(recorded === 'docs-repo' ? ['.github/ci/lint-skills.mjs'] : [])];
+}
+
 export const OWNED_WORKFLOWS = ['.github/workflows/ci.yml', '.github/workflows/nightly.yml'];
 
 export const SETUP_BRANCH = 'ci-setup/setup';
@@ -94,7 +106,8 @@ export const FLAGS = ['code', 'e2e', 'docs', 'workflows', 'deps'];
 // (vcs.useIgnoreFile, gitignore: true). The tool configs that a kept ESLint, Jest or Vite setup
 // reads, the markdownlint configs, .shellcheckrc and .editorconfig (shfmt reads it) are
 // unanchored: each tool also reads a nested copy. So are the Python tool configs that ruff,
-// mypy, pytest, pyright and pyrefly read before a [tool.*] table in pyproject.toml.
+// mypy, pytest, pyright, pyrefly and ty read before a [tool.*] table in pyproject.toml, and
+// setup.cfg and tox.ini, where mypy ([mypy]) and pytest ([tool:pytest], [pytest]) read settings.
 export const PROTECTED_PATHS = [
   '/.github/', '/mise.toml', '/mise.lock', '/AGENTS.md', '/CLAUDE.md', '/.claude/', '/.codex/',
   '/mise.*.toml', '/.mise.toml', '/.mise.*.toml', '/mise.*.lock', '/.mise/', '/mise/',
@@ -104,8 +117,8 @@ export const PROTECTED_PATHS = [
   'eslint.config.*', '.eslintrc*', 'jest.config.*', 'vite.config.*',
   '.markdownlint*', '.markdownlint-cli2.*', '.shellcheckrc', '.editorconfig',
   'ruff.toml', 'pytest.ini', 'mypy.ini', '.ruff.toml', '.mypy.ini', 'pytest.toml', '.pytest.toml',
-  '.pytest.ini', 'pyrightconfig.json', 'pyrefly.toml', 'clippy.toml', 'rustfmt.toml', 'deny.toml',
-  'rust-toolchain.toml',
+  '.pytest.ini', 'pyrightconfig.json', 'pyrefly.toml', 'ty.toml', 'setup.cfg', 'tox.ini', 'clippy.toml',
+  'rustfmt.toml', 'deny.toml', 'rust-toolchain.toml',
 ];
 
 // Exit codes follow scripts/check.sh: 0 ok, 1 failed, 2 incomplete (missing tool or bad usage),

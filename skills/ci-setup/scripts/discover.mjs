@@ -22,17 +22,22 @@
 // run wrote: shape docs-repo with declared_stack ["docs"]) then builds it as docs-repo.
 // detected_shape keeps the shape of the code, and that code's languages move to
 // facts.weak_languages, because no job checks them. A repo whose manifest records another
-// stack from an earlier run gets neither the offer nor the build.
+// stack from an earlier run gets neither the offer nor the build. A repo whose manifest
+// records the docs-repo stack keeps it on a re-run, also when its code is now of a stack that
+// this version builds (stack_migration names both), until the user declares that stack. A
+// repo whose manifest records typescript or python and whose code is now of another supported
+// stack stops as unsupported with the steps to switch, until the user declares that stack.
 
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  EXIT, LAYOUTS, MANAGED_HEADER, MANIFEST_PATH, OWNED_WORKFLOWS, SUPPORTED_SHAPES,
+  EXIT, LAYOUTS, MANAGED_HEADER, MANIFEST_PATH, OWNED_WORKFLOWS, SUPPORTED_SHAPES, stackMigrationDeletes,
 } from './lib/constants.mjs';
 import { makeGh } from './lib/gh.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
+import { uvLockPackages } from './lib/render-files.mjs';
 import { readText, scanTree } from './lib/signals.mjs';
 
 // ---------------------------------------------------------------------------------------------
@@ -361,24 +366,96 @@ const PY_LOCKFILES = [['uv.lock', 'uv'], ['poetry.lock', 'poetry'], ['pdm.lock',
 
 // Type checkers that render keeps when the repo configures one, in this order: a root config
 // file, or a [tool.<name>] table in pyproject.toml (mypy also reads [mypy] in setup.cfg).
+// basedpyright and ty are kept with the check command that their documentation gives
+// (`basedpyright`; `ty check`).
 const TYPE_CHECKERS = [
   ['mypy', ['mypy.ini', '.mypy.ini']],
   ['pyright', ['pyrightconfig.json']],
+  ['basedpyright', []],
   ['pyrefly', ['pyrefly.toml']],
+  ['ty', ['ty.toml']],
 ];
 
 const hasToolTable = (text, name) => new RegExp(`^\\s*\\[\\[?tool\\.${name}[\\].]`, 'm').test(text);
+// The first INI section header that matches re, such as [flake8] or [pylint.messages control].
+const iniSection = (text, re) => new RegExp(`^\\s*(\\[(?:${re})\\])`, 'm').exec(text ?? '')?.[1] ?? null;
+
+// Linters and formatters that ruff replaces but does not read the config of, with the files that
+// configure them (each tool's documentation). The lint task runs ruff; render names each one.
+const OTHER_LINTERS = [
+  ['flake8', { files: ['.flake8'], ini: { 'setup.cfg': 'flake8', 'tox.ini': 'flake8' } }],
+  ['black', { table: 'black' }],
+  ['isort', { files: ['.isort.cfg'], table: 'isort', ini: { 'setup.cfg': 'isort|tool:isort', 'tox.ini': 'isort' } }],
+  ['pylint', { files: ['pylintrc', '.pylintrc', 'pylintrc.toml', '.pylintrc.toml'], table: 'pylint',
+    ini: { 'setup.cfg': 'pylint|pylint\\.[^\\]]*', 'tox.ini': 'pylint|pylint\\.[^\\]]*' } }],
+];
+
+function otherLinters(files, texts) {
+  const found = [];
+  for (const [tool, spec] of OTHER_LINTERS) {
+    for (const f of spec.files ?? []) if (files.includes(f)) found.push({ tool, config: f });
+    if (spec.table && hasToolTable(texts['pyproject.toml'], spec.table)) found.push({ tool, config: `[tool.${spec.table}] in pyproject.toml` });
+    for (const [f, re] of Object.entries(spec.ini ?? {})) {
+      const header = iniSection(texts[f], re);
+      if (header) found.push({ tool, config: `${header} in ${f}` });
+    }
+  }
+  return found;
+}
+
+// The text of one TOML table or INI section, from its header line to the next header.
+function sectionText(text, header) {
+  const lines = String(text ?? '').split(/\r?\n/);
+  const start = lines.findIndex((l) => l.replace(/\s#.*$/, '').trim() === header);
+  if (start < 0) return null;
+  const end = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
+  return lines.slice(start + 1, end < 0 ? lines.length : end).join('\n');
+}
+
+// The pytest configs that pytest reads (its "Configuration file formats" documentation), with
+// the section that holds addopts. A -m there is a marker expression that the test tasks replace.
+const PYTEST_SECTIONS = [
+  ['pytest.toml', '[pytest]'], ['.pytest.toml', '[pytest]'], ['pytest.ini', '[pytest]'], ['.pytest.ini', '[pytest]'],
+  ['pyproject.toml', '[tool.pytest]'], ['pyproject.toml', '[tool.pytest.ini_options]'],
+  ['tox.ini', '[pytest]'], ['setup.cfg', '[tool:pytest]'],
+];
+
+// True when an addopts value in the section passes -m: an INI value with its continuation
+// lines, or a TOML string or array.
+function addoptsHasMarker(section) {
+  const m = /^\s*addopts\s*=(.*(?:\n(?!\s*[A-Za-z_][\w.-]*\s*=).*)*)/m.exec(String(section ?? ''));
+  return Boolean(m) && /(^|[\s"'[,])-m(?=[\s"'=,\]]|$)/.test(m[1]);
+}
+
+function pytestMarkerConfigs(texts) {
+  return PYTEST_SECTIONS.filter(([f, header]) => addoptsHasMarker(sectionText(texts[f], header)))
+    .map(([f, header]) => `${header} in ${f}`);
+}
+
+// True when uv.lock has a top-level conflicts key: the lines before its first table header.
+function lockDeclaresConflicts(lock) {
+  const head = String(lock ?? '').split(/\r?\n/);
+  const end = head.findIndex((l) => /^\s*\[/.test(l));
+  return head.slice(0, end < 0 ? head.length : end).some((l) => /^conflicts\s*=/.test(l));
+}
 
 function pythonFacts(root, files, warnings) {
-  const pyproject = files.includes('pyproject.toml') ? readText(root, 'pyproject.toml') || '' : '';
-  const setupCfg = files.includes('setup.cfg') ? readText(root, 'setup.cfg') || '' : '';
+  const read = (f) => (files.includes(f) ? readText(root, f) || '' : '');
+  const texts = Object.fromEntries(['pyproject.toml', 'setup.cfg', 'tox.ini', 'pytest.toml', '.pytest.toml', 'pytest.ini', '.pytest.ini']
+    .map((f) => [f, read(f)]));
+  const pyproject = texts['pyproject.toml'];
+  const setupCfg = texts['setup.cfg'];
   const locks = PY_LOCKFILES.filter(([f]) => files.includes(f));
   if (locks.length > 1) {
     warnings.push(`several Python lockfiles: ${locks.map(([f]) => f).join(', ')}; ask which manager to keep`);
   }
-  const configured = TYPE_CHECKERS.filter(([name, configs]) => configs.some((c) => files.includes(c))
+  // basedpyright also reads a pyright config (pyrightconfig.json, [tool.pyright]). uv.lock tells
+  // which of the two the repo installs: basedpyright and no pyright means basedpyright.
+  const locked = uvLockPackages(read('uv.lock'));
+  const basedOnly = locked.has('basedpyright') && !locked.has('pyright');
+  const configured = [...new Set(TYPE_CHECKERS.filter(([name, configs]) => configs.some((c) => files.includes(c))
     || hasToolTable(pyproject, name) || (name === 'mypy' && /^\s*\[mypy\]/m.test(setupCfg)))
-    .map(([name]) => name);
+    .map(([name]) => (name === 'pyright' && basedOnly ? 'basedpyright' : name)))];
   if (configured.length > 1) {
     warnings.push(`several type checkers are configured: ${configured.join(', ')}; the typecheck task runs ${configured[0]} only`);
   }
@@ -388,6 +465,13 @@ function pythonFacts(root, files, warnings) {
     typecheck: configured[0] ?? null,
     // A uv workspace: the install task syncs every member (--all-packages).
     uv_workspace: hasToolTable(pyproject, 'uv\\.workspace'),
+    // [tool.uv] conflicts: extras or groups that cannot be installed together. The install task
+    // passes --all-extras --all-groups, which uv rejects for them, so discover stops. A workspace
+    // member can declare them too; uv.lock records every declaration as a top-level conflicts key.
+    uv_conflicts: /^\s*conflicts\s*=/m.test(sectionText(pyproject, '[tool.uv]') ?? '')
+      || lockDeclaresConflicts(read('uv.lock')),
+    other_linters: otherLinters(files, texts),
+    pytest_addopts_marker: pytestMarkerConfigs(texts),
   };
 }
 
@@ -562,7 +646,7 @@ const RENDERED_MANAGERS = ['pnpm', 'npm'];
 
 // Why a Python repo cannot get CI in this version, or null. CI installs with uv sync --locked,
 // so the repo needs a root pyproject.toml and a committed uv.lock, and no other manager.
-function pythonSupport(files, manager) {
+function pythonSupport(files, manager, uvConflicts = false) {
   if (!files.includes('pyproject.toml')) {
     return 'A Python repo needs a root pyproject.toml. Add one (for example with uv init), then run ci-setup again.';
   }
@@ -572,10 +656,13 @@ function pythonSupport(files, manager) {
   if (!files.includes('uv.lock')) {
     return 'A Python repo needs a committed uv.lock, because CI installs with uv sync --locked. Run uv lock, commit uv.lock, then run ci-setup again.';
   }
+  if (uvConflicts) {
+    return 'The project declares [tool.uv] conflicts (in pyproject.toml or a workspace member; uv.lock records them): extras or dependency groups that cannot be installed together. The generated install task syncs every extra and group at once (uv sync --locked --all-extras --all-groups), which uv rejects for conflicting ones. This version does not support such a repo yet.';
+  }
   return null;
 }
 
-function supportFor(shape, declared, detected, { files = [], packageManager = null, pythonManager = null } = {}) {
+function supportFor(shape, declared, detected, { files = [], packageManager = null, pythonManager = null, uvConflicts = false } = {}) {
   if (shape === 'empty') {
     const bad = declared.filter((d) => DECLARED_UNSUPPORTED.includes(d));
     if (bad.length > 0) {
@@ -595,7 +682,7 @@ function supportFor(shape, declared, detected, { files = [], packageManager = nu
     return { supported: false, reason: `The repo uses the ${packageManager} package manager. This version builds TypeScript CI for ${RENDERED_MANAGERS.join(' and ')} only.` };
   }
   if (shape === 'python') {
-    const python = pythonSupport(files, pythonManager);
+    const python = pythonSupport(files, pythonManager, uvConflicts);
     if (python) return { supported: false, reason: python };
   }
   if (SUPPORTED_SHAPES.includes(shape)) return { supported: true, reason: null };
@@ -647,7 +734,7 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
   let extracted = extractFacts(root, tree, found, foundWarnings, declaredStack);
   let { supported, reason } = tree.truncated
     ? { supported: false, reason: truncatedStop(tree).message }
-    : supportFor(shape, declaredStack, found, { files: tree.files, packageManager: extracted.package_manager, pythonManager: extracted.python_manager });
+    : supportFor(shape, declaredStack, found, { files: tree.files, packageManager: extracted.package_manager, pythonManager: extracted.python_manager, uvConflicts: extracted.uv_conflicts === true });
   // A repo that is not empty, with code that this version cannot build CI for. Not for a
   // repo that an earlier run set up with another stack: nothing migrates its seeded mise.toml
   // or retires the owned workflows that docs-repo lacks (nightly.yml).
@@ -659,11 +746,37 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
   // (manifest shape "empty") says nothing about code that the repo got later.
   const builtAsDocs = Boolean(manifest) && manifest.shape === 'docs-repo' && isDocsOnly(fromManifest);
   const docsDeclared = isDocsOnly(declaredList) || (declaredList.length === 0 && builtAsDocs);
-  if (docsFallback && docsDeclared) {
+  // An earlier run recorded a stack, and the repo now holds code of another stack that this
+  // version builds. A re-run keeps the recorded stack: render keeps every seeded file that
+  // exists (mise.toml, the Classifier config), so building the new stack over them mixes the two.
+  // The user switches by declaring the detected stack (--declared python; docs for docs-repo);
+  // render then names the seeded files to delete (decision stack_migration).
+  const declaredName = (s) => (s === 'docs-repo' ? 'docs' : s);
+  const stackDiffers = !tree.truncated && detectedShape !== 'empty' && supported && earlierStack !== null
+    && earlierStack !== detectedShape;
+  const declaresDetected = declaredList.length === 1 && declaredList[0] === declaredName(detectedShape);
+  // A recorded docs-repo stack can still be built: keep it.
+  const keepDocs = stackDiffers && earlierStack === 'docs-repo' && !declaresDetected;
+  // A recorded typescript or python stack cannot be built once its code is gone: stop, and say
+  // how to switch.
+  const keepStops = stackDiffers && earlierStack !== 'docs-repo' && !declaresDetected;
+  const switchesStack = stackDiffers && declaresDetected;
+  let stackMigration = null;
+  if (keepDocs) {
+    stackMigration = { recorded: 'docs-repo', detected: detectedShape };
+    if (declaredList.length > 0 && !isDocsOnly(declaredList)) {
+      warnings.push(`--declared is ignored: only --declared docs or --declared ${detectedShape} applies to this repo`);
+    }
+    warnings.push(`${MANIFEST_PATH} records the stack docs-repo, and the repo now holds ${detectedShape} code that this version can check. The re-run keeps docs-repo. To build ${detectedShape} CI, follow the needs_review decision stack_migration of render.`);
+  }
+  if ((docsFallback && docsDeclared) || keepDocs) {
     // The owner declared docs: build the docs-repo stack. The code stays in the repo with no
     // job, so its languages are reported as weak (acknowledged) languages.
     const unchecked = [...new Set([...found.code, ...found.weakOnly])].sort();
-    warnings.push(`Declared stack docs${declaredList.length === 0 ? ` (read from ${MANIFEST_PATH})` : ''}: the repo is built as docs-repo, because this version cannot build CI for its code (shape ${detectedShape}). No job lints, type-checks or tests ${unchecked.length > 0 ? `the ${unchecked.join(', ')} code` : 'the files outside the docs checks'}.`);
+    const built = keepDocs
+      ? `The repo is built as docs-repo, because ${MANIFEST_PATH} records that stack.`
+      : `Declared stack docs${declaredList.length === 0 ? ` (read from ${MANIFEST_PATH})` : ''}: the repo is built as docs-repo, because this version cannot build CI for its code (shape ${detectedShape}).`;
+    warnings.push(`${built} No job lints, type-checks or tests ${unchecked.length > 0 ? `the ${unchecked.join(', ')} code` : 'the files outside the docs checks'}.`);
     detected = { shape: 'docs-repo', code: [], weakOnly: unchecked };
     shape = 'docs-repo';
     declaredStack = ['docs'];
@@ -671,11 +784,17 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
     ({ supported, reason } = supportFor(shape, declaredStack, detected, { files: tree.files, packageManager: null }));
   } else {
     warnings.push(...foundWarnings);
-    if (detectedShape !== 'empty' && declaredList.length > 0) {
+    if (switchesStack) {
+      warnings.push(`Declared stack ${declaredList[0]} replaces the stack ${earlierStack} that ${MANIFEST_PATH} records`);
+    } else if (detectedShape !== 'empty' && declaredList.length > 0) {
       warnings.push(docsFallback
         ? `--declared is ignored: only --declared docs applies to a repo that is not empty (shape ${shape})`
         : `--declared is ignored: the repo is not empty (shape ${shape})`);
     }
+  }
+  if (keepStops) {
+    supported = false;
+    reason = `${MANIFEST_PATH} records the stack ${earlierStack}, and the repo now holds ${detectedShape} code and no ${earlierStack} code. A re-run does not switch stacks on its own: render keeps every seeded file that exists, so ${detectedShape} workflows over the ${earlierStack} files would call tasks that do not exist. To build ${detectedShape} CI: on the setup branch delete ${stackMigrationDeletes(earlierStack).join(', ')}, then run discover again with --declared ${declaredName(detectedShape)}.`;
   }
   // The stop names the docs option only while the repo is not built from it. An earlier stop
   // rule (archived, existing-ci, edited-owned-file) hides it: --declared docs does not clear those.
@@ -704,6 +823,10 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
     unsupported_reason: reason,
     docs_fallback: offerDocs && stop !== null && stop.code === 'unsupported',
     declared_stack: declaredStack,
+    // The stack that an earlier run recorded in the manifest, and the kept docs-repo stack of a
+    // repo whose code this version can now check ({recorded, detected}, else null).
+    recorded_stack: earlierStack,
+    stack_migration: stackMigration,
     needs_question: shape === 'empty' && declaredStack.length === 0,
     agent_account: agentAccount(facts),
     warnings: [...(facts.warnings || []), ...warnings],
@@ -724,6 +847,8 @@ Reads the repo tree and the GitHub API facts and writes discovery.json.
 --declared LIST   Declared stack for an empty repo: typescript, docs, python, rust (rust stops).
                   For a repo with code that this version cannot build CI for, only
                   "docs": it builds the docs-repo stack, and no job checks the code.
+                  A re-run keeps the stack that the manifest records until --declared
+                  names the detected stack (for example python; docs for docs-repo).
 Exit: 0 ok, 1 failed, 2 bad usage, 3 a stop rule matched.`;
 
 function parseArgs(argv) {

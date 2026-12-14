@@ -4,7 +4,8 @@
 # run `mise lock --platform linux-x64,<your platform>` and commit mise.lock and the npm tool
 # sidecars under .mise/locks/ with mise.toml: `mise install --locked` in CI needs all three.
 # uv installs Python and the project dependencies from uv.lock. The Python tools (ruff, the type
-# checker, pytest) are in a dependency group of pyproject.toml, so uv.lock pins them too.
+# checker, pytest, pip-audit) are in a dependency group of pyproject.toml, so uv.lock pins them too.
+# Exception: the pyright package is a wrapper that downloads the checker from npm when it runs.
 min_version = "__MISE_VERSION__"
 
 [settings]
@@ -65,10 +66,17 @@ run = "node .github/ci/test-baseline.mjs reports/"
 
 [tasks.audit]
 description = "Dependency audit: pip-audit over the locked runtime dependencies (hashes required)"
-# uv export writes the locked runtime dependencies with their hashes, without the dev group and
-# without the project itself or local path dependencies, which have no hash. mktemp gets a
-# template, because macOS mktemp without one ignores TMPDIR.
-run = '''f="$(mktemp "${TMPDIR:-/tmp}/ci-setup-audit.XXXXXX")"; trap 'rm -f "$f"' EXIT; uv export --frozen --format requirements.txt --no-dev --all-extras --no-emit-workspace --no-emit-local --quiet --output-file "$f" && uvx pip-audit@__PIP_AUDIT_VERSION__ --requirement "$f" --require-hashes --disable-pip --strict --progress-spinner off'''
+# uv export writes the locked runtime dependencies with their hashes: every extra, no default
+# dependency group (--no-default-groups), and not the project, its workspace members or local
+# path dependencies, which have no hash. awk keeps each requirement that is pinned with == and
+# has a hash. It prints a warning for each other one (a git or direct-URL source) and leaves it
+# out, because pip-audit --require-hashes stops at a requirement without a hash. Without --strict,
+# pip-audit lists a package that is not on PyPI under "Skip Reason" and does not fail. pip-audit
+# skips a requirement whose environment marker does not match the Python it runs on.
+# pip-audit has no severity threshold: any advisory fails the task. To accept one advisory, add
+# --ignore-vuln <ID> to the pip-audit command below. mktemp gets a template, because macOS mktemp
+# without one ignores TMPDIR.
+run = '''f="$(mktemp "${TMPDIR:-/tmp}/ci-setup-audit.XXXXXX")"; trap 'rm -f "$f" "$f.all"' EXIT; uv export --frozen --format requirements.txt --no-default-groups --all-extras__AUDIT_ALL_PACKAGES__ --no-emit-workspace --no-emit-local --quiet --output-file "$f.all" && awk '{ sub(/\r$/, "") } /\\$/ { sub(/\\$/, ""); req = req $0; next } { req = req $0; sub(/^[ \t]+/, "", req); if (req != "" && req !~ /^#/) { if (req ~ /^[^ ;@=<>!~]+==[^ ;]/ && req ~ / --hash=/) print req; else { n = req; sub(/[ ;@=<>!~].*/, "", n); sub(/\[.*/, "", n); print "::warning title=audit::not audited: " n " has no hash or no == pin (a git or direct-URL source)" | "cat 1>&2" } } req = "" }' "$f.all" > "$f" && uv run --locked pip-audit --requirement "$f" --require-hashes --disable-pip --progress-spinner off'''
 
 [tasks.lint-workflows]
 description = "Workflow lint: actionlint and zizmor__LOCK_VERIFY_DESCRIPTION__"

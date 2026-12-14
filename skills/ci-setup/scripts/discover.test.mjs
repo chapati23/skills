@@ -308,6 +308,69 @@ test('python: a configured type checker is kept, mypy first when several are con
   assert.ok(both.warnings.some((w) => /several type checkers are configured: mypy, pyright/.test(w)));
 });
 
+test('python: basedpyright and ty configs are kept as the type checker, not replaced by mypy', (t) => {
+  const base = { 'pyproject.toml': '[project]\nname = "x"\n', 'uv.lock': '', 'app.py': '' };
+  const run1 = (extra) => discover({ repoDir: tree(t, { ...base, ...extra }), facts: facts('public-free'), now: NOW });
+  assert.equal(run1({ 'pyproject.toml': '[project]\nname = "x"\n\n[tool.basedpyright]\ntypeCheckingMode = "strict"\n' }).facts.typecheck, 'basedpyright');
+  // basedpyright reads a pyright config too; uv.lock tells which of the two the repo installs.
+  const lockWith = (name) => `version = 1\n\n[[package]]\nname = "${name}"\nversion = "1.0.0"\n`;
+  assert.equal(run1({ 'pyrightconfig.json': '{}', 'uv.lock': lockWith('basedpyright') }).facts.typecheck, 'basedpyright');
+  assert.equal(run1({ 'pyrightconfig.json': '{}', 'uv.lock': lockWith('pyright') }).facts.typecheck, 'pyright');
+  assert.equal(run1({ 'pyrightconfig.json': '{}' }).facts.typecheck, 'pyright');
+  assert.equal(run1({ 'ty.toml': '[rules]\n' }).facts.typecheck, 'ty');
+  assert.equal(run1({ 'pyproject.toml': '[project]\nname = "x"\n\n[tool.ty.rules]\n' }).facts.typecheck, 'ty');
+});
+
+test('python: [tool.uv] conflicts stops as unsupported and says why', (t) => {
+  const pyproject = '[project]\nname = "x"\n\n[project.optional-dependencies]\ncpu = ["a"]\ngpu = ["b"]\n\n[tool.uv]\nconflicts = [\n  [{ extra = "cpu" }, { extra = "gpu" }],\n]\n';
+  const d = discover({ repoDir: tree(t, { 'pyproject.toml': pyproject, 'uv.lock': '', 'app.py': '' }), facts: facts('public-free'), now: NOW });
+  assert.equal(d.stop?.code, 'unsupported');
+  assert.match(d.unsupported_reason, /\[tool\.uv\] conflicts.*--all-extras --all-groups.*does not support/);
+  // A workspace member's declaration: uv.lock records it as a top-level conflicts key.
+  const lock = 'version = 1\nrevision = 5\nrequires-python = ">=3.12"\nconflicts = [[\n    { package = "m", extra = "a" },\n    { package = "m", extra = "b" },\n]]\n\n[manifest]\nmembers = ["m", "root"]\n';
+  const member = discover({ repoDir: tree(t, { 'pyproject.toml': '[project]\nname = "root"\n\n[tool.uv.workspace]\nmembers = ["packages/*"]\n', 'uv.lock': lock, 'app.py': '' }), facts: facts('public-free'), now: NOW });
+  assert.equal(member.stop?.code, 'unsupported');
+  assert.equal(member.facts.uv_conflicts, true);
+  // A conflicts key inside a table of uv.lock is not the declaration.
+  const inTable = discover({ repoDir: tree(t, { 'pyproject.toml': '[project]\nname = "x"\n', 'uv.lock': 'version = 1\n\n[[package]]\nname = "x"\nconflicts = []\n', 'app.py': '' }), facts: facts('public-free'), now: NOW });
+  assert.equal(inTable.stop, null);
+  // A conflicts key in another table is not the uv declaration.
+  const other = discover({ repoDir: tree(t, { 'pyproject.toml': '[project]\nname = "x"\n\n[tool.other]\nconflicts = []\n', 'uv.lock': '', 'app.py': '' }), facts: facts('public-free'), now: NOW });
+  assert.equal(other.stop, null);
+});
+
+test('python: linter configs that ruff does not read are listed in facts.other_linters', (t) => {
+  const files = {
+    'pyproject.toml': '[project]\nname = "x"\n\n[tool.black]\nline-length = 100\n\n[tool.isort]\nprofile = "black"\n',
+    'uv.lock': '', 'app.py': '', '.flake8': '[flake8]\nmax-line-length = 100\n',
+    'setup.cfg': '[metadata]\nname = x\n\n[pylint.messages control]\ndisable = C0114\n',
+    'tox.ini': '[tox]\nenvlist = py312\n',
+  };
+  const d = discover({ repoDir: tree(t, files), facts: facts('public-free'), now: NOW });
+  assert.deepEqual(d.facts.other_linters, [
+    { tool: 'flake8', config: '.flake8' },
+    { tool: 'black', config: '[tool.black] in pyproject.toml' },
+    { tool: 'isort', config: '[tool.isort] in pyproject.toml' },
+    { tool: 'pylint', config: '[pylint.messages control] in setup.cfg' },
+  ]);
+  // A description that names a linter is not a config.
+  const quiet = discover({ repoDir: tree(t, { 'pyproject.toml': '[project]\nname = "x"\ndescription = "flake8 black isort pylint"\n', 'uv.lock': '', 'app.py': '' }), facts: facts('public-free'), now: NOW });
+  assert.deepEqual(quiet.facts.other_linters, []);
+});
+
+test('python: a -m in pytest addopts is found in every config that pytest reads', (t) => {
+  const base = { 'pyproject.toml': '[project]\nname = "x"\n', 'uv.lock': '', 'app.py': '' };
+  const run1 = (extra) => discover({ repoDir: tree(t, { ...base, ...extra }), facts: facts('public-free'), now: NOW }).facts.pytest_addopts_marker;
+  assert.deepEqual(run1({}), []);
+  assert.deepEqual(run1({ 'pyproject.toml': '[project]\nname = "x"\n\n[tool.pytest.ini_options]\naddopts = "-ra -m \'not slow\'"\n' }), ['[tool.pytest.ini_options] in pyproject.toml']);
+  assert.deepEqual(run1({ 'pyproject.toml': '[project]\nname = "x"\n\n[tool.pytest]\naddopts = [\n  "-ra",\n  "-m",\n  "not network",\n]\n' }), ['[tool.pytest] in pyproject.toml']);
+  assert.deepEqual(run1({ 'pytest.ini': '[pytest]\naddopts =\n    --strict-markers\n    -m "not gpu"\nmarkers =\n    gpu: needs a GPU\n' }), ['[pytest] in pytest.ini']);
+  assert.deepEqual(run1({ 'setup.cfg': '[tool:pytest]\naddopts = -m slow\n' }), ['[tool:pytest] in setup.cfg']);
+  assert.deepEqual(run1({ 'tox.ini': '[pytest]\naddopts = -m=fast\n' }), ['[pytest] in tox.ini']);
+  // -m in another key, another section, or as part of a longer option is not a marker expression.
+  assert.deepEqual(run1({ 'pytest.ini': '[pytest]\naddopts = -ra --maxfail=2\nmarkers =\n    m: x -m y\n', 'tox.ini': '[testenv]\ncommands = pytest -m slow\n' }), []);
+});
+
 test('python: a uv workspace sets facts.workspace', (t) => {
   const dir = tree(t, { 'pyproject.toml': '[project]\nname = "x"\n\n[tool.uv.workspace]\nmembers = ["packages/*"]\n', 'uv.lock': '', 'app.py': '' });
   assert.equal(discover({ repoDir: dir, facts: facts('public-free'), now: NOW }).facts.workspace, true);
@@ -491,12 +554,85 @@ test('declared docs: the manifest of an earlier run keeps the docs-repo stack', 
   assert.equal(d.detected_shape, 'typescript');
   assert.deepEqual(d.declared_stack, ['docs']);
   assert.equal(d.stop, null);
-  // A root package.json makes the TypeScript stack supported: the code decides again.
+  assert.equal(d.stack_migration, null);
+  // A root package.json makes the TypeScript stack supported. The re-run still keeps the
+  // recorded stack, because render keeps the docs-repo mise.toml and Classifier config.
   const withPkg = tree(t, { ...CODE_NO_MANIFEST, 'package.json': '{}', '.github/ci-setup.json': built });
-  const ts = discover({ repoDir: withPkg, facts: facts('public-free'), now: NOW });
+  const kept = discover({ repoDir: withPkg, facts: facts('public-free'), now: NOW });
+  assert.equal(kept.shape, 'docs-repo');
+  assert.equal(kept.stop, null);
+  assert.deepEqual(kept.declared_stack, ['docs']);
+  assert.deepEqual(kept.stack_migration, { recorded: 'docs-repo', detected: 'typescript' });
+  assert.equal(kept.recorded_stack, 'docs-repo');
+  // Declaring the detected stack switches to it.
+  const ts = discover({ repoDir: withPkg, facts: facts('public-free'), declared: 'typescript', now: NOW });
   assert.equal(ts.shape, 'typescript');
   assert.equal(ts.supported, true);
   assert.deepEqual(ts.declared_stack, []);
+  assert.equal(ts.stack_migration, null);
+  assert.ok(ts.warnings.some((w) => /Declared stack typescript replaces the stack docs-repo/.test(w)));
+  assert.ok(!ts.warnings.some((w) => /--declared is ignored/.test(w)));
+});
+
+test('declared docs: a python repo set up earlier as docs-repo keeps that stack on a re-run', (t) => {
+  for (const shape of ['docs-repo', 'empty']) {
+    const manifest = JSON.stringify({ shape, stack: 'docs-repo', declared_stack: ['docs'] });
+    const dir = tree(t, { 'pyproject.toml': '[project]\nname = "x"\n', 'uv.lock': 'version = 1\n', 'src/x/__init__.py': '', '.github/ci-setup.json': manifest });
+    const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+    assert.equal(d.shape, 'docs-repo', shape);
+    assert.equal(d.detected_shape, 'python', shape);
+    assert.deepEqual(d.stack_migration, { recorded: 'docs-repo', detected: 'python' }, shape);
+    assert.deepEqual(d.facts.weak_languages, ['python'], shape);
+    assert.equal(discover({ repoDir: dir, facts: facts('public-free'), declared: 'python', now: NOW }).shape, 'python', shape);
+  }
+});
+
+test('re-run: a docs-repo repo that gains only docs and shell files is no migration', (t) => {
+  for (const shape of ['empty', 'docs-repo']) {
+    const manifest = JSON.stringify({ shape, stack: 'docs-repo', declared_stack: ['docs'] });
+    const dir = tree(t, { 'README.md': '# x\n', 'docs/guide.md': '# Guide\n', 'scripts/run.sh': '#!/bin/sh\n', '.github/ci-setup.json': manifest });
+    const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+    assert.equal(d.shape, 'docs-repo', shape);
+    assert.equal(d.stop, null, shape);
+    assert.equal(d.stack_migration, null, shape);
+    assert.ok(!d.warnings.some((w) => /stack_migration|now holds/.test(w)), shape);
+  }
+});
+
+test('re-run: a repo built as docs-repo by detection keeps that stack when it gains python', (t) => {
+  const manifest = JSON.stringify({ shape: 'docs-repo', stack: 'docs-repo', declared_stack: [] });
+  const dir = tree(t, { 'README.md': '# x\n', 'pyproject.toml': '[project]\nname = "x"\n', 'uv.lock': 'version = 1\n', 'src/x/__init__.py': '', '.github/ci-setup.json': manifest });
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.equal(d.shape, 'docs-repo');
+  assert.equal(d.detected_shape, 'python');
+  assert.deepEqual(d.stack_migration, { recorded: 'docs-repo', detected: 'python' });
+  assert.ok(d.warnings.some((w) => /built as docs-repo, because \.github\/ci-setup\.json records that stack/.test(w)));
+  assert.equal(discover({ repoDir: dir, facts: facts('public-free'), declared: 'python', now: NOW }).shape, 'python');
+});
+
+test('re-run: a recorded typescript or python stack whose code is gone stops with the steps to switch', (t) => {
+  const py = { 'pyproject.toml': '[project]\nname = "x"\n', 'uv.lock': 'version = 1\n', 'src/x/__init__.py': '' };
+  const cases = [
+    ['typescript', py, 'python', 'python'],
+    ['python', { 'README.md': '# x\n', 'docs/guide.md': '# Guide\n' }, 'docs-repo', 'docs'],
+  ];
+  for (const [recorded, files, detected, declared] of cases) {
+    const manifest = JSON.stringify({ shape: recorded, stack: recorded, declared_stack: [] });
+    const dir = tree(t, { ...files, '.github/ci-setup.json': manifest });
+    const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+    assert.equal(d.shape, detected, recorded);
+    assert.equal(d.supported, false, recorded);
+    assert.equal(d.stop?.code, 'unsupported', recorded);
+    assert.equal(d.docs_fallback, false, recorded);
+    assert.match(d.unsupported_reason, new RegExp(`records the stack ${recorded}`), recorded);
+    assert.match(d.unsupported_reason, /delete mise\.toml, \.github\/ci\/classify\.json, \.github\/ci\/classify\.fixtures\.json, \.github\/dependabot\.yml, mise\.lock,/, recorded);
+    assert.match(d.unsupported_reason, new RegExp(`--declared ${declared}\\.$`), recorded);
+    // Declaring the detected stack switches to it.
+    const sw = discover({ repoDir: dir, facts: facts('public-free'), declared, now: NOW });
+    assert.equal(sw.shape, detected, recorded);
+    assert.equal(sw.stop, null, recorded);
+    assert.ok(sw.warnings.some((w) => new RegExp(`Declared stack ${declared} replaces the stack ${recorded}`).test(w)), recorded);
+  }
 });
 
 test('declared docs: a Declared stack of docs from the empty-repo question does not cover code added later', (t) => {

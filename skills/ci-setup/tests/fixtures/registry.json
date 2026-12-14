@@ -80,19 +80,33 @@
     {"version": "0.13.8", "published": "2026-10-28T00:00:00Z"}
   ],
   "pypi:ruff": [
-    {"version": "0.17.6", "published": "2026-11-19T00:00:00Z"},
-    {"version": "0.17.5", "published": "2026-11-06T00:00:00Z"},
-    {"version": "0.17.4", "published": "2026-10-30T00:00:00Z", "deprecated": true}
+    {"version": "0.17.6", "published": "2026-11-19T00:00:00Z", "requires_python": ">=3.7"},
+    {"version": "0.17.5", "published": "2026-11-06T00:00:00Z", "requires_python": ">=3.7"},
+    {"version": "0.17.4", "published": "2026-10-30T00:00:00Z", "deprecated": true, "requires_python": ">=3.7"}
   ],
   "pypi:mypy": [
-    {"version": "2.4.1", "published": "2026-10-28T00:00:00Z"},
-    {"version": "2.4.0", "published": "2026-10-10T00:00:00Z"}
+    {"version": "2.4.1", "published": "2026-10-28T00:00:00Z", "requires_python": ">=3.10"},
+    {"version": "2.4.0", "published": "2026-10-10T00:00:00Z", "requires_python": ">=3.10"},
+    {"version": "1.19.1", "published": "2026-03-10T00:00:00Z", "requires_python": ">=3.9"}
   ],
   "pypi:pytest": [
-    {"version": "9.3.0rc1", "published": "2026-11-01T00:00:00Z", "prerelease": true},
-    {"version": "9.2.0", "published": "2026-10-27T00:00:00Z"}
+    {"version": "9.3.0rc1", "published": "2026-11-01T00:00:00Z", "prerelease": true, "requires_python": ">=3.10"},
+    {"version": "9.2.0", "published": "2026-10-27T00:00:00Z", "requires_python": ">=3.10"},
+    {"version": "8.4.2", "published": "2026-02-01T00:00:00Z", "requires_python": ">=3.9"}
   ],
   "pypi:pip-audit": [
-    {"version": "2.10.1", "published": "2026-06-10T00:00:00Z"}
+    {"version": "2.10.1", "published": "2026-06-10T00:00:00Z", "requires_python": ">=3.10"}
+  ],
+  "pypi:pyright": [
+    {"version": "1.1.414", "published": "2026-09-10T00:00:00Z", "requires_python": ">=3.7"}
+  ],
+  "pypi:basedpyright": [
+    {"version": "1.40.0", "published": "2026-10-01T00:00:00Z", "requires_python": ">=3.9"}
+  ],
+  "pypi:pyrefly": [
+    {"version": "1.5.0", "published": "2026-11-01T00:00:00Z", "requires_python": ">=3.9"}
+  ],
+  "pypi:ty": [
+    {"version": "0.2.0", "published": "2026-10-20T00:00:00Z", "requires_python": ">=3.8"}
   ]
 }

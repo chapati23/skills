@@ -137,6 +137,13 @@ test('python: every Python tool in mise.toml runs through uv run --locked, and u
   assert.equal(errorsFor('run = ["uv run --locked ruff format --check", "uv run --frozen ruff check"]').length, 1);
   assert.equal(errorsFor('run = "uv sync --all-extras"').length, 1);
   assert.equal(errorsFor('run = "uv sync --locked && pytest"').length, 1);
+  // uvx and uv tool run fetch a tool at run time, outside uv.lock.
+  assert.equal(errorsFor('run = \'f=x; uvx pip-audit@2.10.1 --requirement "$f"\'').length, 1);
+  assert.equal(errorsFor('run = "uvx ruff@0.17.5 check"').length, 1);
+  assert.equal(errorsFor('run = "uv tool run --from foo bar"').length, 1);
+  assert.equal(errorsFor('run = "uv  tool  run ty check"').length, 2);
+  assert.deepEqual(errorsFor('run = \'uv export --frozen --quiet && uv run --locked pip-audit --requirement "$f"\''), []);
+  for (const tool of ['basedpyright', 'ty check', 'pip-audit -r x']) assert.equal(errorsFor(`run = "${tool}"`).length, 1, tool);
   // The rule applies to the python stack only.
   const ts = checkInvariants({ files: new Map([['mise.toml', 'run = "ruff check"']]), discovery: discovery('typescript') });
   assert.deepEqual(ts.errors.filter((e) => e.rule === 'uv-locked'), []);

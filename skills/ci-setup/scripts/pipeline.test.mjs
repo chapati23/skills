@@ -329,8 +329,10 @@ for (const c of SUPPORTED) {
           if (!Object.hasOwn(has, tool)) assert.ok(p.report.dev_dependencies.some((d) => d.name === tool), `${tool} missing`);
         }
       } else if (c.stack === 'python') {
-        // The fixture's pyproject.toml names no dev tool, so every tool that a task runs is listed.
-        assert.deepEqual(p.report.dev_dependencies.map((d) => d.name), ['ruff', 'mypy', 'pytest']);
+        // The fixture's uv.lock holds no dev tool, so every tool that a task runs is listed, with
+        // the newest version that admits the fixture's requires-python (>=3.12).
+        assert.deepEqual(p.report.dev_dependencies.map((d) => `${d.name}==${d.version}`), ['ruff==0.17.5', 'mypy==2.4.1', 'pytest==9.2.0', 'pip-audit==2.10.1']);
+        assert.ok(!p.report.decisions.some((d) => d.key === 'dev_dependency_python'));
       } else {
         assert.deepEqual(p.report.dev_dependencies, []);
       }

@@ -67,7 +67,15 @@ script takes `--help` and `--json`. Exit codes: 0 ok, 1 failed, 2 incomplete
 | stop report | Discover returns a `stop` | Report and stop before any write |
 
 A re-run of `new` on a repo with skill-owned CI re-renders the files and opens
-a new Setup PR with the diff.
+a new Setup PR with the diff. The re-run keeps the stack that
+`.github/ci-setup.json` records, also when the detected stack differs, until
+the user declares the detected stack (`--declared <stack>`, `docs` for
+docs-repo). A recorded docs-repo stack is built again, with the
+`needs_review` decision `stack_migration` (see the docs-only bullets in
+"What this version supports"). A recorded `typescript` or `python` stack
+whose code is gone stops as `unsupported`; the reason names the files to
+delete on the setup branch and the `--declared` value that builds the new
+stack.
 
 ## What this version supports
 
@@ -111,11 +119,17 @@ a new Setup PR with the diff.
   - On a repo that an earlier run set up with another stack, discover does
     not offer or apply the docs option (`docs_fallback: false`). The stop
     report stands.
-  - When the repo later gets a supported stack (for example a root
-    `package.json`), a re-run renders that stack. Render keeps the repo's
-    `mise.toml` and names the tasks it lacks in the `needs_review` decision
-    `mise.toml`. Show them in the confirmation, and add them to `mise.toml`
-    in the Setup PR before phase 6, which runs those tasks.
+  - When a repo that an earlier run built as docs-repo (detected or
+    declared) later gets a supported stack (for example a root
+    `package.json`, or `pyproject.toml` with `uv.lock`), a re-run keeps
+    the recorded docs-repo stack: render keeps every seeded file that exists,
+    so new workflows over the docs-repo `mise.toml` and Classifier config
+    would call tasks that do not exist. Render adds the `needs_review`
+    decision `stack_migration`, which says how to migrate. Show it in the
+    confirmation. Build the new stack only when the user asks for it: delete
+    the seeded files that the decision names on the setup branch, then run
+    discover with `--declared <stack>`. When render still finds seeded files
+    of the recorded stack, `stack_migration` names them.
 
 See `references/later-stacks.md` for what is not built yet.
 

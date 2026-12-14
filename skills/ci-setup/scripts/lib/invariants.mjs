@@ -25,8 +25,11 @@ const UNTRUSTED_IN_RUN = [/\$\{\{\s*github\.event\b/, /github\.head_ref/, /workf
 const DEFAULT_PUSH_COND = /github\.event_name == 'push' && github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/;
 const NODE_TOOLS = ['biome', 'tsc', 'vitest', 'playwright', 'knip', 'publint', 'attw', 'eslint', 'prettier', 'jest'];
 // Python tools that run inside the project environment: uv run --locked runs them from uv.lock
-// and fails when uv.lock is out of date, so CI never runs a tool version the lock does not pin.
-const PYTHON_TOOLS = ['ruff', 'mypy', 'pytest', 'pyright', 'pyrefly'];
+// and fails when uv.lock is out of date. uvx and uv tool run resolve a tool and its
+// dependencies at run time, outside uv.lock, so a task line with either one is refused.
+// One exception stays: the PyPI pyright package is a wrapper that downloads the checker at run
+// time; render records it as the needs_review decision pyright_download.
+const PYTHON_TOOLS = ['ruff', 'mypy', 'pytest', 'pyright', 'basedpyright', 'pyrefly', 'ty', 'pip-audit'];
 const SEMVER_TAG = /^v\d+\.\d+\.\d+$/;
 const TRUSTED_IF = "github.event_name == 'pull_request'";
 
@@ -293,6 +296,9 @@ function checkPythonMise(text, err) {
     }
     for (const m of line.matchAll(/\buv sync\b[^"';&|]*/g)) {
       if (!/\s--locked\b/.test(m[0])) err('uv-locked', file, `${file}:${n + 1}: uv sync must pass --locked`);
+    }
+    if (/(^|[\s"'[,;&|(])(uvx|uv\s+tool\s+run)(\s|$|["'])/.test(line)) {
+      err('uv-locked', file, `${file}:${n + 1}: uvx and uv tool run fetch a tool outside uv.lock; add the tool to a dependency group and run it with uv run --locked`);
     }
   });
 }

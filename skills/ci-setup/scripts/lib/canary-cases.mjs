@@ -9,8 +9,8 @@
 //   b  lint error       typescript: a file with a `debugger` statement and bad formatting;
 //                       python: a file with an unused import (F401) and bad formatting;
 //                       docs-repo: a shell script with a shellcheck error (SC2045)
-//   d  failing test     typescript and python: a test that expects 1 to be 2 (Vitest import,
-//                       Jest globals in a Jest repo, or a pytest test function)
+//   d  failing test     typescript: a test that expects 1 to be 2 (Vitest import, or Jest
+//                       globals in a Jest repo); python: a pytest test that calls pytest.fail
 //   e  docs-only        only a Markdown file changes
 //   f  workflow touch   typescript and python: a comment line appended to .github/workflows/ci.yml.
 //                       Only an owner session can push it, because the Agent account has no
@@ -27,8 +27,8 @@
 //
 // Assumptions that other generated files must meet:
 // - The seeded Vitest `unit` project includes `src/**/*.test.ts` (case d).
-// - pytest collects `tests/test_*.py` (its default when the repo sets no `testpaths`), and the
-//   seeded ruff.toml allows assert in `tests/**` (case d).
+// - pytest collects `tests/test_*.py` (its default when the repo sets no `testpaths`), and
+//   pytest is importable in the project environment (case d calls pytest.fail).
 // - The seeded Biome config keeps the defaults for quotes (double) and semicolons (always), so
 //   the case files of a, d and e pass `biome ci`.
 // - The Classifier marks `*.ts`, `*.py` and `*.sh` as `code`, and `docs/**` Markdown as `docs`.
@@ -74,19 +74,30 @@ const TS_FAILING_TEST = {
   // Jest provides `test` and `expect` as globals; an import of vitest would fail first.
   jest: 'test("ci-setup canary fails on purpose", () => expect(1).toBe(2));\n',
 };
-// A module docstring that ends with a period, so the files also pass a repo's pydocstyle rules.
-const PY_CLEAN = '"""ci-setup canary file."""\n\nCI_SETUP_CANARY = True\n';
+// The Python files that must pass lint and the type check also pass common strict rule sets:
+// - a module docstring that ends with a period (pydocstyle);
+// - a PEP 723 script block, which ruff's INP001 (implicit namespace package) and ERA001
+//   (commented-out code) skip, so a case file in a directory without __init__.py passes;
+// - no comparison of constants and no magic value (PLR0133, PLR2004, pyright strict
+//   reportUnnecessaryComparison): case d fails through pytest.fail with a message.
+const PY_SCRIPT_BLOCK = '# /// script\n# dependencies = []\n# ///\n';
+const PY_CLEAN = `${PY_SCRIPT_BLOCK}"""ci-setup canary file."""\n\nCI_SETUP_CANARY = True\n`;
 // ruff check reports F401 (unused import) and ruff format --check a format difference. The type
 // checker and the tests still pass: the function has a return annotation.
 const PY_LINT_FAULT = 'import os\ndef ci_setup_canary_lint( ) -> int:\n    return 1\n';
 const PY_FAILING_TEST = {
   pytest: [
+    '# /// script',
+    '# dependencies = []',
+    '# ///',
     '"""ci-setup canary test."""',
+    '',
+    'import pytest',
     '',
     '',
     'def test_ci_setup_canary_fails_on_purpose() -> None:',
     '    """Fail on purpose."""',
-    '    assert 1 == 2',
+    '    pytest.fail("ci-setup canary: this test fails on purpose")',
     '',
   ].join('\n'),
 };

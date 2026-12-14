@@ -17,12 +17,17 @@
 //                             upload time of its first file; a version whose files are all
 //                             yanked counts as deprecated. Only plain dotted versions count, so
 //                             a pre-release (1.0rc1), a post-release or a dev release is skipped.
+//                             The entry also lists python_candidates: for each distinct
+//                             requires-python value among the versions old enough, the newest
+//                             such version. Render picks the newest one that admits the
+//                             project's lower Python bound.
 //   mise:mise                 jdx/mise releases; the version drops the leading "v" (2026.11.6).
 //
 // CLI:
 //   node versions.mjs resolve --spec FILE [--now ISO] [--registry FILE] [--out FILE] [--json]
 // `--registry FILE` replaces every network source with an offline fixture:
-//   { "<key>": [{"version", "published", "sha"?, "prerelease"?, "draft"?, "deprecated"?}] }
+//   { "<key>": [{"version", "published", "sha"?, "prerelease"?, "draft"?, "deprecated"?,
+//                "requires_python"?}] }
 // Top-level keys that start with "_" (for example "_comment") are ignored.
 
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
@@ -122,6 +127,16 @@ export async function resolveKey({ key, now, minAgeDays = MIN_AGE_DAYS, source }
   }
 
   const entry = { version: chosen.version, published: chosen.published };
+  if (parsed.kind === 'pypi' && candidates.some((c) => Object.hasOwn(c, 'requires_python'))) {
+    // Newest first, so the first version seen for a requires-python value is its newest one.
+    const newest = new Map();
+    for (const c of candidates) {
+      if (c.ms > cutoff) continue;
+      const spec = c.requires_python ?? null;
+      if (!newest.has(spec)) newest.set(spec, c.version);
+    }
+    entry.python_candidates = [...newest].map(([spec, version]) => ({ version, requires_python: spec }));
+  }
   if (parsed.kind === 'action') {
     let sha;
     try {
@@ -249,7 +264,8 @@ export function pypiFileVersion(filename) {
 
 // Candidates from a PEP 691 JSON page: one per version in `versions`, published at the earliest
 // upload-time of its files. A version with no file, or with every file yanked, is skipped or
-// marked deprecated.
+// marked deprecated. requires_python is the requires-python value of its first file that is not
+// yanked and has one (PEP 691 gives it per file), else null.
 export function pypiCandidates(doc) {
   const files = Array.isArray(doc && doc.files) ? doc.files : [];
   const byVersion = new Map();
@@ -263,7 +279,11 @@ export function pypiCandidates(doc) {
   return versions.filter((v) => byVersion.has(v)).map((v) => {
     const list = byVersion.get(v);
     const times = list.map((f) => f['upload-time']).filter(Boolean).sort();
-    return { version: v, published: times[0], deprecated: list.every((f) => Boolean(f.yanked)) };
+    const rp = list.find((f) => !f.yanked && typeof f['requires-python'] === 'string' && f['requires-python'].trim());
+    return {
+      version: v, published: times[0], deprecated: list.every((f) => Boolean(f.yanked)),
+      requires_python: rp ? rp['requires-python'].trim() : null,
+    };
   });
 }
 

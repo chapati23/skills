@@ -212,7 +212,7 @@ test('npm uses the time map and skips hyphen and deprecated versions', async () 
 
 test('pypi: the Simple API JSON gives each version the upload time of its first file', async () => {
   const calls = [];
-  const file = (filename, time, yanked = false) => ({ filename, 'upload-time': time, yanked });
+  const file = (filename, time, yanked = false, rp = undefined) => ({ filename, 'upload-time': time, yanked, ...(rp ? { 'requires-python': rp } : {}) });
   const fetchImpl = async (url, init) => {
     calls.push({ url, accept: init?.headers?.accept });
     return {
@@ -221,14 +221,15 @@ test('pypi: the Simple API JSON gives each version the upload time of its first 
       json: async () => ({
         versions: ['2.9.0', '2.10.0', '2.10.1', '2.11.0rc1', '2.11.0'],
         files: [
-          file('pip_audit-2.9.0.tar.gz', '2026-09-01T00:00:02Z'),
-          file('pip_audit-2.9.0-py3-none-any.whl', '2026-09-01T00:00:01Z'),
+          file('pip_audit-2.9.0.tar.gz', '2026-09-01T00:00:02Z', false, '>=3.8'),
+          file('pip_audit-2.9.0-py3-none-any.whl', '2026-09-01T00:00:01Z', false, '>=3.8'),
           // Every file of 2.10.1 is yanked: the version counts as deprecated.
           file('pip_audit-2.10.1-py3-none-any.whl', '2026-10-20T00:00:00Z', 'broken metadata'),
           file('pip_audit-2.10.1.tar.gz', '2026-10-20T00:00:01Z', true),
           // One file of 2.10.0 is yanked; the version stays eligible.
-          file('pip_audit-2.10.0-py3-none-any.whl', '2026-10-01T00:00:00Z', true),
-          file('pip_audit-2.10.0.tar.gz', '2026-10-01T00:00:05Z'),
+          // The requires-python of a yanked file does not count.
+          file('pip_audit-2.10.0-py3-none-any.whl', '2026-10-01T00:00:00Z', true, '>=3.11'),
+          file('pip_audit-2.10.0.tar.gz', '2026-10-01T00:00:05Z', false, '>=3.9'),
           file('pip_audit-2.11.0rc1-py3-none-any.whl', '2026-10-15T00:00:00Z'),
           file('pip_audit-2.11.0-py3-none-any.whl', '2026-11-20T00:00:00Z'),
         ],
@@ -237,7 +238,11 @@ test('pypi: the Simple API JSON gives each version the upload time of its first 
   };
   const source = makeNetworkSource({ gh: fakeGh({}), fetchImpl });
   const r = await resolveKey({ key: 'pypi:Pip-Audit', now: NOW, source });
-  assert.deepEqual(r.entry, { version: '2.10.0', published: '2026-10-01T00:00:00Z' });
+  // python_candidates: the newest old-enough version per requires-python value.
+  assert.deepEqual(r.entry, {
+    version: '2.10.0', published: '2026-10-01T00:00:00Z',
+    python_candidates: [{ version: '2.10.0', requires_python: '>=3.9' }, { version: '2.9.0', requires_python: '>=3.8' }],
+  });
   assert.deepEqual(r.too_new.versions, ['2.11.0']);
   assert.deepEqual(calls, [{ url: 'https://pypi.org/simple/pip-audit/', accept: 'application/vnd.pypi.simple.v1+json' }]);
 });
