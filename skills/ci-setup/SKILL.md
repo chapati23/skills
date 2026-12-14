@@ -200,7 +200,7 @@ branch: skip them after a stop on the dirty tree or a failed `git switch`
    `package.json` or `pyproject.toml`). Do not restore them and do not switch. Report each path;
    the user decides. Leave untracked outputs of the install and test tasks
    (`node_modules/`, `.venv/`, `reports/`, `.mise/locks/`, a lockfile that
-   `install` wrote) in place and list them in the report.
+   `install` wrote) in place and list them in the report. After a stop in phase 7, the next run resumes on the branch or moves them aside (`references/settings-apply.md`).
 3. When no tracked file changed, run `git switch -` to go back to the original
    branch. A repo with no commits has no original branch (phase 1 created
    `ci-setup/setup` as an orphan branch, and `git switch -` fails there):
@@ -233,7 +233,7 @@ node <skill>/scripts/discover.mjs --repo-dir . --online --repo <o/r> --facts-out
 
 - `git status --porcelain` must print nothing. A dirty tree stops the run.
 - `git switch` fails when `ci-setup/setup` already exists, for example from an
-  unmerged Setup PR or a stop in phase 7. That stops the run.
+  unmerged Setup PR or a stop in phase 7. That stops the run. After a stop in phase 7 (a dirty tree from its outputs too), continue as `references/settings-apply.md` says.
 - A repo with no commits has no `origin/<default>`
   (`git ls-remote --heads origin` prints nothing). Run
   `git switch --orphan ci-setup/setup` instead.
@@ -319,8 +319,8 @@ Show the plan in plain prose and one table. Build it from `<report>` and
   `dependabot.yml`), an existing CODEOWNERS file that render merged the
   protected-path block into (the decision lists the earlier rules that block
   overrides), or a kept config under another file name;
-- on a private repo, the canary cost estimate: runs times jobs times rounded
-  minutes times 0.006 USD (Linux x64 price on 2026-11-25);
+- on a private repo, the canary cost estimate, which no script prints: compute it from
+  `references/hosted-runners.md` ("Costs"): runs times jobs times rounded minutes times 0.006 USD (Linux x64 price on 2026-11-25);
 - the Canary PR exception: `canary.mjs` opens the Canary PR with
   `gh pr create`, not through the `ship-pr` skill (see phase 9);
 - the manual steps (`manual`), which the skill cannot run.

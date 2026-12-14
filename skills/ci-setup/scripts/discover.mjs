@@ -480,11 +480,58 @@ function pythonFacts(root, files, warnings) {
 // A Python test file that pytest collects by default (test_*.py, *_test.py) or a conftest.py.
 const PY_TEST_FILE = /(^|\/)(test_[^/]*|[^/]*_test|conftest)\.py$/;
 
-// True when a Python test file applies the pytest marker integration: pytest.mark.integration,
-// or mark.integration after `from pytest import mark`. A marker that the config only registers
-// does not count. The test tasks split the tests on this marker.
+// True when a Python test file applies the pytest marker integration: a decorator
+// (@pytest.mark.integration, @mark.integration), a pytestmark assignment that holds it, or an
+// add_marker(...) call with it. A comment, a string (a registration help text) and a marker that
+// the config only registers do not count. The test tasks split the tests on this marker.
 function pythonIntegrationMarker(root, files) {
-  return files.some((f) => PY_TEST_FILE.test(f) && /\bmark\.integration\b/.test(readText(root, f) || ''));
+  return files.some((f) => PY_TEST_FILE.test(f) && appliesIntegrationMarker(pythonCode(readText(root, f) || '')));
+}
+
+const INTEGRATION_MARK = String.raw`(?<![\w.])(?:pytest\.)?mark\.integration\b`;
+
+function appliesIntegrationMarker(code) {
+  if (new RegExp(String.raw`^[ \t]*@${INTEGRATION_MARK}`, 'm').test(code)) return true;
+  if (new RegExp(String.raw`\badd_marker\(\s*(?:${INTEGRATION_MARK}|"integration")`).test(code)) return true;
+  for (const m of code.matchAll(/^[ \t]*pytestmark\s*(?::[^=\n]*)?=(?!=)/gm)) {
+    if (new RegExp(INTEGRATION_MARK).test(pythonStatement(code, m.index + m[0].length))) return true;
+  }
+  return false;
+}
+
+// The text of a Python file without comments, with each string literal emptied to "" unless its
+// value is exactly "integration", the string form that add_marker takes.
+function pythonCode(text) {
+  let out = '';
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i];
+    if (c === '#') {
+      const nl = text.indexOf('\n', i);
+      i = nl === -1 ? text.length : nl;
+    } else if (c === '"' || c === "'") {
+      const q = text.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+      let j = i + q.length;
+      while (j < text.length && !text.startsWith(q, j) && !(q.length === 1 && text[j] === '\n')) j += text[j] === '\\' ? 2 : 1;
+      out += text.slice(i + q.length, j) === 'integration' ? '"integration"' : '""';
+      i = text.startsWith(q, j) ? j + q.length : j;
+    } else {
+      out += c;
+      i += 1;
+    }
+  }
+  return out;
+}
+
+// The rest of the statement that starts at `start`: up to a line end outside brackets.
+function pythonStatement(code, start) {
+  let depth = 0;
+  for (let i = start; i < code.length; i += 1) {
+    if ('([{'.includes(code[i])) depth += 1;
+    else if (')]}'.includes(code[i])) depth -= 1;
+    else if (code[i] === '\n' && depth <= 0) return code.slice(start, i);
+  }
+  return code.slice(start);
 }
 
 function languagesOf(files, code) {

@@ -13,11 +13,16 @@ mise run check
 
 Always run the seed with `--require-reports` in a TypeScript or Python repo. Do not pick
 the flag from file names: a file name cannot tell a Vitest `*.spec.ts` suite
-from a Playwright spec. The flag makes `--seed` exit 1 in two cases. Read the
-stderr line to tell them apart:
+from a Playwright spec. The seed exits 1 in three cases. Read the stderr line to
+tell them apart:
 
 - `no JUnit report files`: the test tasks did not write a report. Fix the
   task that failed, then run the two test tasks and the seed again.
+- `git tracks report files`: the repo commits a report that the test
+  tasks write (`reports/junit-unit.xml` or `reports/junit-integration.xml`).
+  Every mode of the check fails on it, not only the seed. Show the path to the
+  owner. After the owner agrees, untrack it with `git rm --cached <path>` in
+  a separate commit on the Setup PR, then run the seed again.
 - `hold 0 executed tests`: this is the zero-test question. It is the only
   question that phase 6 adds, and it is not a repeat of the baseline question.
   It fires in any repo with no unit or integration tests, for example a new

@@ -84,6 +84,15 @@ export const GATE_MAP = {
   },
 };
 
+// The Gate's task map (the `gate` key of classify.json) for a layout. The private layout runs
+// `check:base` (the `always` and `workflows` tasks) in CI on every change, so its Gate runs the
+// `workflows` tasks on every change too.
+export function gateForLayout(gate, layout) {
+  if (layout !== LAYOUTS.PRIVATE || !gate.workflows) return gate;
+  const { workflows, ...rest } = gate;
+  return { ...rest, always: [...new Set([...(gate.always ?? []), ...workflows])] };
+}
+
 // Change flags produced by the Classifier.
 export const FLAGS = ['code', 'e2e', 'docs', 'workflows', 'deps'];
 

@@ -24,7 +24,7 @@ Versions below are the state on 2026-11-25; `versions.mjs` resolves the real one
 | Typecheck | `tsc --noEmit` | Task `typecheck` |
 | Unit | Vitest, `projects` entry `unit` | Task `test` |
 | Integration | Vitest `projects` entry `integration` | Task `test-integration` |
-| Test baseline | `node .github/ci/test-baseline.mjs reports/` | Task `test-baseline`; reads the JUnit reports |
+| Test baseline | `node .github/ci/test-baseline.mjs reports/` | Task `test-baseline`; reads `reports/junit-unit.xml` and `reports/junit-integration.xml` |
 | Build | the repo's `build` script | Task `build` |
 | Audit | `pnpm audit --prod --audit-level high` | Task `audit`; runs when the `deps` flag is true and nightly |
 | e2e | Playwright, only with a root `playwright.config.*` | Task `e2e`; installs only the browsers the tests use |
@@ -41,6 +41,7 @@ Cache: CI caches `~/.local/share/mise` plus the store of the package manager: `~
 - Phase 6 runs `mise run test` and `mise run test-integration` first, then `node .github/ci/test-baseline.mjs reports --seed`, then the Gate. The seeded baseline has `max_skipped: 0`, so a repo with a skipped test would fail a Gate that runs before the seed. `--seed` sets `min_tests` and `max_skipped` from the current counts. It sets `reports_expected: true` when at least one report exists.
 - Later, `--update` only raises `min_tests`. It never changes `max_skipped` or `reports_expected`.
 - The check fails on zero report files only when `reports_expected` is true.
+- The check counts only `junit-unit.xml` and `junit-integration.xml`, the reports that the test tasks write. Another file in `reports/` does not count. The check fails when git tracks one of these two files: a committed report could raise the count and hide deleted tests. Another tracked file under `reports/` does not fail it.
 
 ## Kept tools
 

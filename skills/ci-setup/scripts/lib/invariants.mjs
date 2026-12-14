@@ -44,9 +44,12 @@ const PYTHON_TOOLS = ['ruff', 'mypy', 'pytest', 'pyright', 'basedpyright', 'pyre
 const SEMVER_TAG = /^v\d+\.\d+\.\d+$/;
 const TRUSTED_IF = "github.event_name == 'pull_request'";
 // The secret scan base: the flags step passes the push's previous head in this env entry and
-// checks it before it uses it; the scan steps read the step's `base` output.
+// checks it before it uses it; the scan steps read the step's `base` output. The public layout
+// scans in the lint job, which reads the classify job's output; the private layout scans in the
+// check job, which holds the flags step. A source that the job lacks resolves to an empty
+// value, and the scan of the range is silently dropped.
 const PUSH_BEFORE_ENV = '${{ github.event.before }}';
-const SCAN_BASE_SOURCES = [/^\$\{\{ needs\.[a-z-]+\.outputs\.base \}\}$/, /^\$\{\{ steps\.flags\.outputs\.base \}\}$/];
+const SCAN_BASE_SOURCE = { private: '${{ steps.flags.outputs.base }}', public: '${{ needs.classify.outputs.base }}' };
 
 function isWorkflowPath(p) {
   return /^\.github\/workflows\/[^/]+\.ya?ml$/.test(p);
@@ -229,8 +232,8 @@ function checkSteps(file, id, job, ctx, err) {
     const tasks = miseTasks(run);
     for (const t of tasks) ctx.tasks.add(t);
     if (step?.id === 'flags' && /classify\.mjs --stdin/.test(run)) checkScanBase(file, label, step, err);
-    if (tasks.some((t) => ctx.secretTasks.has(t)) && !SCAN_BASE_SOURCES.some((re) => re.test(String(step?.env?.SCAN_BASE ?? '')))) {
-      err('secret-scan', file, `${label} runs the secret scan without SCAN_BASE from the flags step's base output`);
+    if (tasks.some((t) => ctx.secretTasks.has(t)) && step?.env?.SCAN_BASE !== ctx.scanBase) {
+      err('secret-scan', file, `${label} runs the secret scan without SCAN_BASE: ${ctx.scanBase}`);
     }
     if (tasks.some((t) => t === 'install' || t === 'check:stack')) {
       // Every toolchain-install step needs a guard on a flag that the Classifier's
@@ -261,6 +264,19 @@ function checkScanBase(file, label, step, err) {
   if (step.env?.PUSH_BEFORE !== PUSH_BEFORE_ENV) err('secret-scan', file, `${label} must set env PUSH_BEFORE to ${PUSH_BEFORE_ENV}`);
   if (!run.includes('git cat-file -e "$PUSH_BEFORE^{commit}"') || !run.includes('base="$PUSH_BEFORE"')) {
     err('secret-scan', file, `${label} must use PUSH_BEFORE as the scan base on a push, after git cat-file -e proves it is a commit`);
+  }
+}
+
+// On a push the secrets task scans the whole tree after the range: a secret that already sits in
+// an unchanged file is outside the pushed range.
+const SECRETS_TREE_ON_PUSH = 'if [ -z "${SCAN_BASE:-}" ] || [ "${GITHUB_EVENT_NAME:-}" = push ]; then gitleaks dir ';
+
+function checkSecretsTask(text, err) {
+  const m = text.match(/\n\[tasks\.secrets\]\n([\s\S]*?)(?=\n\[|$)/);
+  if (!m) return;
+  const run = m[1].split('\n').find((l) => /^run\s*=/.test(l)) ?? '';
+  if (!run.includes(SECRETS_TREE_ON_PUSH) || !run.includes('|| exit; fi;')) {
+    err('secret-scan', 'mise.toml', `the secrets task must stop on a failed range scan and then run "${SECRETS_TREE_ON_PUSH}..." on a push`);
   }
 }
 
@@ -358,6 +374,7 @@ export function checkInvariants({ files, discovery, options = {} }) {
   const ctx = {
     files, saves: [], extInstalls: [], extVerifies: [], tasks: new Set(), ciTasks: new Set(),
     saveJob: layout === LAYOUTS.PRIVATE ? 'check' : 'lint',
+    scanBase: layout === LAYOUTS.PRIVATE ? SCAN_BASE_SOURCE.private : SCAN_BASE_SOURCE.public,
     // The mise tasks that run the secret scan: secrets, and each aggregate that includes it.
     secretTasks: new Set(['secrets', ...(stack ? Object.entries(aggregateTasks(stack)).filter(([, ts]) => ts.includes('secrets')).map(([t]) => t) : [])]),
     pmExec: EXEC_PREFIX[discovery?.facts?.package_manager] ?? EXEC_PREFIX.pnpm,
@@ -436,6 +453,7 @@ export function checkInvariants({ files, discovery, options = {} }) {
   }
   if (stack && files.has(CI_PATH)) checkGateParity(stack, ctx, err);
   if (files.has('mise.toml')) checkMiseToml(files.get('mise.toml'), err, discovery?.facts?.package_manager);
+  if (files.has('mise.toml')) checkSecretsTask(files.get('mise.toml'), err);
   if (stack === 'python' && files.has('mise.toml')) checkPythonMise(files.get('mise.toml'), err);
   return { errors, warnings };
 }

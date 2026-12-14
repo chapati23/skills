@@ -248,10 +248,23 @@ test('typescript config: the e2e set covers UI paths beyond src/ (section 4.1)',
 test('ignore: generated test and coverage output sets no flag in every shape', () => {
   for (const shape of SHAPES) {
     const config = readJson(cfgPath(shape));
-    for (const g of ['reports/**', 'test-results/**', 'playwright-report/**', 'coverage/**']) assert.ok(config.ignore.includes(g), `${shape}: ${g}`);
-    const { flags, reason } = classifyPaths(['reports/junit.xml', 'coverage/lcov.info'], config, readJson(fixPath(shape)).tracked);
+    for (const g of ['test-results/**', 'playwright-report/**', 'coverage/**']) assert.ok(config.ignore.includes(g), `${shape}: ${g}`);
+    const { flags, reason } = classifyPaths(['test-results/run/trace.zip', 'coverage/lcov.info'], config, readJson(fixPath(shape)).tracked);
     assert.equal(reason, null, shape);
     assert.ok(Object.values(flags).every((v) => v === false), shape);
+  }
+});
+
+// test-baseline counts the JUnit reports under reports/. A change that commits a file there
+// must not skip the test job: the path is unknown, so the Classifier fails open, test-baseline
+// runs, and it fails on the tracked file.
+test('a committed file under reports/ fails open in every shape', () => {
+  for (const shape of SHAPES) {
+    const config = readJson(cfgPath(shape));
+    assert.ok(!config.ignore.some((g) => g.startsWith('reports')), shape);
+    const { flags, reason } = classifyPaths(['reports/junit-unit.xml'], config, readJson(fixPath(shape)).tracked);
+    assert.equal(reason, 'unknown path: reports/junit-unit.xml', shape);
+    assert.equal(flags.code, true, shape);
   }
 });
 

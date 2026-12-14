@@ -33,12 +33,14 @@ description = "Install the project, every extra and every dependency group from 
 run = "__INSTALL__"
 
 [tasks.secrets]
-description = "Secret scan: the diff from SCAN_BASE when it is set, else the whole tree"
+description = "Secret scan: the diff from SCAN_BASE when it is set; the whole tree when it is not set, and on a push"
 # --remerge-diff gives each merge commit a patch of the changes its author made beyond the
 # automatic merge, so a secret that only a conflict resolution adds is scanned too.
 # The git log probe runs first: when git log fails (a git older than 2.36, or a SCAN_BASE that
 # does not exist), gitleaks reports "0 commits scanned" and exits 0 (gitleaks 8.30.1).
-run = 'if [ -n "${SCAN_BASE:-}" ]; then git log -n 0 --remerge-diff "${SCAN_BASE}..HEAD" >/dev/null && gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff ${SCAN_BASE}..HEAD"; else gitleaks dir --redact --exit-code 1 .; fi'
+# On a push (GITHUB_EVENT_NAME, which GitHub Actions sets), the task scans the pushed range and
+# then the whole tree: the tree scan finds a secret that already sits in an unchanged file.
+run = 'if [ -n "${SCAN_BASE:-}" ]; then git log -n 0 --remerge-diff "${SCAN_BASE}..HEAD" >/dev/null && gitleaks git --redact --exit-code 1 --log-opts="--remerge-diff ${SCAN_BASE}..HEAD" || exit; fi; if [ -z "${SCAN_BASE:-}" ] || [ "${GITHUB_EVENT_NAME:-}" = push ]; then gitleaks dir --redact --exit-code 1 .; fi'
 
 [tasks.lint]
 description = "ruff: format check, then lint"

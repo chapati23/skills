@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CI_OK_JOB, GATE_MAP, GITHUB_ACTIONS_APP_ID, JOBS, LAYOUTS, LOCK_EXTENSION, LOCK_PATH,
-  MANIFEST_SCHEMA, OWNED_WORKFLOWS, PROTECTED_PATHS, TIMEOUTS,
+  MANIFEST_SCHEMA, gateForLayout, OWNED_WORKFLOWS, PROTECTED_PATHS, TIMEOUTS,
 } from './constants.mjs';
 // One exec prefix per package manager for mise.toml, the workflows and the invariants.
 import { PM_EXEC } from './render-workflows.mjs';
@@ -513,7 +513,7 @@ export function stackTasks(stack) {
 function testCommands(ctx) {
   const x = ctx.pm.exec;
   if (ctx.tests === 'jest') {
-    ctx.decisions.push({ key: 'tests', value: 'jest kept; the test tasks add the jest-junit reporter, so test-baseline reads reports/*.xml', source: 'detected' });
+    ctx.decisions.push({ key: 'tests', value: 'jest kept; the test tasks add the jest-junit reporter, so test-baseline reads reports/junit-unit.xml and reports/junit-integration.xml', source: 'detected' });
     // Jest 30 renamed --testPathPattern to --testPathPatterns; each version rejects the other.
     const major = jestMajor(ctx);
     const pattern = major !== null && major <= 29 ? '--testPathPattern' : '--testPathPatterns';
@@ -737,7 +737,7 @@ function copyClassifierAssets(ctx, files) {
   if (ctx.stack === 'docs-repo') scripts.push('lint-skills.mjs');
   for (const s of scripts) files.set(`.github/ci/${s}`, read(s));
   const pm = ctx.stack === 'typescript' ? ctx.pmName : null;
-  files.set('.github/ci/classify.json', adaptClassifierConfig(read(`config/${ctx.stack}/classify.json`), pm));
+  files.set('.github/ci/classify.json', adaptGate(adaptClassifierConfig(read(`config/${ctx.stack}/classify.json`), pm), ctx.layout));
   files.set('.github/ci/classify.fixtures.json', adaptClassifierConfig(read(`config/${ctx.stack}/classify.fixtures.json`), pm));
 }
 
@@ -750,6 +750,17 @@ export function adaptClassifierConfig(text, packageManager) {
     .replace(/,\s*"pnpm-workspace\.yaml"/g, '')
     .replace(/"pnpm-workspace\.yaml",\s*/g, '')
     .replace(/pnpm-lock\.yaml/g, 'package-lock.json');
+}
+
+// Rewrites the `gate` map of a classify.json text for the layout (gateForLayout), one key per line.
+export function adaptGate(text, layout) {
+  return text.replace(/("gate": \{\n)([^}]*?)(\n\s*\})/, (all, open, body, close) => {
+    const parsed = JSON.parse(`{${body}}`);
+    const gate = gateForLayout(parsed, layout);
+    if (gate === parsed) return all;
+    const indent = body.match(/^\s*/)[0];
+    return open + Object.entries(gate).map(([k, v]) => `${indent}${JSON.stringify(k)}: ${JSON.stringify(v).replace(/","/g, '", "')}`).join(',\n') + close;
+  });
 }
 
 // Paths copied verbatim from assets/ci; the placeholder scan skips them.

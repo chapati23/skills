@@ -16,7 +16,8 @@
       node .github/ci/classify.mjs --all < /dev/null > "$RUNNER_TEMP/flags.json"
       # A push turns every flag on, and the secret scan reads the pushed range: from the previous
       # head of the branch, when that is a commit in the checkout. A push that creates the branch
-      # sends all zeros. Otherwise base stays empty and the scan reads the whole tree.
+      # sends all zeros. Otherwise base stays empty. On every push the secrets task also scans the
+      # whole tree.
       if [ "$EVENT" = push ] && [ -n "$(printf '%s' "$PUSH_BEFORE" | tr -d 0)" ] \
         && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
         base="$PUSH_BEFORE"

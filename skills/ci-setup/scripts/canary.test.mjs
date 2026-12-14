@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { JOBS, LAYOUTS } from './lib/constants.mjs';
 import { TEXT_EDIT_CHECK } from './lib/render-workflows.mjs';
 import { GhError, makeGh } from './lib/gh.mjs';
-import { buildCase, caseIds, caseIdsFor, compareBuckets, OUT_OF_SLICE } from './lib/canary-cases.mjs';
+import { buildCase, caseIds, caseIdsFor, compareBuckets, compareSteps, OUT_OF_SLICE } from './lib/canary-cases.mjs';
 import {
   assertCase, checksFromRenderReport, cleanup, CANARY_TITLE, BODY_FILE, DEFAULT_TIMEOUT_SEC, makeGit, NO_RUN_TIMEOUT_SEC,
   PreconditionError, READ_FAILURE_LIMIT_SEC, saveState, loadState, startCase, waitCase,
@@ -503,7 +503,33 @@ test('waitCase stops at the deadline', (t) => {
   const gh = makeGh({ run: () => { polls++; return { status: 0, ...runsJson('a'.repeat(40), 'in_progress'), stderr: '' }; } });
   const r = waitCase({ gh, statePath: state, timeoutSec: 60, intervalSec: 15, clock: () => now, sleep: (ms) => { now += ms; } });
   assert.equal(r.code, 3);
-  assert.equal(polls, 5);
+  // Reads at 0, 15, 30 and 45 s; the sleep from 45 s ends at the deadline, so no read starts there.
+  assert.equal(polls, 4);
+  assert.equal(now, 60_000);
+});
+
+test('waitCase never runs past --timeout: each read gets the time left, and none starts after the deadline', (t) => {
+  // gh hangs until its timeout on every read (a GitHub outage). Before this rule, a read that
+  // started with little time left still got 60 s, and a call with --timeout 100 ended at 135 s.
+  const dir = tmp(t);
+  const state = writeState(dir);
+  let now = 5_000;
+  const reads = [];
+  const gh = makeGh({ run: (args, input, { timeoutMs }) => {
+    reads.push({ at: now, timeoutMs });
+    now += timeoutMs;
+    throw new GhError(`gh ${args.slice(0, 2).join(' ')} timed out after ${timeoutMs} ms`, { args, timedOut: true });
+  } });
+  const r = waitCase({ gh, statePath: state, timeoutSec: 100, intervalSec: 15, clock: () => now, sleep: (ms) => { now += ms; } });
+  assert.equal(r.code, 3, JSON.stringify(r));
+  assert.match(r.read_error, /timed out/);
+  assert.ok(now <= 105_000, `wait ended at ${now - 5_000} ms, after its 100 s timeout`);
+  assert.deepEqual(reads, [{ at: 5_000, timeoutMs: 60_000 }, { at: 80_000, timeoutMs: 25_000 }]);
+  // --timeout 0 reads once, with the normal gh timeout.
+  reads.length = 0;
+  const once = waitCase({ gh, statePath: state, timeoutSec: 0, intervalSec: 15, clock: () => now, sleep: () => { throw new Error('no sleep'); } });
+  assert.equal(once.code, 3);
+  assert.deepEqual(reads.map((x) => x.timeoutMs), [60_000]);
 });
 
 test('wait exits 1 with no_run when no pull_request run can start or none came by the deadline', (t) => {
@@ -1046,8 +1072,8 @@ test('cases: slice-1 ids, shapes and expectations per layout', () => {
   }
   // Case a: a source change skips the workflows job in every shape.
   for (const shape of ['typescript', 'docs-repo', 'python']) assert.equal(buildCase('a', { shape, layout: LAYOUTS.PUBLIC }).expect.workflows, 'skipping', shape);
-  // Case f proves the workflows job in a dormant stack too: the code jobs and the steps that
-  // need the code flag skip.
+  // Case f proves the workflows job in a dormant stack too: the code jobs skip, and the step
+  // that needs the code flag must conclude skipped.
   const steps = (b) => b.expectSteps.map((s) => `${s.job}/${s.step}/${s.conclusion}`);
   const dormant = { forcedOffFlags: ['code', 'e2e', 'deps'] };
   const fPub = buildCase('f', { shape: 'python', layout: LAYOUTS.PUBLIC, ...dormant });
@@ -1057,7 +1083,11 @@ test('cases: slice-1 ids, shapes and expectations per layout', () => {
   const fPriv = buildCase('f', { shape: 'typescript', layout: LAYOUTS.PRIVATE, ...dormant });
   assert.equal(fPriv.notRun, null);
   assert.deepEqual(fPriv.expect, { check: 'pass', e2e: 'skipping', 'ci-ok': 'pass' });
-  assert.deepEqual(steps(fPriv), ['check/check:base/success']);
+  assert.deepEqual(steps(fPriv), ['check/check:base/success', 'check/check:stack/skipped']);
+  // A code guard that regressed: check:stack ran and passed, and the case fails.
+  const ran = [{ name: 'check', steps: [{ name: 'check:base (secrets)', conclusion: 'success' }, { name: 'check:stack (install, lint)', conclusion: 'success' }] }];
+  assert.deepEqual(compareSteps(fPriv, ran), ['step "check:stack (install, lint)" of job check: expected skipped, got success']);
+  assert.deepEqual(compareSteps(fPriv, [{ ...ran[0], steps: [ran[0].steps[0], { ...ran[0].steps[1], conclusion: 'skipped' }] }]), []);
   assert.deepEqual(steps(buildCase('f', { shape: 'typescript', layout: LAYOUTS.PRIVATE })), ['check/check:base/success', 'check/check:stack/success']);
   assert.equal(buildCase('b', { shape: 'docs-repo', layout: LAYOUTS.PUBLIC, forcedOffFlags: ['code'] }).notRun !== null, true);
   const noE2e = buildCase('f', { shape: 'typescript', layout: LAYOUTS.PUBLIC, jobs: ['classify', 'lint', 'test', 'workflows', 'ci-ok'] });

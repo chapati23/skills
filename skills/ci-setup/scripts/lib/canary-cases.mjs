@@ -24,8 +24,8 @@
 // skips. A case expects `skipping` for such a job, and never lists it in `mustRun`. Cases b and
 // d prove a code job, so they do not run while `code` is forced off: `buildCase` returns them
 // with `notRun` set, and the caller reports them as not run (unproven). Case f proves the
-// workflows job, so it runs then too (a dormant stack): the code jobs and the steps that
-// need the flag skip.
+// workflows job, so it runs then too (a dormant stack): the code jobs skip, and each step that
+// needs a forced-off flag must conclude `skipped`.
 // Each case expects what the Classifier does for its files: `assert` accepts no skip where
 // a case expects `pass`.
 //
@@ -109,8 +109,8 @@ const SH_LINT_FAULT = '#!/usr/bin/env bash\nfor f in $(ls ./*.md); do echo "$f";
 const DOC_PAGE = '# ci-setup canary\n\nThis file belongs to a Canary PR. The skill closes the PR and deletes it.\n';
 const WORKFLOW_COMMENT = '# ci-setup canary: workflow touch\n';
 
-// `flag`: a step that runs only when this Change flag is true. It is not expected while the
-// Classifier forces the flag off.
+// `flag`: a step that runs only when this Change flag is true. While the Classifier forces the
+// flag off, the step must conclude `skipped`.
 const step = (job, name, conclusion, flag = null) => ({ job, step: name, conclusion, ...(flag ? { flag } : {}) });
 // The private layout runs every stack task in one step, so the step proof there is weaker:
 // check:base passed (the install of mise and the tools worked) and check:stack failed.
@@ -277,7 +277,8 @@ export function buildCase(id, { shape, layout, jobs, offJobs = [], forcedOffFlag
   const changes = notRun ? [] : shapeChanges.map((ch) => (
     typeof ch.content === 'object' ? { ...ch, content: ch.content[testRunner] } : { ...ch }));
   const expectSteps = (c.expectSteps?.[shape]?.[layout] || [])
-    .filter((s) => jobList.includes(s.job) && !off.includes(s.job) && !(s.flag && forcedOffFlags.includes(s.flag)));
+    .filter((s) => jobList.includes(s.job) && !off.includes(s.job))
+    .map((s) => (s.flag && forcedOffFlags.includes(s.flag) ? { ...s, conclusion: 'skipped' } : s));
   return {
     id,
     name: c.name,

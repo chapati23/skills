@@ -28,11 +28,13 @@ node <skill>/scripts/canary.mjs assert --case <id> --pr <n> --render-report <rep
   found a Playwright config.
 - Case `f` (workflow touch) runs also while `code` is forced off (a
   dormant stack: no stack files yet). It then proves the `workflows` job;
-  the code jobs and the `check:stack` step skip.
+  the code jobs skip, and `assert` expects the `check:stack` step of the
+  private layout to conclude `skipped`.
 - Each case expects what the Classifier does for its files. `assert` accepts
   no skip where a case expects `pass`: in case `a` (a source file) the
   `workflows` job skips, and the case expects that skip.
-- `wait` runs for at most 540 seconds. Exit 0: every run of the case head
+- `wait` runs for at most 540 seconds (`--timeout`): no read starts after
+  it, and each read gets the time left, at most 60 seconds. Exit 0: every run of the case head
   finished. Exit 3: a run still runs, or no run has started yet and the first
   600 seconds are not over; call `wait` again. Do not push the next case
   before `wait` exits 0.

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { checkInvariants } from './invariants.mjs';
 import { CI_PATH, NIGHTLY_PATH, renderWorkflows } from './render-workflows.mjs';
 
@@ -136,6 +137,28 @@ test('private layout: the check job scans with the base of its own flags step', 
   const opts = { shape: 'python', layout: 'private-compact' };
   assert.deepEqual(rulesAfter(replaceOnce('SCAN_BASE: ${{ steps.flags.outputs.base }}', 'SCAN_BASE: ""'), opts), ['secret-scan']);
   assert.deepEqual(rulesAfter(replaceOnce('base="$PUSH_BEFORE"', 'base=""'), opts), ['secret-scan']);
+  // The check job has no classify job to read: needs.classify resolves to an empty value.
+  assert.deepEqual(rulesAfter(replaceOnce('SCAN_BASE: ${{ steps.flags.outputs.base }}', 'SCAN_BASE: ${{ needs.classify.outputs.base }}'), opts), ['secret-scan']);
+});
+
+test('every shape: the secrets task stops on a failed range scan and scans the whole tree on a push', () => {
+  for (const shape of ['typescript', 'python', 'docs-repo']) {
+    const mise = readFileSync(new URL(`../../assets/templates/files/mise.${shape}.toml`, import.meta.url), 'utf8');
+    const rules = (text) => checkInvariants({ files: new Map([['mise.toml', text]]), discovery: discovery(shape) }).errors
+      .filter((e) => e.rule === 'secret-scan').map((e) => e.file);
+    assert.deepEqual(rules(mise), [], shape);
+    // A push that scans only its range misses a secret that already sits in an unchanged file.
+    assert.deepEqual(rules(replaceOnce(' || [ "${GITHUB_EVENT_NAME:-}" = push ]', '')(mise)), ['mise.toml'], shape);
+    // Without the stop, a failed probe of the range falls through to a passing task.
+    assert.deepEqual(rules(replaceOnce(' || exit; fi;', '; fi;')(mise)), ['mise.toml'], shape);
+  }
+});
+
+test('public layout: the lint job scans with the base output of the classify job', () => {
+  // The lint job has no flags step: steps.flags resolves to an empty value.
+  for (const shape of ['typescript', 'python', 'docs-repo']) {
+    assert.deepEqual(rulesAfter(replaceOnce('SCAN_BASE: ${{ needs.classify.outputs.base }}', 'SCAN_BASE: ${{ steps.flags.outputs.base }}'), { shape }), ['secret-scan'], shape);
+  }
 });
 
 test('python: the uv cache prune follows the cache-save rules', () => {

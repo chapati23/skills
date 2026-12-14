@@ -16,6 +16,7 @@ import {
   renderRepoFiles, requiredKeys, TOOL_KEYS,
 } from './lib/render-files.mjs';
 import { isPrompt } from './discover.mjs';
+import { REPORT_FILES } from '../assets/ci/test-baseline.mjs';
 import { actionsUsed, GITIGNORE_ENTRIES, gitignoreEntries, main, missingGitignoreEntries, missingMiseTasks, REPORT_PATH } from './render.mjs';
 
 const roots = [];
@@ -896,6 +897,22 @@ describe('render: dev_dependencies (F6, F15)', async () => {
     assert.match(mise, /JEST_JUNIT_OUTPUT_NAME=junit-integration\.xml pnpm exec jest --ci --reporters=default --reporters=jest-junit --passWithNoTests --testPathPatterns integration"/);
     assert.deepEqual(r.report.dev_dependencies.map((d) => [d.name, d.version]), [['jest-junit', '16.0.0']]);
   });
+  // test-baseline counts only REPORT_FILES: each shape's test tasks must write exactly those.
+  test('the test tasks of every runner write the report files that test-baseline counts', async () => {
+    const pkg = JSON.stringify({ devDependencies: { jest: '^30.0.0', typescript: '6.0.3', '@biomejs/biome': '2.6.7' } });
+    const renders = {
+      vitest: await run(discovery()),
+      jest: await run(discovery({ facts: { tests: 'jest' } }), [], { repoFiles: { 'package.json': pkg } }),
+      pytest: await run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': '[project]\nname = "demo"\nrequires-python = ">=3.12"\n', 'uv.lock': uvLock('demo') } }),
+    };
+    for (const [runner, r] of Object.entries(renders)) {
+      assert.equal(r.code, 0, r.stderr);
+      const mise = r.read('mise.toml');
+      const written = ['test', 'test-integration'].map((task) => miseTaskRun(mise, task).join(' ').match(/(?:reports\/|JEST_JUNIT_OUTPUT_DIR=reports JEST_JUNIT_OUTPUT_NAME=)(junit-[a-z]+\.xml)/)?.[1]);
+      assert.deepEqual(written, REPORT_FILES, runner);
+      assert.deepEqual(miseTaskRun(mise, 'test-baseline'), ['node .github/ci/test-baseline.mjs reports/'], runner);
+    }
+  });
   // X4, X1: each test command enables its JUnit reporter and passes with no tests, for both
   // package managers and both runners.
   for (const pm of ['pnpm', 'npm']) {
@@ -1257,6 +1274,8 @@ function toolOnPath(bin, args) {
 
 const TASK_GIT_ENV = {
   ...MD_ENV,
+  // The secrets task reads GITHUB_EVENT_NAME; the CI run of these tests sets it.
+  GITHUB_EVENT_NAME: '',
   GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
   GIT_AUTHOR_NAME: 'ci-setup test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
   GIT_COMMITTER_NAME: 'ci-setup test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
@@ -1482,6 +1501,7 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
   const shapes = {
     typescript: await run(discovery()),
     'docs-repo': await run(discovery({ shape: 'docs-repo' })),
+    python: await run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': '[project]\nname = "demo"\nrequires-python = ">=3.12"\n', 'uv.lock': uvLock('demo') } }),
   };
 
   test('both shapes pass --remerge-diff to git log', () => {
@@ -1566,9 +1586,10 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
     assert.match(scan.output, /leaks found: 1/);
   });
 
-  // A push passes its previous head as SCAN_BASE (the classify step): a token that the pushed
-  // range adds and removes again is found; the tree scan without a base does not see it.
-  test('a token added and removed inside the pushed range fails the range scan, not the tree scan (skips without gitleaks)', (t) => {
+  // A push passes its previous head as SCAN_BASE (the classify step) and GitHub Actions sets
+  // GITHUB_EVENT_NAME=push: the task scans the pushed range, then the whole tree. A pull request
+  // scans its range only.
+  test('a token added and removed inside the pushed range fails a push; the tree scan alone does not see it (skips without gitleaks)', (t) => {
     if (!toolOnPath('gitleaks', ['version'])) { t.skip('gitleaks is not on PATH'); return; }
     const commands = miseTaskRun(shapes.typescript.read('mise.toml') ?? '', 'secrets');
     const repo = taskRepo();
@@ -1580,11 +1601,54 @@ describe('render: the secrets task scans what a merge commit adds', async () => 
     repo.git('commit', '-q', '-a', '-m', 'add');
     repo.put('a.txt', 'one\n');
     repo.git('commit', '-q', '-a', '-m', 'remove');
-    const range = runTask(commands, repo.dir, { SCAN_BASE: before });
+    const range = runTask(commands, repo.dir, { SCAN_BASE: before, GITHUB_EVENT_NAME: 'push' });
     assert.equal(range.status, 1, range.output);
     assert.match(range.output, /leaks found: 1/);
-    const tree = runTask(commands, repo.dir, {});
+    const tree = runTask(commands, repo.dir, { GITHUB_EVENT_NAME: 'push' });
     assert.equal(tree.status, 0, tree.output);
+  });
+
+  test('a token in a file that the pushed range does not change fails a push, not a pull request (skips without gitleaks)', (t) => {
+    if (!toolOnPath('gitleaks', ['version'])) { t.skip('gitleaks is not on PATH'); return; }
+    const commands = miseTaskRun(shapes.typescript.read('mise.toml') ?? '', 'secrets');
+    const repo = taskRepo();
+    repo.put('old.txt', `token = "${fakeGithubToken()}"\n`);
+    repo.git('add', 'old.txt');
+    repo.git('commit', '-q', '-m', 'old');
+    const before = repo.git('rev-parse', 'HEAD');
+    repo.put('b.txt', 'two\n');
+    repo.git('add', 'b.txt');
+    repo.git('commit', '-q', '-m', 'two');
+    const push = runTask(commands, repo.dir, { SCAN_BASE: before, GITHUB_EVENT_NAME: 'push' });
+    assert.equal(push.status, 1, push.output);
+    assert.match(push.output, /leaks found: 1/);
+    const pr = runTask(commands, repo.dir, { SCAN_BASE: before, GITHUB_EVENT_NAME: 'pull_request' });
+    assert.equal(pr.status, 0, pr.output);
+  });
+
+  // A stub gitleaks records each scan, so this runs without gitleaks.
+  test('every shape: a push runs the range scan and the tree scan; a pull request the range scan; no base the tree scan; a failed range stops the task', () => {
+    for (const [shape, r] of Object.entries(shapes)) {
+      const commands = miseTaskRun(r.read('mise.toml') ?? '', 'secrets');
+      const repo = taskRepo();
+      repo.put('a.txt', 'one\n');
+      repo.git('add', 'a.txt');
+      repo.git('commit', '-q', '-m', 'one');
+      const head = repo.git('rev-parse', 'HEAD');
+      const bin = tempDir();
+      const log = join(bin, 'calls.log');
+      writeFileSync(join(bin, 'gitleaks'), '#!/bin/sh\necho "$1" >> "' + log + '"\n[ "$1" != git ] || exit "${RANGE_EXIT:-0}"\n', { mode: 0o755 });
+      const scans = (env) => {
+        rmSync(log, { force: true });
+        const out = runTask(commands, repo.dir, { PATH: `${bin}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, ...env });
+        return { status: out.status, calls: existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : [] };
+      };
+      assert.deepEqual(scans({ SCAN_BASE: head, GITHUB_EVENT_NAME: 'push' }), { status: 0, calls: ['git', 'dir'] }, shape);
+      assert.deepEqual(scans({ SCAN_BASE: head, GITHUB_EVENT_NAME: 'pull_request' }), { status: 0, calls: ['git'] }, shape);
+      assert.deepEqual(scans({ GITHUB_EVENT_NAME: 'push' }), { status: 0, calls: ['dir'] }, shape);
+      assert.deepEqual(scans({}), { status: 0, calls: ['dir'] }, shape);
+      assert.deepEqual(scans({ SCAN_BASE: head, GITHUB_EVENT_NAME: 'push', RANGE_EXIT: '1' }), { status: 1, calls: ['git'] }, shape);
+    }
   });
 });
 

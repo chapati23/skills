@@ -25,8 +25,10 @@
 // appeared within 600 seconds (NO_RUN_TIMEOUT_SEC) of the first wait of the case, whatever
 // --timeout each call has. A failed read of the runs (gh run list or gh run view) is not
 // "no run": `wait` reads again every --interval seconds, and at its --timeout returns 3 with
-// `read_error`. Reads that keep failing for READ_FAILURE_LIMIT_SEC (600 seconds, counted from
-// the first failed read in the state file, across calls) return 1 with `read_error`.
+// `read_error`. No read starts after --timeout, and each read gets the time left, at most the
+// normal gh timeout (60 seconds); with --timeout 0, wait reads once with the normal gh timeout.
+// Reads that keep failing for READ_FAILURE_LIMIT_SEC (600 seconds, counted from the first
+// failed read in the state file, across calls) return 1 with `read_error`.
 // `assert` compares `gh pr checks`, `gh run list` and the
 // step conclusions of `gh run view` with the case expectation. `cleanup` closes canary PRs,
 // deletes their branches and merge-ref caches, and refuses a PR whose head branch is not a
@@ -42,7 +44,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CANARY_BRANCH_PREFIXES, EXIT, FLAGS, LAYOUTS } from './lib/constants.mjs';
-import { makeGh } from './lib/gh.mjs';
+import { DEFAULT_TIMEOUT_MS as GH_TIMEOUT_MS, makeGh } from './lib/gh.mjs';
 import { buildCase, compareBuckets, compareSteps, TEST_RUNNERS } from './lib/canary-cases.mjs';
 import { TEXT_EDIT_CHECK } from './lib/render-workflows.mjs';
 
@@ -334,8 +336,8 @@ function selectCanary(state, pr) {
   return canary;
 }
 
-function listRuns(gh, repo, sha) {
-  const r = gh.cli(['run', 'list', '--repo', repo, '--commit', sha, '--json', RUN_FIELDS, '--limit', '100']);
+function listRuns(gh, repo, sha, readMs = () => undefined) {
+  const r = gh.cli(['run', 'list', '--repo', repo, '--commit', sha, '--json', RUN_FIELDS, '--limit', '100'], { timeoutMs: readMs() });
   if (r.code !== 0) throw new Error(`gh run list failed: ${r.stderr.trim()}`);
   return JSON.parse(r.stdout || '[]');
 }
@@ -346,11 +348,11 @@ function sleepSync(ms) {
 
 // Why GitHub will start no pull_request run for the case head, or null when one can still
 // come. GitHub starts no pull_request workflow for a PR with a merge conflict.
-function noRunCause(gh, repo, canary, kase) {
+function noRunCause(gh, repo, canary, kase, readMs = () => undefined) {
   if (!canary.pr) return null;
   let v;
   try {
-    v = gh.cli(['pr', 'view', String(canary.pr), '--repo', repo, '--json', 'mergeable,mergeStateStatus,headRefOid']);
+    v = gh.cli(['pr', 'view', String(canary.pr), '--repo', repo, '--json', 'mergeable,mergeStateStatus,headRefOid'], { timeoutMs: readMs() });
   } catch {
     return null; // a gh timeout or start failure proves nothing; keep waiting
   }
@@ -364,7 +366,7 @@ function noRunCause(gh, repo, canary, kase) {
     if (canary.branch) {
       let live = null;
       try {
-        live = gh.api('GET', refReadPath(repo, canary.branch), { allow: [404] });
+        live = gh.api('GET', refReadPath(repo, canary.branch), { allow: [404], timeoutMs: readMs() });
       } catch {
         return null; // an unread ref proves nothing; like an unread PR view above, keep waiting
       }
@@ -395,21 +397,28 @@ export function waitCase({ gh, statePath, pr, timeoutSec = DEFAULT_TIMEOUT_SEC, 
   }
   const noRunDeadline = kase.first_wait_ms + NO_RUN_TIMEOUT_SEC * 1000;
   const deadline = clock() + timeoutSec * 1000;
+  // Each read gets the time left before --timeout, at most the normal gh timeout. A call with
+  // --timeout 0 reads once, with the normal gh timeout.
+  const readDeadline = timeoutSec > 0 ? deadline : clock() + GH_TIMEOUT_MS;
+  const readMs = () => Math.max(1, Math.min(GH_TIMEOUT_MS, readDeadline - clock()));
   const noRun = (reason) => {
     kase.state = 'no-run';
     kase.no_run = reason;
     saveState(statePath, state);
     return { code: EXIT.FAIL, pr: canary.pr, case: kase.id, sha: kase.sha, runs: [], no_run: reason };
   };
+  // The result when the deadline passes during a sleep: no read starts after the deadline.
+  let timeUp = null;
   for (;;) {
+    if (timeUp && deadline - clock() <= 0) return timeUp();
     let runs;
     let finished = false;
     try {
-      runs = listRuns(gh, state.repo, kase.sha).filter((r) => r.event === 'pull_request');
+      runs = listRuns(gh, state.repo, kase.sha, readMs).filter((r) => r.event === 'pull_request');
       if (runs.length > 0 && runs.every((r) => r.status === 'completed')) {
         // A title or body edit of the Canary PR adds a run on the same head whose jobs skip:
         // it is no evidence for the case.
-        runs = caseRuns(runs, jobsByRun(gh, state.repo, runs));
+        runs = caseRuns(runs, jobsByRun(gh, state.repo, runs, readMs));
         finished = true;
       }
     } catch (e) {
@@ -422,8 +431,9 @@ export function waitCase({ gh, statePath, pr, timeoutSec = DEFAULT_TIMEOUT_SEC, 
       if (clock() - kase.read_failing_since_ms >= READ_FAILURE_LIMIT_SEC * 1000) {
         return { code: EXIT.FAIL, ...base, read_error: `${e.message} (every read of the runs failed for ${READ_FAILURE_LIMIT_SEC} s)` };
       }
+      timeUp = () => ({ code: EXIT.PRECONDITION, ...base, read_error: e.message });
       const left = deadline - clock();
-      if (left <= 0) return { code: EXIT.PRECONDITION, ...base, read_error: e.message };
+      if (left <= 0) return timeUp();
       sleep(Math.min(intervalSec * 1000, left));
       continue;
     }
@@ -440,16 +450,17 @@ export function waitCase({ gh, statePath, pr, timeoutSec = DEFAULT_TIMEOUT_SEC, 
       return { code: EXIT.OK, pr: canary.pr, case: kase.id, sha: kase.sha, runs };
     }
     if (runs.length === 0) {
-      const cause = noRunCause(gh, state.repo, canary, kase);
+      const cause = noRunCause(gh, state.repo, canary, kase, readMs);
       if (cause) return noRun(cause);
       if (clock() >= noRunDeadline) return noRun(`no run within ${NO_RUN_TIMEOUT_SEC} s of the first wait`);
     }
-    const left = deadline - clock();
-    if (left <= 0) {
+    timeUp = () => {
       kase.state = 'running';
       saveState(statePath, state);
       return { code: EXIT.PRECONDITION, pr: canary.pr, case: kase.id, sha: kase.sha, runs };
-    }
+    };
+    const left = deadline - clock();
+    if (left <= 0) return timeUp();
     sleep(Math.min(intervalSec * 1000, left));
   }
 }
@@ -459,10 +470,10 @@ function parseJson(text, fallback) {
 }
 
 // The jobs (with steps) of each run, from `gh run view --json jobs`, by run id.
-function jobsByRun(gh, repo, runs) {
+function jobsByRun(gh, repo, runs, readMs = () => undefined) {
   const byRun = new Map();
   for (const r of runs) {
-    const v = gh.cli(['run', 'view', String(r.databaseId), '--repo', repo, '--json', 'jobs']);
+    const v = gh.cli(['run', 'view', String(r.databaseId), '--repo', repo, '--json', 'jobs'], { timeoutMs: readMs() });
     if (v.code !== 0) throw new Error(`gh run view ${r.databaseId} failed: ${v.stderr.trim()}`);
     const data = parseJson(v.stdout, null);
     if (!data || !Array.isArray(data.jobs)) throw new Error(`gh run view ${r.databaseId} returned no jobs list`);
