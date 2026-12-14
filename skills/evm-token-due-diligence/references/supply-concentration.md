@@ -100,12 +100,20 @@ FROM=$DEPLOY_BLOCK
 while [ "$FROM" -le "$PIN_BLOCK" ]; do
   TO=$(( FROM + 1999 ))
   [ "$TO" -gt "$PIN_BLOCK" ] && TO=$PIN_BLOCK
-  cast logs "Transfer(address indexed from, address indexed to, uint256 value)" \
-    --address "$TOKEN" --from-block "$FROM" --to-block "$TO" \
-    --json >> "$OUT/transfers.ndjson" || echo "GAP $FROM $TO" >> "$OUT/gaps.txt"
+  if CHUNK=$(
+    cast logs "Transfer(address indexed from, address indexed to, uint256 value)" \
+      --address "$TOKEN" --from-block "$FROM" --to-block "$TO" \
+      --json
+  ); then
+    printf "%s\n" "$CHUNK" >> "$OUT/transfers.ndjson"
+  else
+    echo "GAP $FROM $TO" >> "$OUT/gaps.txt"
+  fi
   FROM=$(( TO + 1 ))
 done
 ```
+
+Each line of `transfers.ndjson` is one JSON array of logs, one array per successful chunk. A failed chunk writes nothing to the file. Its error envelope stays out of the data.
 
 Rules for the replay.
 

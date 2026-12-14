@@ -30,6 +30,10 @@ ANVIL_SHORT_FLAG = re.compile(r"(?<!\S)-f" + VALUE)
 BARE_RPC_URL = re.compile(r"(?<![A-Za-z0-9_])RPC_URL(?![A-Za-z0-9_])")
 ETH_RPC_URL_EXPANSION = re.compile(r"\$\{?ETH_RPC_URL\b")
 CURL_COMMAND = re.compile(r"(?:^|[\s;|&(`])curl\s")
+CAST_JSON_PIPE = re.compile(r"(?:^|[\s;&(`])cast\s[^|;&]*--json\b[^|;&]*\|(?!\|)\s*")  # cast ... --json and the pipe after it
+JQ_PREFIX = 'if type == "object" and .success == false then error(.errors | tostring) else (.data? // .) end'  # opens every jq program on cast --json output
+JQ_OPTION = r"""(?:--(?:arg|argjson|slurpfile|rawfile)[ \t]+\S+[ \t]+(?:"[^"]*"|'[^']*'|\S+)|--?[A-Za-z][\w-]*)"""
+JQ_STAGE = re.compile(r"jq(?:[ \t]+" + JQ_OPTION + r")*[ \t]+'" + re.escape(JQ_PREFIX) + r"(?: \||')")  # jq, its options, then a program that opens with JQ_PREFIX
 SEGMENT_END = re.compile(r"\|\|?|&&|;|\$\(|`")  # where one shell command ends and the next starts
 
 
@@ -75,6 +79,9 @@ def line_violations(path: str, line: str) -> list[str]:
         found.append("anvil fork URL as an argument: start anvil with the alias live (references/local-fork.md)")
     elif fork_values and not (path == FORK_PATH and line.strip() == ANVIL_LINE):
         found.append("--fork-url outside the one anvil line in references/local-fork.md")
+    for match in CAST_JSON_PIPE.finditer(line):
+        if not JQ_STAGE.match(line, match.end()):
+            found.append("the stage after cast --json | must be jq with a program that starts with JQ_PREFIX (cast wraps some output in an envelope and prints errors as one)")
     for match in CURL_COMMAND.finditer(line):
         command = SEGMENT_END.split(line[match.end():], 1)[0]
         if is_endpoint(command):
@@ -83,13 +90,16 @@ def line_violations(path: str, line: str) -> list[str]:
 
 
 def logical_lines(text: str) -> list[tuple[int, str]]:
-    """Join backslash-continued lines; return (first line number, joined text) pairs."""
+    """Join backslash-continued lines and lines that end with a pipe; return (first line number, joined text) pairs."""
     joined, start, parts = [], 0, []
     for number, line in enumerate(text.splitlines(), start=1):
         if not parts:
             start = number
         if line.endswith("\\"):
             parts.append(line[:-1])
+            continue
+        if line.rstrip().endswith("|") and not line.lstrip().startswith("|"):  # a Markdown table row also ends with a pipe
+            parts.append(line)
             continue
         joined.append((start, " ".join([*parts, line])))
         parts = []
@@ -164,7 +174,7 @@ class ReferenceCommandTests(unittest.TestCase):
             'cast rpc anvil_nodeInfo --rpc-url "$FORK_RPC"',
             'cast call "$TOKEN" "owner()(address)" -r "$FORK_RPC"',
             'timeout 30 cast call "$TOKEN" "owner()(address)" -r"$FORK_RPC"',
-            'cast block "$PIN_BLOCK" --rpc-url "$FORK_RPC" --json | jq -r .hash',
+            "cast block \"$PIN_BLOCK\" --rpc-url \"$FORK_RPC\" --json | jq -r '" + JQ_PREFIX + " | .hash'",
             "Set the endpoint in the environment as `ETH_RPC_URL`. The helper refuses `--rpc-url`.",
             "cast rpc web3_clientVersion",
             "SNAP=$(cast rpc evm_snapshot --rpc-url \"$FORK_RPC\")",
@@ -179,6 +189,68 @@ class ReferenceCommandTests(unittest.TestCase):
                 self.assertEqual(violations("references/example.md", text), [])
         self.assertEqual(line_violations(FORK_PATH, ANVIL_LINE), [])
         self.assertEqual(line_violations(FORK_PATH, TOML_LINE), [])
+
+    def test_jq_on_cast_json_starts_with_the_prefix(self):
+        loose = "(.data? // .)"
+        bad = [
+            'cast block "$PIN_BLOCK" --rpc-url "$FORK_RPC" --json | jq -r .hash',
+            'cast block "$PIN_BLOCK" --json | jq \'{number, hash, timestamp}\'',
+            "cast receipt \"$TX\" --json | jq '.logs[] | {address, topics, data}'",
+            "cast receipt \"$TX\" --json | jq '.status, (.logs | length)'",
+            "cast receipt \"$TX\" --json | jq '{status, gasUsed, effectiveGasPrice, from}'",
+            "cast receipt \"$Q\" --json | jq --arg quote \"$QUOTE\" '.logs[] | select(.address == ($quote | ascii_downcase))'",
+            "cast logs --address \"$T\" \\\n  --json | jq -r '.[].data'",
+            "cast block latest --json | jq -r '.data.hash'",
+            "cast tx \"$H\" --json | jq -c '.input'",
+            # the loose prefix reads an error envelope as a payload
+            "cast block \"$PIN_BLOCK\" --json | jq -r '" + loose + ".hash'",
+            "cast block \"$PIN_BLOCK\" --json | jq '" + loose + " | {number, hash, timestamp}'",
+            "cast receipt \"$TX\" --json | jq '" + loose + " | .logs[] | {address, topics, data}'",
+            "cast receipt \"$TX\" --json | jq '" + loose + " | .status, (.logs | length)'",
+            "cast receipt \"$TX\" --json | jq '" + loose + " | {status, gasUsed, effectiveGasPrice, from}'",
+            "cast receipt \"$Q\" --json | jq '" + loose + " | .logs[] | select(.address == ($quote | ascii_downcase))' --arg quote \"$QUOTE\"",
+            "cast logs --address \"$T\" --json | jq '" + loose + " | last'",
+            # another stage between cast and jq; cast prints one JSON document on one line
+            "cast logs --address \"$T\" --json | tail -n 1 | jq '" + JQ_PREFIX + " | last'",
+            "cast logs --address \"$T\" --json | tail -n 1",
+            'cast chain-id --json | tee out.json',
+            "cast block latest --json | head -c 100 | jq -r .hash",
+            # a second pipeline on the same logical line
+            "cast block 1 --json | jq '" + JQ_PREFIX + " | .hash'; cast block 2 --json | jq -r .hash",
+            "cast block 1 --json | jq -r '" + JQ_PREFIX + " | .hash' && cast block 2 --json | jq -r .hash",
+            "A=$(cast block 1 --json | jq -r '" + JQ_PREFIX + " | .hash') B=$(cast block 2 --json | jq -r .hash)",
+            # a pipe at the end of a line continues on the next line
+            "cast block latest --json |\njq -r .hash",
+        ]
+        for text in bad:
+            with self.subTest(text=text):
+                self.assertTrue(violations("references/example.md", text))
+        good = [
+            "cast block \"$PIN_BLOCK\" --json | jq -r '" + JQ_PREFIX + " | .hash'",
+            "cast block \"$PIN_BLOCK\" --json | jq '" + JQ_PREFIX + " | {number, hash, timestamp}'",
+            "cast block \"$PIN_BLOCK\" --json | jq -r '" + JQ_PREFIX + "'",
+            "cast receipt \"$TX\" --json | jq '" + JQ_PREFIX + " | .logs[] | {address, topics, data}'",
+            "cast receipt \"$TX\" --json | jq '" + JQ_PREFIX + " | .status, (.logs | length)'",
+            "cast receipt \"$TX\" --json | jq '" + JQ_PREFIX + " | {status, gasUsed, effectiveGasPrice, from}'",
+            "cast receipt \"$Q\" --json | jq '" + JQ_PREFIX + " | .logs[] | select(.address == ($quote | ascii_downcase))' --arg quote \"$QUOTE\"",
+            "cast receipt \"$Q\" --json | jq --arg quote \"$QUOTE\" '" + JQ_PREFIX + " | .logs[] | select(.address == ($quote | ascii_downcase))'",
+            "cast logs --address \"$T\" \\\n  --json | jq '" + JQ_PREFIX + " | last'",
+            "cast logs --address \"$T\" --json |\njq '" + JQ_PREFIX + " | last'",
+            "cast block 1 --json | jq -r '" + JQ_PREFIX + " | .hash'; cast block 2 --json | jq -r '" + JQ_PREFIX + " | .hash'",
+            # no pipe after cast --json
+            'cast block latest --json',
+            'cast logs --address "$T" --json >> "$OUT_FILE"',
+            'CHUNK=$(cast logs --address "$T" --json)',
+            "echo \"$OUT\" | jq -r .hash",
+            "echo '{}' | jq -r .hash",
+            'cast block "$PIN_BLOCK" -f hash',
+            'cast block "$PIN_BLOCK" --rpc-url "$FORK_RPC" -f hash',
+            "cast call \"$TOKEN\" 'decimals()(uint8)' | jq -r .x",
+            "| Command | Output |\n| --- | --- |\n| `cast block latest -f hash` | a hash |",
+        ]
+        for text in good:
+            with self.subTest(text=text):
+                self.assertEqual(violations("references/example.md", text), [])
 
     def test_messages_name_the_flag_but_not_its_value(self):
         # A rejected value can be a credentialed URL; CI logs must not show it.

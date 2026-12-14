@@ -58,6 +58,33 @@ cast rpc web3_clientVersion
 A pin is a block number, a block hash, and a UTC timestamp from a real header.
 Read one with `cast block latest --json`.
 
+The JSON shape depends on the subcommand and the cast version.
+
+- In cast 1.9.0, `cast block`, `cast tx`, and `cast chain-id` wrap the payload
+  in a success envelope:
+  `{"schema_version":1,"success":true,"data":{...},"errors":[],"warnings":[]}`.
+- `cast receipt`, `cast send`, and `cast logs` print the payload directly.
+  `cast logs` prints a JSON array of log objects, or `[]` when it finds none.
+- When any cast 1.9.0 subcommand fails, it exits 1 and prints an error envelope
+  on stdout:
+  `{"schema_version":1,"success":false,"data":null,"errors":[{"level":"error","code":"cast.error","message":"..."}],"warnings":[]}`.
+- Older cast versions print the payload directly for every subcommand.
+
+Start each jq program that reads cast JSON with this prefix. Add ` | <rest>`
+when the program has more.
+
+```
+if type == "object" and .success == false then error(.errors | tostring) else (.data? // .) end
+```
+
+The prefix does three things.
+
+- On a success envelope, it returns the payload under `data`.
+- On a direct payload (object or array), it returns the payload unchanged.
+- On an error envelope, it stops jq with the cast error and a non-zero exit.
+
+When one field is enough, skip JSON: `cast block latest -f hash`.
+
 1. Take the pin from a real header. Never compute a pin from a timestamp guess.
 2. Give each chain its own pin. Do not reuse a block number across chains.
 3. Use the pin block on every read for that chain.

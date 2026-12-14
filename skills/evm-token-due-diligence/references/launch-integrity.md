@@ -25,7 +25,7 @@ Start from the target packet's deployment transaction. Confirm it, do not assume
 cast code "$TOKEN" --block "$LAUNCH_BLOCK" | head -c 20
 cast tx "$DEPLOY_TX"
 cast receipt "$DEPLOY_TX"
-cast receipt "$DEPLOY_TX" --json | jq '.logs[] | {address, topics, data}'
+cast receipt "$DEPLOY_TX" --json | jq 'if type == "object" and .success == false then error(.errors | tostring) else (.data? // .) end | .logs[] | {address, topics, data}'
 ```
 
 Read every log in the deployment receipt. A launchpad emits the token creation, the first mint, the curve creation, and often the first buy in one transaction. Decode each log with a computed topic, then map the token flows.
@@ -151,13 +151,13 @@ Rules.
 
 A sale needs execution evidence and pool or curve mechanics. Apply all four tests.
 
-1. The transaction succeeded. Check `status == 1` in the receipt. Exclude reverted transactions.
+1. The transaction succeeded. Check `status == 1` in the receipt. The JSON form prints it as `"0x1"`. Exclude reverted transactions.
 2. A `Swap` or `CurveSell` log exists in that transaction, emitted by the pool or the curve.
 3. The quote-asset delta in that log has the sign of a sale for the seller.
 4. The token leg matches the wallet's outflow in the same transaction.
 
 ```bash
-cast receipt "$TX" --json | jq '.status, (.logs | length)'
+cast receipt "$TX" --json | jq 'if type == "object" and .success == false then error(.errors | tostring) else (.data? // .) end | .status, (.logs | length)'
 cast sig-event "Swap(address,address,int256,int256,uint160,uint128,int24)"
 ```
 

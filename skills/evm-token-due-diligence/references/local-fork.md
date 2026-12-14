@@ -92,7 +92,7 @@ Run all four checks. Record every result as F-L1. Stop if any check fails.
 cast chain-id --rpc-url "$FORK_RPC"
 
 # 2. The pinned block hash matches the target packet.
-cast block "$PIN_BLOCK" --rpc-url "$FORK_RPC" --json | jq -r .hash
+cast block "$PIN_BLOCK" --rpc-url "$FORK_RPC" -f hash
 
 # 3. The endpoint is local.
 echo "$FORK_RPC"   # must be http://127.0.0.1 or http://localhost
