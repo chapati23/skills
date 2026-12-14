@@ -7,7 +7,7 @@ Purpose: what the local checks and the Canary PR prove, what they do not prove, 
 | Stage | How | Proves |
 |---|---|---|
 | 1 Static lint | `mise run lint-workflows` | actionlint, `zizmor --offline` and `gh actions-lock --verify` pass on the generated workflows |
-| 2 Generator invariants | `render.mjs render` (exit 1 on a violation) | `ci-ok` shape and `needs`, no `pull_request_target`, `permissions: {}`, timeouts, `persist-credentials: false`, pinning, triggers, cache-save rules, runner labels |
+| 2 Generator invariants | `render.mjs render` (exit 1 on a violation) | `ci-ok` shape and `needs`, the `edited` type and its title-or-body-edit guards, no `pull_request_target`, `permissions: {}`, timeouts, `persist-credentials: false`, pinning, triggers, cache-save rules, runner labels |
 | 3 Classifier fixtures | `node .github/ci/classify.mjs --test` | The fixture rows of `.github/ci/classify.fixtures.json` pass, including fail-open, drift warning and `--protected` rows |
 | 5 Baseline Gate | `mise run check` | The repo passes its own Gate before any remote write |
 | 6 Settings | `settings.mjs apply`, then `readback` | Every available setting reads back with its desired value; the ruleset exists, disabled. `pending` rows (open Agent account invitation; CODEOWNERS errors 404 before the merge; CodeQL default setup while GitHub reports `not-configured`) count as matching and are read again in stage 15 |
@@ -43,9 +43,27 @@ Purpose: what the local checks and the Canary PR prove, what they do not prove, 
 ## What the Canary PR does not prove
 
 - The fork path of the trusted-author rule: the Canary PR comes from a branch inside the repo.
-- Whether a base retarget (`edited` event) re-runs CI. The `on.pull_request.types` list has no `edited`, so a PR whose base changes starts no new run: its last `ci-ok` result was computed against the old base. Rebase or push to the PR to get a new run.
-- Which of two `ci-ok` runs on one SHA a ruleset evaluates.
+- The `edited` event (see "Base changes and title or body edits"). The tests prove only what the rendered `ci.yml` asks GitHub to do. These stay unproven until a live run: that a base change starts a run whose `GITHUB_SHA` is the merge commit with the new base; that a title or body edit cancels no running run and adds no `ci-ok` check run to the head commit; that a run with `name:` set by an expression reports its check run under the evaluated name; and when the new run's `ci-ok` appears on the head SHA after a base change. Until it appears, the old `ci-ok` result is the newest on that SHA, because a base change keeps the head SHA. If the old run passed, the PR can merge on the old result during that time (`general.md`, "Title and body edits", says to wait or to push). A base change also puts two `ci-ok` results on one SHA, so it is correct only if the ruleset evaluates the newest one: see the next item. GitHub starts no `pull_request` run while the PR has a merge conflict with its new base, so the old `ci-ok` result stays; the conflict blocks the merge anyway.
+- Which of two `ci-ok` runs on one SHA a ruleset evaluates. A base change always makes two such runs. Before the `edited` type, only `reopened`, `ready_for_review` and a re-run did.
 - Anything about the Agent account: the skill runs as the owner.
+
+## Base changes and title or body edits
+
+GitHub sends a change of a PR's base branch as a `pull_request` event of type `edited`, the same type as a title or body edit. A workflow cannot filter on the changed field: the field is in `github.event.changes`, and `changes.base` (`ref.from`, `sha.from`) exists only on a base change. `general.md` ("Title and body edits") gives the design.
+
+What the tests prove by construction:
+
+- `scripts/lib/render-workflows.test.mjs` ("edited events") evaluates the rendered expressions with `tests/gh-expression.mjs` against sample payloads, in both layouts and both shapes. A base change, `opened` and `synchronize` use the PR's group, cancel the older run, run the flags job and the evaluate step, and give one job the name `ci-ok`. A title edit and a body edit use the run's own group, cancel nothing, skip the flags job and the evaluate step, and give no job the name `ci-ok`. Every other job needs the flags job and has no status function, so it skips with it.
+- The generator invariants refuse a `ci.yml` without the `edited` type, with another concurrency group or `cancel-in-progress`, with another `ci-ok` name, or without the exact guard on the flags job and on the evaluate step.
+
+GitHub documentation that the design relies on (read 2026-12-14):
+
+- Events that trigger workflows, `pull_request` (https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request): `edited` is an activity type, and a workflow runs only for `opened`, `synchronize` and `reopened` by default. `GITHUB_SHA` is the last merge commit of the PR merge branch. "Workflows will not run on `pull_request` activity if the pull request has a merge conflict."
+- The `pull_request` `edited` payload, as the octokit/webhooks schema gives it (https://github.com/octokit/webhooks/blob/main/payload-schemas/api.github.com/pull_request/edited.schema.json), because the GitHub webhook reference page was too long to read in full: `changes.title.from`, `changes.body.from`, and `changes.base.ref.from` with `changes.base.sha.from`.
+- Control jobs with conditions (https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions): "A job that is skipped will report its status as "Success". It will not prevent a pull request from merging, even if it is a required check." So `ci-ok` must not skip on an edit.
+- Contexts reference, context availability (https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#context-availability): `jobs.<job_id>.name` and the workflow-level `concurrency` can read the `github` context.
+- Control workflow concurrency (https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency): a group has at most one running run, and `cancel-in-progress` can be an expression.
+- actions/runner issue 1215 (https://github.com/actions/runner/issues/1215), not GitHub documentation: GitHub does not evaluate the `name:` expression of a skipped job. So `ci-ok` runs, under the evaluated name, and does not skip.
 
 ## Live proof
 

@@ -21,6 +21,7 @@ import { REPORT_PATH, missingMiseTasks } from './render.mjs';
 import { checksFromRenderReport } from './canary.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import { fixtureRepo, removeFixtureCopies } from '../tests/fixture-repos.mjs';
+import { evaluateValue } from '../tests/gh-expression.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURES = join(HERE, '..', 'tests', 'fixtures');
@@ -212,7 +213,9 @@ for (const c of SUPPORTED) {
       assert.deepEqual(ids, JOBS[c.stack][c.layout]);
       const needs = [ci.jobs[CI_OK_JOB].needs].flat().sort();
       assert.deepEqual(needs, ids.filter((id) => id !== CI_OK_JOB).sort());
-      for (const [id, job] of Object.entries(ci.jobs)) assert.equal(job.name, id, `job ${id} needs name: ${id} for the Canary PR`);
+      // A Canary PR run is a push to the PR (synchronize): every job name must evaluate to its id.
+      const sync = { github: { event_name: 'pull_request', event: { action: 'synchronize', pull_request: { number: 1 } } } };
+      for (const [id, job] of Object.entries(ci.jobs)) assert.equal(evaluateValue(job.name, sync), id, `job ${id} needs name: ${id} for the Canary PR`);
     });
 
     test('no rendered file holds an unreplaced token', () => {

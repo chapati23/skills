@@ -6,7 +6,9 @@ import {
   CI_OK_JOB, GATE_MAP, LAYOUTS, LOCK_EXTENSION, LOCK_EXTENSION_SHA256, MANAGED_HEADER, OWNED_WORKFLOWS,
 } from './constants.mjs';
 import { readWorkflow } from './yaml-lite.mjs';
-import { PM_EXEC as EXEC_PREFIX, aggregateTasks, effectiveShape } from './render-workflows.mjs';
+import {
+  PM_EXEC as EXEC_PREFIX, PR_TEXT_EDIT, TEXT_EDIT_CHECK, aggregateTasks, effectiveShape,
+} from './render-workflows.mjs';
 
 const CI_PATH = '.github/workflows/ci.yml';
 const SCHEDULE_ALLOWED = ['nightly.yml', 'live.yml', 'evals.yml', 'scorecard.yml'];
@@ -16,10 +18,16 @@ const ALLOWED_RUNNERS = [
   'windows-2025', 'windows-2022', 'windows-11-arm', 'macos-15', 'macos-26', 'macos-15-intel',
   'macos-26-intel',
 ];
+// A title or body edit (PR_TEXT_EDIT) gets its own group and cancels nothing; every other PR
+// event, a base change included, shares the PR's group and cancels its older run.
 const CI_CONCURRENCY = {
-  group: "${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}",
-  cancel: "${{ github.event_name == 'pull_request' }}",
+  group: `\${{ github.workflow }}-\${{ github.event_name == 'pull_request' && !${PR_TEXT_EDIT} && format('pr-{0}', github.event.pull_request.number) || github.run_id }}`,
+  cancel: `\${{ github.event_name == 'pull_request' && !${PR_TEXT_EDIT} }}`,
 };
+// On a title or body edit the flags job skips, the evaluate step skips, and ci-ok reports under
+// another name, so the edit adds no result for the required check.
+const NOT_TEXT_EDIT_IF = `\${{ !${PR_TEXT_EDIT} }}`;
+const CI_OK_NAME = `\${{ ${PR_TEXT_EDIT} && '${TEXT_EDIT_CHECK}' || '${CI_OK_JOB}' }}`;
 const NIGHTLY_CONCURRENCY = { group: '${{ github.workflow }}-${{ github.run_id }}', cancel: false };
 const UNTRUSTED_IN_RUN = [/\$\{\{\s*github\.event\b/, /github\.head_ref/, /workflow_run\.head_branch/];
 const DEFAULT_PUSH_COND = /github\.event_name == 'push' && github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/;
@@ -84,10 +92,10 @@ function parseFlagMap(run) {
   try { return JSON.parse(m[1]); } catch { return null; }
 }
 
-function checkCiOk(file, jobs, err) {
+function checkCiOk(file, jobs, flagsJob, err) {
   const job = jobs[CI_OK_JOB];
   if (!job) { err('ci-ok', file, 'ci.yml has no ci-ok job'); return; }
-  if (job.name !== CI_OK_JOB) err('ci-ok', file, `ci-ok name must be the literal "ci-ok", got ${JSON.stringify(job.name)}`);
+  if (job.name !== CI_OK_NAME) err('ci-ok', file, `ci-ok name must be exactly ${CI_OK_NAME}, got ${JSON.stringify(job.name)}`);
   if (job.if !== 'always()') err('ci-ok', file, 'ci-ok must have "if: always()"');
   if (job['runs-on'] !== 'ubuntu-latest') err('ci-ok', file, 'ci-ok must run on ubuntu-latest');
   if (job['timeout-minutes'] === undefined) err('ci-ok', file, 'ci-ok needs timeout-minutes');
@@ -106,7 +114,8 @@ function checkCiOk(file, jobs, err) {
   if (trusted >= 0 && steps[trusted].if !== TRUSTED_IF) {
     err('ci-ok', file, `the trusted-author step must have exactly "if: ${TRUSTED_IF}"`);
   }
-  if (evaluate >= 0 && Object.hasOwn(steps[evaluate] ?? {}, 'if')) err('ci-ok', file, 'the evaluate step must have no if:');
+  if (evaluate >= 0 && steps[evaluate]?.if !== NOT_TEXT_EDIT_IF) err('ci-ok', file, `the evaluate step must have exactly "if: ${NOT_TEXT_EDIT_IF}"`);
+  if (jobs[flagsJob]?.if !== NOT_TEXT_EDIT_IF) err('ci-ok', file, `job "${flagsJob}" must have exactly "if: ${NOT_TEXT_EDIT_IF}"`);
   if (Object.hasOwn(job, 'continue-on-error')) err('ci-ok', file, 'ci-ok must not set continue-on-error');
   steps.forEach((s, n) => {
     if (s && Object.hasOwn(s, 'continue-on-error')) err('ci-ok', file, `ci-ok step ${n + 1} must not set continue-on-error`);
@@ -123,7 +132,7 @@ function checkCiOk(file, jobs, err) {
     }
   }
   for (const [id, target] of Object.entries(jobs)) {
-    if (id === CI_OK_JOB || target.if === undefined) continue;
+    if (id === CI_OK_JOB || id === flagsJob || target.if === undefined) continue;
     if (!Object.hasOwn(map, id)) err('ci-ok', file, `job "${id}" has an if: but no entry in the jq flag map, so its skip fails ci-ok`);
   }
 }
@@ -299,6 +308,8 @@ export function checkInvariants({ files, discovery, options = {} }) {
       for (const k of ['paths', 'paths-ignore', 'branches', 'branches-ignore']) {
         if (Object.hasOwn(on.pull_request, k)) err('triggers', file, `pull_request must have no ${k} filter`);
       }
+      // A base change sends only "edited"; without it a retargeted PR keeps its old ci-ok.
+      if (!asList(on.pull_request.types).includes('edited')) err('triggers', file, 'pull_request types must include edited');
     }
     if (file === CI_PATH && on.push && discovery?.repo?.default_branch) {
       const b = asList(on.push?.branches);
@@ -322,7 +333,7 @@ export function checkInvariants({ files, discovery, options = {} }) {
     checkJobs(file, doc, ctx, err);
     if (file === CI_PATH) {
       ctx.ciTasks = ctx.tasks;
-      checkCiOk(file, doc.jobs, err);
+      checkCiOk(file, doc.jobs, layout === LAYOUTS.PRIVATE ? 'check' : 'classify', err);
       const max = layout === LAYOUTS.PRIVATE ? 3 : 6;
       const count = Object.keys(doc.jobs).length;
       if (count > max) err('job-count', file, `ci.yml has ${count} jobs; the ${layout} layout allows at most ${max}`);

@@ -280,8 +280,8 @@ Show the plan in plain prose and one table. Build it from `<report>` and
 `<state>/plan.json`:
 
 - each workflow and job, what it does, its main benefit and its main cost;
-- jobs per event type (`per_event`: docs-only PR, source PR, push, nightly)
-  against the 20-job account cap;
+- jobs per event type (`per_event`: docs-only PR, source PR, push, title or
+  body edit, nightly) against the 20-job account cap;
 - each settings step with its method and path, and each step that is
   `available: false` with its `skip_reason`;
 - every feature that GitHub cannot enforce on this visibility and plan
