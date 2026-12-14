@@ -20,10 +20,10 @@ unpublished design report and are labels only.
 **Status (2026-12-14):** live runs on GitHub Free proved the skill through
 phases 1 to 11 on public repos (TypeScript; `docs-repo` from a Declared stack
 of `docs`, over code and README-only; Python; no commits with a Declared stack
-of `python`) and on a private Python repo (`private-compact`), and through
-phases 1 to 10 on a public Rust workspace. `references/validation.md` ("Live
-proof") lists the runs and what is proven and not; the Agent account is still
-unproven live. Report every defect a run shows, and never
+of `python`; a Rust workspace) and on a private Python repo
+(`private-compact`). `references/validation.md` ("Live proof") lists the runs
+and what is proven and not; the Agent account is proven by hand only, not
+through the skill. Report every defect a run shows, and never
 present a result that the report marks as unproven as proven.
 
 ## Terms
