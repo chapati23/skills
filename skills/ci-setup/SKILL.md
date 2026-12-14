@@ -358,12 +358,12 @@ report the missing tool.
 
 ### 6. Baseline Gate
 
-Run the Gate on the unchanged repo code, seed the test baseline, ask the
-zero-test question or the baseline question when a result calls for it, and
-commit the files. Before you start this phase, read
-`references/baseline-gate.md` in full. It holds the commands, the questions
-and the commit list; reading it is required. It also says what the Markdown lint
-does for symlinked skill directories and prompt files.
+Seed the test baseline, stage the files of the commit list with `git add`,
+run the Gate on the unchanged repo code, ask the zero-test question or the
+baseline question when a result calls for it, then commit the staged files.
+First read `references/baseline-gate.md` in full. It holds the commands, the
+questions and the commit list; reading it is required. It also says what the
+Markdown lint does for symlinked skill directories and prompt files.
 
 ### 7. Settings apply
 

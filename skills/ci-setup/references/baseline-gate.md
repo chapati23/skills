@@ -8,6 +8,7 @@ TypeScript or Python repo (the report has no `dormant_stack`):
 mise run test
 mise run test-integration
 node .github/ci/test-baseline.mjs reports --seed --require-reports
+git add <the files of the commit list at the end of this file>
 mise run check
 ```
 
@@ -46,8 +47,8 @@ that fails is the signal to ask, not a reason to remove the flag. Playwright
 specs do not count as unit tests: the e2e task runs them, and the seeded
 Vitest config matches `*.test.*` only and skips `e2e/`.
 
-Docs repo, or a TypeScript or Python repo with `dormant_stack: true`: `mise run check`
-only. A docs repo has no test tasks and no test baseline. A dormant stack has
+Docs repo, or a TypeScript or Python repo with `dormant_stack: true`: the
+`git add` of the commit list, then `mise run check`, only. A docs repo has no test tasks and no test baseline. A dormant stack has
 no tests yet, and the Classifier keeps its tasks off. Its baseline stays at
 `min_tests: 0`, so the pull request that adds the first tests must seed it, as
 above for the answer No.
@@ -77,8 +78,22 @@ This version cannot make a layer advisory or drop it: `render` has no option
 for that, and a hand edit of `ci.yml` breaks its hash in
 `.github/ci-setup.json`. Never edit a generated file to get either result.
 
-After the Gate passes, commit these files in one commit: the generated files,
-`.github/ci/test-baseline.json`, `mise.lock`, the sidecars under
-`.mise/locks/`, `.github/workflows/actions.lock`, and `package.json` with its
-lockfile, or `pyproject.toml` with `uv.lock`, when phase 4 step 3
-(references/generate.md) changed them.
+The commit list: the generated files, `.github/ci/test-baseline.json`,
+`mise.lock`, the sidecars under `.mise/locks/`,
+`.github/workflows/actions.lock`, and `package.json` with its lockfile, or
+`pyproject.toml` with `uv.lock`, when phase 4 step 3 (references/generate.md)
+changed them.
+
+The order is: stage the files of the commit list with `git add`, run the Gate,
+then commit the staged files in one commit. The Gate scans the staged changes
+for secrets (`references/general.md`, "The Gate"), so its scan reads exactly
+the content of the commit. It does not scan an untracked file: before the first
+commit of the setup branch the new files are untracked, and a Gate before the
+`git add` scans none of them. Give `git add` only paths that exist: it stops on a path that does not exist and stages nothing. Before the Gate, check that `git diff --cached --name-only` lists the files of the commit list. Stage a file again after you change it. To unstage the files, run
+`git reset -q -- <the files of the commit list>`; it also works on a branch
+with no commit. When answer A needs its separate commit after you staged the
+files, unstage them first, commit the fix, and stage them again before the next
+Gate. When the run stops after you staged the files (answer B, or a failure),
+unstage them before you leave the clone clean (SKILL.md, "Leave the clone
+clean"): its `git clean` removes only untracked files, and a staged file shows
+as a changed tracked file there.

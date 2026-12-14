@@ -688,6 +688,23 @@ test('a failed read of the runs is not no_run: wait reads again, returns 3, and 
   assert.match(c.out.read_error, /connection reset/);
 });
 
+test('a failed read that uses the whole --timeout counts: the 600 s limit fires', (t) => {
+  const sha = 'a'.repeat(40);
+  const state = writeState(tmp(t), { sha });
+  let now = 0;
+  // Each read waits until its deadline, then fails (a GitHub timeout).
+  const slow = makeGh({ run: (args, input, { timeoutMs }) => { now += timeoutMs; return { status: 1, stdout: '', stderr: 'proxyconnect tcp: i/o timeout' }; } });
+  const step = { clock: () => now, sleep: (ms) => { now += ms; } };
+  const codes = [];
+  for (let i = 0; i < 12 && codes.at(-1) !== 1; i++) {
+    const r = waitCase({ gh: slow, statePath: state, timeoutSec: 60, intervalSec: 15, ...step });
+    codes.push(r.code);
+    if (r.code === 1) assert.match(r.read_error, /failed for 600 s/);
+  }
+  assert.deepEqual(codes, [...Array(9).fill(3), 1]);
+  assert.equal(now, READ_FAILURE_LIMIT_SEC * 1000);
+});
+
 test('failed reads count only inside wait calls: a stamp from an earlier call and the time between calls do not end the run', (t) => {
   const sha = 'a'.repeat(40);
   const down = makeGh({ run: () => ({ status: 1, stdout: '', stderr: 'proxyconnect tcp: i/o timeout' }) });
@@ -947,7 +964,7 @@ test('a cancelled run decides when it is the newest run of its workflow: wait re
   assert.ok(r.results.some((x) => x.job === 'ci-ok' && !x.ok), JSON.stringify(r.results));
 });
 
-test('caseRuns: a cancelled run is no evidence only when a newer run of its workflow was not cancelled, in any list order', () => {
+test('caseRuns: only the newest run of each workflow is evidence, a cancelled one too, in any list order', () => {
   const run = (id, conclusion, workflowName = 'CI') => ({ databaseId: id, status: 'completed', conclusion, event: 'pull_request', workflowName });
   const ids = (runs) => caseRuns(runs).map((r) => r.databaseId).sort((a, b) => a - b);
   for (const order of [(x) => x, (x) => [...x].reverse()]) {
@@ -957,6 +974,9 @@ test('caseRuns: a cancelled run is no evidence only when a newer run of its work
     // Each workflow has its own newest run.
     assert.deepEqual(ids(order([run(12, 'success'), run(15, 'cancelled'), run(13, 'success', 'Other')])), [13, 15]);
     assert.deepEqual(ids(order([run(9, 'cancelled')])), [9]);
+    // Only the newest run decides: an older failed run does not fail a case whose newest run passed.
+    assert.deepEqual(ids(order([run(9, 'startup_failure'), run(12, 'success')])), [12]);
+    assert.deepEqual(ids(order([run(9, 'failure'), run(10, 'cancelled'), run(12, 'success'), run(11, 'failure', 'Other')])), [11, 12]);
   }
 });
 

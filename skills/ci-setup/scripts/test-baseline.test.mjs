@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { countJUnit, judge, REPORT_FILES } from '../assets/ci/test-baseline.mjs';
+import { countJUnit, judge, REPORT_FILES, seedCommand } from '../assets/ci/test-baseline.mjs';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets', 'ci', 'test-baseline.mjs');
 
@@ -180,6 +180,23 @@ test('a baseline of 0 passes with no tests and fails once tests ran, naming the 
   // The seed (or --update) in the same pull request clears it.
   assert.equal(run(root, ['reports', '--seed', '--require-reports']).status, 0);
   assert.equal(run(root, ['reports']).status, 0);
+});
+
+test('the zero-baseline message names a seed command with the reports directory and baseline file that the check used', (t) => {
+  const root = repo(t);
+  mkdirSync(join(root, 'ci'));
+  writeFileSync(join(root, 'ci', 'my base.json'), JSON.stringify({ schema: 1, min_tests: 0, max_skipped: 1 }));
+  report(root, 'out/junit/junit-unit.xml', VITEST);
+  const args = ['out/junit', '--baseline', 'ci/my base.json'];
+  const r = run(root, args);
+  assert.equal(r.status, 1);
+  const cmd = "node .github/ci/test-baseline.mjs out/junit --baseline 'ci/my base.json' --seed --require-reports";
+  assert.ok(r.stderr.includes(`seed it after the test tasks with ${cmd}, and commit ci/my base.json`), r.stderr);
+  assert.equal(seedCommand(), 'node .github/ci/test-baseline.mjs reports --seed --require-reports');
+  // Following the command clears the check that failed.
+  const seeded = spawnSync('sh', ['-c', cmd.replace('.github/ci/test-baseline.mjs', '"$0"'), SCRIPT], { cwd: root, encoding: 'utf8' });
+  assert.equal(seeded.status, 0, seeded.stderr);
+  assert.equal(run(root, args).status, 0);
 });
 
 test('a missing or invalid baseline and bad usage exit 2', (t) => {

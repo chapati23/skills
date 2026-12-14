@@ -47,7 +47,8 @@ node <skill>/scripts/canary.mjs assert --case <id> --pr <n> --render-report <rep
   `--interval` seconds. When its `--timeout` ends first, it exits 3 with
   `read_error` and prints `cannot read the runs (...); call wait again`: call
   `wait` again. Only the time inside `wait` calls counts: each call counts
-  from its own first failed read and adds the failed time of earlier calls;
+  from the start of its own first failed read, so a read that uses the whole
+  `--timeout` counts too, and adds the failed time of earlier calls;
   the time between calls does not count, and a successful read clears the
   count. When reads failed for 600 seconds in all, `wait` exits 1 with
   `read_error`. That stops the run: report the error.

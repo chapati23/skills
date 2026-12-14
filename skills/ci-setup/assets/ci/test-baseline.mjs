@@ -105,15 +105,26 @@ export function readBaseline(file) {
   return b;
 }
 
-// The seed command that the zero-baseline message names.
-const SEED_COMMAND = 'node .github/ci/test-baseline.mjs reports --seed --require-reports';
+const DEFAULT_BASELINE = '.github/ci/test-baseline.json';
 
-export function judge(counts, baseline, { baselinePath = '.github/ci/test-baseline.json' } = {}) {
+// One shell word: a value with a character outside [A-Za-z0-9_./:@%+=,-] goes in single quotes.
+function shellWord(s) {
+  return /^[\w./:@%+=,-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`;
+}
+
+// The seed command that the zero-baseline message names: the reports directory and the baseline
+// file of the check that failed, so that the command seeds the baseline that the check reads.
+export function seedCommand(reportsDir = 'reports', baselinePath = DEFAULT_BASELINE) {
+  const baselineArgs = baselinePath === DEFAULT_BASELINE ? [] : ['--baseline', baselinePath];
+  return ['node', '.github/ci/test-baseline.mjs', reportsDir, ...baselineArgs, '--seed', '--require-reports'].map(shellWord).join(' ');
+}
+
+export function judge(counts, baseline, { baselinePath = DEFAULT_BASELINE, reportsDir = 'reports' } = {}) {
   const problems = [];
   // A baseline of 0 holds only while the repo has no tests (a dormant stack, or the owner's answer
   // "no tests yet"). Once tests run, a 0 baseline would let them all be deleted unnoticed.
   if (baseline.min_tests === 0 && counts.executed > 0) {
-    problems.push(`${counts.executed} tests executed, but the baseline has min_tests 0: seed it after the test tasks with ${SEED_COMMAND}, and commit ${baselinePath} in the same pull request as the first tests`);
+    problems.push(`${counts.executed} tests executed, but the baseline has min_tests 0: seed it after the test tasks with ${seedCommand(reportsDir, baselinePath)}, and commit ${baselinePath} in the same pull request as the first tests`);
   }
   if (baseline.reports_expected === true && counts.files === 0) {
     problems.push('no JUnit report files found, but the baseline expects reports (reports_expected true)');
@@ -128,7 +139,7 @@ export function judge(counts, baseline, { baselinePath = '.github/ci/test-baseli
 }
 
 function parseArgs(argv) {
-  const o = { dir: 'reports', baseline: '.github/ci/test-baseline.json' };
+  const o = { dir: 'reports', baseline: DEFAULT_BASELINE };
   let dirSet = false;
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
@@ -232,7 +243,7 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
       return EXIT.INCOMPLETE;
     }
   }
-  const problems = judge(counts, baseline, { baselinePath: o.baseline });
+  const problems = judge(counts, baseline, { baselinePath: o.baseline, reportsDir: o.dir });
   io.stderr.write(`test-baseline: ${counts.executed} executed, ${counts.skipped} skipped in ${counts.files} report files (min_tests ${baseline.min_tests}, max_skipped ${baseline.max_skipped})\n`);
   if (updated && o.seed) io.stderr.write(`test-baseline: seeded min_tests ${baseline.min_tests}, max_skipped ${baseline.max_skipped}, reports_expected ${baseline.reports_expected} in ${o.baseline}\n`);
   else if (updated) io.stderr.write(`test-baseline: raised min_tests to ${baseline.min_tests} in ${o.baseline}\n`);
