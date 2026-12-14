@@ -57,15 +57,6 @@ const SHAPE_REGISTRY = {
   },
 };
 
-// A pull_request "edited" event that does not change the base branch: a title or body edit.
-// GitHub sends `changes.base` only when the base branch changes. On such an edit the flags job
-// skips (so every job that needs it skips), the run gets its own concurrency group (so it cancels
-// nothing), and ci-ok runs under TEXT_EDIT_CHECK instead of "ci-ok", so the edit posts no new
-// result for the required check. ci-ok runs rather than skips: GitHub reports a skipped job as
-// a success and does not evaluate the name of a skipped job (references/validation.md).
-export const PR_TEXT_EDIT = "(github.event.action == 'edited' && !github.event.changes.base)";
-export const TEXT_EDIT_CHECK = 'no CI run (title or body edit)';
-
 // Change flag per job id. A job is skippable in ci-ok only when it maps to a flag.
 const JOB_FLAG = { test: 'code', e2e: 'e2e', workflows: 'workflows' };
 
@@ -199,8 +190,6 @@ function buildValues({ stack, layout, versions, pinning, discovery }) {
     RUNNER_HEAVY: RUNNERS.heavy,
     RUNNER_CI_OK: RUNNERS.ciOk,
     FLAGS_JOB: layout === LAYOUTS.PUBLIC ? 'classify' : 'check',
-    PR_TEXT_EDIT,
-    TEXT_EDIT_CHECK,
     USES_CHECKOUT: usesRef(versions, pinning, 'actions/checkout'),
     USES_CACHE_RESTORE: usesRef(versions, pinning, 'actions/cache', '/restore'),
     USES_CACHE_SAVE: usesRef(versions, pinning, 'actions/cache', '/save'),
@@ -304,8 +293,6 @@ export function renderWorkflows({ discovery, versions, options = {} }) {
     docs_only: countRuns(ciList, on(['docs'])),
     source: countRuns(ciList, on(['code', 'e2e'])),
     push: countRuns(ciList, on(FLAGS)),
-    // A title or body edit starts ci-ok only; every other job skips with the flags job.
-    text_edit: ciList.filter((j) => j.id === CI_OK_JOB).length,
     nightly: nightlyIds.length,
   };
   const unproven = ciList.filter((j) => j.flag && ['code', 'e2e'].includes(j.flag) && forcedOff.has(j.flag)).map((j) => j.id);

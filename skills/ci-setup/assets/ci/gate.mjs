@@ -20,12 +20,17 @@
 //      flag's tasks in map order when the flag is true. A task runs at most once.
 //   3. Run each task as `mise run <task>` in order. A failed task does not stop the others.
 //      SCAN_BASE is set to the Classifier's merge-base, so the secrets task scans the same
-//      commits as CI and not untracked or ignored files; it is unset when there is no base.
+//      commits as CI; it is unset when there is no base. That task scans commits only, so
+//      before the first commit of a branch it scans nothing. Right after it, the Gate also
+//      scans the working tree: the files that git lists (tracked, and untracked but not
+//      ignored), copied into a temporary directory, with `gitleaks dir` through `mise exec`.
+//      The secrets result fails when either scan fails.
 //   4. Print one summary line per task. Exit 1 if any task failed (a task killed by a signal
 //      counts as failed), 2 if mise is missing.
 
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -100,10 +105,42 @@ function classify(configFile, { all, baseRef }, gateMap) {
   return { ...parsed, note: null, stderr: r.stderr };
 }
 
+// Scans the working tree for secrets: the regular files that git lists (tracked, and untracked
+// but not ignored), so no ignored file (node_modules, .venv) and no .git directory is scanned.
+// gitleaks dir reads every file below its target, ignored ones included, so the files are copied
+// into a temporary directory first; gitleaks runs there, so the paths it reports and the
+// .gitleaks.toml and .gitleaksignore that it reads are those of the repo. Returns { code, signal },
+// { code, note } when git fails, or { missing: true } when mise is not on PATH.
+export function scanWorktree({ env, stdio }) {
+  // --full-name with :/ lists the whole repo, also when the Gate runs from a subdirectory.
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  if (top.status !== 0) return { code: 1, note: `git rev-parse failed: ${(top.stderr || '').trim() || top.error?.message}` };
+  const root = top.stdout.trim();
+  const ls = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+    cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28,
+  });
+  if (ls.status !== 0) return { code: 1, note: `git ls-files failed: ${(ls.stderr || '').trim() || ls.error?.message}` };
+  const dir = mkdtempSync(join(tmpdir(), 'ci-setup-worktree-'));
+  try {
+    for (const rel of ls.stdout.split('\0').filter(Boolean)) {
+      let st;
+      try { st = lstatSync(join(root, rel)); } catch { continue; } // deleted, not yet staged
+      if (!st.isFile()) continue; // a symlink or a submodule: gitleaks dir skips those too
+      mkdirSync(dirname(join(dir, rel)), { recursive: true });
+      copyFileSync(join(root, rel), join(dir, rel));
+    }
+    const r = spawnSync('mise', ['exec', '--', 'sh', '-c', 'cd "$1" && exec gitleaks dir --redact --exit-code 1 .', 'sh', dir], { env, stdio });
+    if (r.error && r.error.code === 'ENOENT') return { code: null, missing: true };
+    return { code: r.status === null ? 1 : r.status, signal: r.signal || null };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export function main(argv, io = { stdout: process.stdout, stderr: process.stderr }) {
   let o;
   try { o = parseArgs(argv); } catch (e) { io.stderr.write(`gate: ${e.message}\n`); return EXIT.INCOMPLETE; }
-  if (o.help) { io.stdout.write(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 26).join('\n') + '\n'); return EXIT.OK; }
+  if (o.help) { io.stdout.write(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 30).join('\n') + '\n'); return EXIT.OK; }
   const configFile = resolve(o.config || join(HERE, 'classify.json'));
   let gateMap;
   try {
@@ -120,10 +157,11 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
   if (base) taskEnv.SCAN_BASE = base;
   else delete taskEnv.SCAN_BASE;
 
+  const worktreeScan = run.includes('secrets');
   if (o.dry_run) {
-    if (o.json) io.stdout.write(`${JSON.stringify({ flags, base, run, skipped })}\n`);
+    if (o.json) io.stdout.write(`${JSON.stringify({ flags, base, run, skipped, worktree_scan: worktreeScan })}\n`);
     else {
-      io.stderr.write(`gate: would run: ${run.join(' ') || '(none)'}\n`);
+      io.stderr.write(`gate: would run: ${run.join(' ') || '(none)'}${worktreeScan ? ' (secrets also scans the working tree)' : ''}\n`);
       if (skipped.length) io.stderr.write(`gate: skipped by flags: ${skipped.join(' ')}\n`);
     }
     return EXIT.OK;
@@ -133,13 +171,28 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
   for (const task of run) {
     const started = Date.now();
     // With --json, task output goes to stderr so stdout holds only the JSON result.
-    const r = spawnSync('mise', ['run', task], { env: taskEnv, stdio: ['inherit', o.json ? 2 : 'inherit', 'inherit'] });
+    const stdio = ['inherit', o.json ? 2 : 'inherit', 'inherit'];
+    const r = spawnSync('mise', ['run', task], { env: taskEnv, stdio });
     if (r.error && r.error.code === 'ENOENT') {
       io.stderr.write('gate: mise is not on PATH; install it (https://mise.jdx.dev) and run again\n');
       return EXIT.INCOMPLETE;
     }
-    const code = r.status === null ? 1 : r.status;
-    results.push({ task, status: code === 0 ? 'ok' : 'failed', code, signal: r.signal || null, seconds: Math.round((Date.now() - started) / 100) / 10 });
+    let code = r.status === null ? 1 : r.status;
+    let signal = r.signal || null;
+    let worktree;
+    if (task === 'secrets') {
+      // The task scans commits; this scans the files that are not committed yet.
+      const w = scanWorktree({ env: taskEnv, stdio });
+      if (w.missing) {
+        io.stderr.write('gate: mise is not on PATH; install it (https://mise.jdx.dev) and run again\n');
+        return EXIT.INCOMPLETE;
+      }
+      if (w.note) io.stderr.write(`gate: ${w.note}\n`);
+      worktree = w.code === 0 ? 'ok' : 'failed';
+      if (w.code !== 0) io.stderr.write(`gate: the secret scan of the working tree failed (${w.signal ? `signal ${w.signal}` : `exit ${w.code}`})\n`);
+      if (code === 0 && w.code !== 0) { code = w.code; signal = w.signal || null; }
+    }
+    results.push({ task, status: code === 0 ? 'ok' : 'failed', code, signal, seconds: Math.round((Date.now() - started) / 100) / 10, ...(worktree ? { worktree } : {}) });
   }
 
   const failed = results.filter((r) => r.status !== 'ok');

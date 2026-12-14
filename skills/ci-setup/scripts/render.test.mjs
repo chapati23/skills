@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join, matchesGlob } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { codeownersMatcher } from '../assets/ci/classify.mjs';
-import { GATE_MAP, LAYOUTS, MANAGED_HEADER, MANIFEST_SCHEMA, PROTECTED_PATHS } from './lib/constants.mjs';
+import { GATE_MAP, LAYOUTS, MANAGED_HEADER, MANIFEST_SCHEMA, MIN_AGE_DAYS, PROTECTED_PATHS } from './lib/constants.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import {
   AGENTS_END, AGENTS_START, biomeJson, fill, findTokens, mergeAgentsMd, mergeClaudeMd,
@@ -236,11 +236,14 @@ describe('render: typescript, public layout, lockfile mode', async () => {
     // Playwright's default scaffold is tests/example.spec.ts; it must stay out of both projects.
     assert.doesNotMatch(v, /\{test,spec\}|\{spec,test\}/);
   });
-  test('dependabot.yml: github-actions and npm, cooldown 7, no reviewers', () => {
+  test('dependabot.yml: github-actions and npm, each with the 14-day cooldown of versions.mjs, no reviewers', () => {
     const d = r.read('.github/dependabot.yml');
     assert.match(d, /package-ecosystem: github-actions/);
     assert.match(d, /package-ecosystem: npm/);
-    assert.equal(d.match(/default-days: 7/g).length, 2);
+    // A shorter cooldown lets Dependabot propose a release that versions.mjs holds back as too new.
+    assert.equal(MIN_AGE_DAYS, 14);
+    assert.equal(d.match(/^ {6}default-days: 14$/gm).length, d.match(/package-ecosystem:/g).length);
+    assert.doesNotMatch(d, /-days: (?!14$)\d+/m);
     assert.doesNotMatch(d, /reviewers/);
     assert.match(d, /groups:/);
   });
@@ -263,9 +266,9 @@ describe('render: typescript, public layout, lockfile mode', async () => {
     assert.match(a, /Never run `gh actions-lock`/);
     assert.match(a, /`\[skip ci\]`/);
     assert.match(a, /gh run rerun <id>/);
-    // A base change keeps the head SHA, so the old ci-ok counts until the new run reports.
-    assert.match(a, /After a change of the PR's base branch, wait for the new run's `ci-ok`, or push to the PR, before you merge/);
-    assert.match(a, /`no CI run \(title or body edit\)` is not that run/);
+    // Every pull_request event runs the whole workflow; the newest suite decides the required check.
+    assert.match(a, /A title or body edit, or a change of the PR's base branch, also starts a full CI run and cancels the running one/);
+    assert.doesNotMatch(a, /`no CI run \(title or body edit\)`/);
     // --all skips a task whose flag the Classifier forces off; CODEOWNERS may live at the root
     // or in docs/ when render kept an existing file.
     assert.match(a, /`node \.github\/ci\/gate\.mjs --all`\. It skips a task whose Change flag the Classifier forces off/);
@@ -381,7 +384,9 @@ describe('render: empty repo', async () => {
     assert.match(r.read('mise.toml'), /pnpm run --if-present build/);
     assert.ok(r.read('biome.json'));
     assert.ok(r.read('vitest.config.ts'));
-    assert.match(r.read('.github/dependabot.yml'), /package-ecosystem: npm/);
+    // A dormant stack: no npm entry until package.json exists.
+    assert.equal(r.report.dormant_stack, true);
+    assert.doesNotMatch(r.read('.github/dependabot.yml'), /package-ecosystem: npm/);
     assert.deepEqual(r.manifest.declared_stack, ['typescript', 'docs']);
     assert.equal(r.manifest.stack, 'typescript');
     assert.deepEqual(r.manifest.unproven_jobs, ['test']);
@@ -405,6 +410,17 @@ describe('render: empty repo', async () => {
     assert.match(p.report.decisions.find((x) => x.key === 'dormant_stack').value, /uv python pin/);
     assert.ok(!p.report.decisions.find((x) => x.key === 'dormant_stack').needs_review);
     assert.match(p.read('mise.toml'), /uv sync --locked/);
+    // The report names the dev tools that the user adds with the first manifest, from versions.json.
+    assert.deepEqual(p.report.dormant_dev_tools.map((x) => x.name), ['ruff', 'mypy', 'pytest', 'pip-audit']);
+    assert.equal(p.report.dormant_dev_tools[0].version, '0.17.5');
+    assert.match(p.report.decisions.find((x) => x.key === 'dormant_stack').value, /dormant_dev_tools: ruff 0\.17\.5, mypy /);
+    // No uv entry while no manifest exists: each Dependabot run of it would fail.
+    const dependabot = p.read('.github/dependabot.yml');
+    assert.match(dependabot, /package-ecosystem: github-actions/);
+    assert.doesNotMatch(dependabot, /package-ecosystem: uv/);
+    const dd = p.report.decisions.find((x) => x.key === 'dependabot_dormant');
+    assert.ok(dd && dd.needs_review, JSON.stringify(dd));
+    assert.match(dd.value, /no uv entry .*run ci-setup again/);
   });
 });
 
@@ -861,6 +877,9 @@ describe('render: dev_dependencies (F6, F15)', async () => {
     assert.deepEqual(r.report.dev_dependencies, []);
     assert.equal(r.report.dormant_stack, true);
     assert.ok(r.report.decisions.some((d) => d.key === 'dormant_stack'));
+    assert.deepEqual(r.report.dormant_dev_tools.map((d) => d.name), ['@biomejs/biome', 'typescript', 'vitest']);
+    assert.doesNotMatch(r.read('.github/dependabot.yml'), /package-ecosystem: npm/);
+    assert.ok(r.report.decisions.some((d) => d.key === 'dependabot_dormant' && d.needs_review));
   });
   test('a repo with a package.json that lacks Biome lists it and is not dormant (X1)', async () => {
     const pkg = JSON.stringify({ devDependencies: { typescript: '6.0.3', vitest: '4.2.0' } });
@@ -875,6 +894,8 @@ describe('render: dev_dependencies (F6, F15)', async () => {
     assert.equal(r.code, 0, r.stderr);
     assert.equal(r.report.dormant_stack, false);
     assert.deepEqual(r.report.dev_dependencies.map((d) => d.name), ['@biomejs/biome', 'typescript', 'vitest']);
+    assert.deepEqual(r.report.dormant_dev_tools, []);
+    assert.match(r.read('.github/dependabot.yml'), /package-ecosystem: npm/);
   });
   test('a repo that has every tool needs none; docs-repo needs none', async () => {
     const pkg = JSON.stringify({ devDependencies: { '@biomejs/biome': '2.6.7', typescript: '6.0.3', vitest: '4.2.0' } });

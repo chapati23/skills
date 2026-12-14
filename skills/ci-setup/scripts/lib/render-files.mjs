@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   CI_OK_JOB, GATE_MAP, GITHUB_ACTIONS_APP_ID, JOBS, LAYOUTS, LOCK_EXTENSION, LOCK_PATH,
-  MANIFEST_SCHEMA, gateForLayout, OWNED_WORKFLOWS, PROTECTED_PATHS, TIMEOUTS,
+  MANIFEST_SCHEMA, MIN_AGE_DAYS, gateForLayout, OWNED_WORKFLOWS, PROTECTED_PATHS, TIMEOUTS,
 } from './constants.mjs';
 // One exec prefix per package manager for mise.toml, the workflows and the invariants.
 import { PM_EXEC } from './render-workflows.mjs';
@@ -429,6 +429,15 @@ export function devDependencies(ctx) {
     .map((t) => ({ name: t.name, version: versionOf(ctx, t.key), reason: t.reason }));
 }
 
+// [{name, version, reason}] for every dev tool that the tasks call, for a dormant stack only: the
+// user adds them with the first manifest. The versions come from versions.json, as for
+// devDependencies; for Python, the newest release that the age rule admits, because the
+// requires-python bound that pythonDevVersions reads does not exist yet.
+export function dormantDevTools(ctx) {
+  if (!isDormantStack(ctx)) return [];
+  return devToolList(ctx).map((t) => ({ name: t.name, version: versionOf(ctx, t.key), reason: t.reason }));
+}
+
 // The version of each missing Python dev tool. uv locks for the whole requires-python range of
 // the project, so a release whose own requires-python excludes the project's lower bound cannot
 // be added. versions.json lists, per pypi key, the newest release that the age rule admits for
@@ -542,7 +551,7 @@ function testCommands(ctx) {
 // default reporter gives on GitHub Actions only while no reporter is configured.
 export const VITEST_REPORTERS = ['default', 'github-actions', 'junit'];
 
-const NO_TESTS_DECISION = { key: 'tests_empty', value: 'both test tasks pass --passWithNoTests: a repo with no tests yet passes the Gate; once seeded, test-baseline min_tests fails when tests are deleted', source: 'judgment' };
+const NO_TESTS_DECISION = { key: 'tests_empty', value: 'both test tasks pass --passWithNoTests: a repo with no tests yet passes the Gate; while min_tests is 0, the first tests fail test-baseline until the pull request that adds them seeds the baseline; once seeded, test-baseline min_tests fails when tests are deleted', source: 'judgment' };
 
 function renderMise(ctx) {
   const common = {
@@ -592,7 +601,7 @@ function renderPythonMise(ctx, common) {
   const check = PY_TYPECHECK[ctx.typecheck];
   const select = uvSelection(ctx.facts);
   const uvRun = `uv run --locked ${select}`;
-  ctx.decisions.push({ key: 'tests_empty', value: 'both test tasks pass when pytest collects no test (exit code 5): a repo with no tests yet passes the Gate; once seeded, test-baseline min_tests fails when tests are deleted', source: 'judgment' });
+  ctx.decisions.push({ key: 'tests_empty', value: 'both test tasks pass when pytest collects no test (exit code 5): a repo with no tests yet passes the Gate; while min_tests is 0, the first tests fail test-baseline until the pull request that adds them seeds the baseline; once seeded, test-baseline min_tests fails when tests are deleted', source: 'judgment' });
   ctx.decisions.push({ key: 'integration_marker', value: 'test-integration runs the tests marked integration (pytest -m integration) and test runs the rest; register the marker in the pytest config (markers = ["integration: ..."]) so that a strict-markers run accepts it', source: 'settled' });
   // A dormant stack has no project yet: the dormant_stack decision says to pin the version later.
   if (!ctx.existing.has('.python-version') && !isDormantStack(ctx)) {
@@ -682,11 +691,18 @@ function renderCodeowners(ctx) {
   }, 'CODEOWNERS');
 }
 
+// Every entry waits MIN_AGE_DAYS after a release (cooldown `default-days`, which every ecosystem
+// here takes), so Dependabot proposes no version that versions.mjs holds back as too new.
+// A dormant stack gets no entry for its ecosystem: with no manifest, each Dependabot run of that
+// entry fails (dependency_file_not_found).
 function renderDependabot(ctx) {
-  const values = { SKILL_VERSION: ctx.skillVersion, GENERATED_DATE: ctx.date };
+  const values = { SKILL_VERSION: ctx.skillVersion, GENERATED_DATE: ctx.date, COOLDOWN_DAYS: String(MIN_AGE_DAYS) };
   let out = fill(readTemplate('dependabot.yml'), values, 'dependabot.yml');
-  if (ctx.stack === 'typescript') out += fill(readTemplate('dependabot-npm.yml'), values, 'dependabot.yml');
-  if (ctx.stack === 'python') out += fill(readTemplate('dependabot-uv.yml'), values, 'dependabot.yml');
+  const stackEntry = { typescript: ['dependabot-npm.yml', 'npm', 'package.json'], python: ['dependabot-uv.yml', 'uv', 'pyproject.toml and uv.lock'] }[ctx.stack];
+  if (!stackEntry) return out;
+  const [template, ecosystem, manifest] = stackEntry;
+  if (!isDormantStack(ctx)) return out + fill(readTemplate(template), values, 'dependabot.yml');
+  ctx.decisions.push({ key: 'dependabot_dormant', value: `.github/dependabot.yml has no ${ecosystem} entry while the stack is dormant: with no ${manifest}, every Dependabot run of that entry fails (dependency_file_not_found). After the default branch holds ${manifest}, run ci-setup again, and before its render step delete .github/dependabot.yml on the setup branch: a re-run keeps an existing seeded file, so only a deleted file comes back with the ${ecosystem} entry`, source: 'detected', needs_review: true });
   return out;
 }
 
@@ -804,12 +820,13 @@ export function renderRepoFiles({ discovery, versions, options = {} }) {
     const pin = ctx.stack === 'python' && !ctx.existing.has('.python-version')
       ? '; when the project exists, commit .python-version with uv python pin <version>, or the Gate and CI can run different Python versions'
       : '';
-    ctx.decisions.push({ key: 'dormant_stack', value: `no root ${manifest}: dev_dependencies is empty and setup installs nothing; the code and deps jobs start when the user adds ${manifest} and the dev tools${pin}`, source: 'detected' });
+    const tools = dormantDevTools(ctx).map((t) => `${t.name} ${t.version}`).join(', ');
+    ctx.decisions.push({ key: 'dormant_stack', value: `no root ${manifest}: dev_dependencies is empty and setup installs nothing; the code and deps jobs start when the user adds ${manifest} and the dev tools (dormant_dev_tools: ${tools})${pin}; the first tests need a seeded test baseline in the same pull request (test-baseline fails while min_tests is 0 and at least one test executed)`, source: 'detected' });
   }
   const devDeps = devDependencies(ctx);
   return {
     files, stack: ctx.stack, decisions: ctx.decisions, agents_section: renderAgentsSection(ctx),
-    dev_dependencies: devDeps, dormant_stack: dormant,
+    dev_dependencies: devDeps, dormant_stack: dormant, dormant_dev_tools: dormantDevTools(ctx),
   };
 }
 

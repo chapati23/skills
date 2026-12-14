@@ -6,7 +6,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JOBS, LAYOUTS } from './lib/constants.mjs';
-import { TEXT_EDIT_CHECK } from './lib/render-workflows.mjs';
 import { GhError, makeGh } from './lib/gh.mjs';
 import { buildCase, caseIds, caseIdsFor, compareBuckets, compareSteps, OUT_OF_SLICE } from './lib/canary-cases.mjs';
 import {
@@ -846,47 +845,54 @@ test('assert reports a missing check, a pending check and a moved head', (t) => 
   assert.throws(() => assertCase({ gh: assertGh({ sha, checks: checksFrom(built.expect), runs: running }), statePath: state, caseId: 'b', pr: 7 }), PreconditionError);
 });
 
-// A title or body edit of the Canary PR after the case push: a newer run (12) on the same head
-// whose ci-ok reports under TEXT_EDIT_CHECK and whose other jobs skip under their own names.
-// In gh pr checks, its skipped checks replace the case run's per-job results.
+// A title or body edit of the Canary PR during the case run: the edit starts a full run (12) on
+// the same head, which cancels the case run (9). The cancelled run's ci-ok (if: always())
+// reports a failure, and gh pr checks can still show that row.
 function editedCase(id) {
   const sha = 'c'.repeat(40);
   const built = buildCase(id, { shape: 'typescript', layout: LAYOUTS.PUBLIC, testRunner: 'vitest' });
-  const real = { databaseId: 9, status: 'completed', conclusion: 'failure', event: 'pull_request', workflowName: 'CI', headSha: sha };
-  const edit = { ...real, databaseId: 12, conclusion: 'success' };
   const conclusion = { pass: 'success', fail: 'failure', skipping: 'skipped' };
+  const verdict = built.expect['ci-ok'] === 'pass' ? 'success' : 'failure';
+  const cancelled = { databaseId: 9, status: 'completed', conclusion: 'cancelled', event: 'pull_request', workflowName: 'CI', headSha: sha };
+  const full = { ...cancelled, databaseId: 12, conclusion: verdict };
   const steps = jobsFor(built);
-  const realJobs = built.jobs.map((name) => ({ name, conclusion: conclusion[built.expect[name]], steps: steps.find((j) => j.name === name)?.steps ?? [] }));
-  const editJobs = [
-    ...realJobs.filter((j) => j.name !== 'ci-ok').map((j) => ({ ...j, conclusion: 'skipped', steps: j.steps.map((s) => ({ ...s, conclusion: 'skipped' })) })),
-    { name: TEXT_EDIT_CHECK, conclusion: 'success', steps: [] },
-  ];
+  const fullJobs = built.jobs.map((name) => ({ name, conclusion: conclusion[built.expect[name]], steps: steps.find((j) => j.name === name)?.steps ?? [] }));
+  const cancelledJobs = fullJobs.map((j) => ({ ...j, conclusion: j.name === 'ci-ok' ? 'failure' : 'cancelled', steps: [] }));
   const link = (run) => `https://github.com/o/r/actions/runs/${run}/job/1`;
   const checks = [
-    ...built.jobs.filter((j) => j !== 'ci-ok').map((name) => ({ name, bucket: 'skipping', state: 'SKIPPED', workflow: 'CI', link: link(12) })),
-    { name: 'ci-ok', bucket: built.expect['ci-ok'], state: 'X', workflow: 'CI', link: link(9) },
-    { name: TEXT_EDIT_CHECK, bucket: 'pass', state: 'SUCCESS', workflow: 'CI', link: link(12) },
+    ...built.jobs.filter((j) => j !== 'ci-ok').map((name) => ({ name, bucket: built.expect[name], state: 'X', workflow: 'CI', link: link(12) })),
+    { name: 'ci-ok', bucket: 'fail', state: 'FAILURE', workflow: 'CI', link: link(9) },
   ];
-  // gh run list answers newest first, so the edit run comes first.
-  return { sha, built, runs: [edit, real], checks, realJobs, editJobs, jobsOf: (run) => (run === 12 ? editJobs : realJobs) };
+  // gh run list answers newest first, so the full run comes first.
+  return { sha, built, runs: [full, cancelled], checks, fullJobs, cancelledJobs, jobsOf: (run) => (run === 12 ? fullJobs : cancelledJobs) };
 }
 
-test('wait and assert take no title-or-body-edit run as evidence', (t) => {
+test('wait and assert take no cancelled run as evidence when a full run of the head ended', (t) => {
+  const dir = tmp(t);
+  const e = editedCase('a');
+  const state = writeState(dir, { caseId: 'a', sha: e.sha });
+  const w = waitCase({ gh: assertGh(e), statePath: state, timeoutSec: 0, sleep: () => { throw new Error('no sleep'); } });
+  assert.equal(w.code, 0, JSON.stringify(w));
+  assert.deepEqual(loadState(state).canaries[0].cases[0].run_ids, [12]);
+  // The failed ci-ok row of the cancelled run does not decide: the full run's ci-ok passed.
+  const r = assertCase({ gh: assertGh(e), statePath: state, caseId: 'a', pr: 7 });
+  assert.equal(r.code, 0, JSON.stringify(r));
+  assert.deepEqual(r.run_ids, [12]);
+  // The full run still decides: a ci-ok that failed there fails the assertion.
+  const failed = e.fullJobs.map((j) => (j.name === 'ci-ok' ? { ...j, conclusion: 'failure' } : j));
+  const bad = assertCase({ gh: assertGh({ ...e, jobsOf: (run) => (run === 12 ? failed : e.cancelledJobs) }), statePath: state, caseId: 'a', pr: 7 });
+  assert.equal(bad.code, 1, JSON.stringify(bad));
+  assert.deepEqual(bad.results.filter((x) => !x.ok).map((x) => x.job), ['ci-ok']);
+});
+
+test('assert reads the planted step from the full run after an edit cancelled the case run', (t) => {
   const dir = tmp(t);
   const e = editedCase('b');
   assert.ok(e.built.expectSteps.length > 0);
   const state = writeState(dir, { caseId: 'b', sha: e.sha });
-  const w = waitCase({ gh: assertGh(e), statePath: state, timeoutSec: 0, sleep: () => { throw new Error('no sleep'); } });
-  assert.equal(w.code, 0, JSON.stringify(w));
-  assert.deepEqual(loadState(state).canaries[0].cases[0].run_ids, [9]);
   const r = assertCase({ gh: assertGh(e), statePath: state, caseId: 'b', pr: 7 });
   assert.equal(r.code, 0, JSON.stringify(r));
-  assert.deepEqual(r.run_ids, [9]);
-  // The case run still decides: a lint job that passed there fails the assertion.
-  const passed = e.realJobs.map((j) => (j.name === 'lint' ? { ...j, conclusion: 'success', steps: j.steps.map((s) => ({ ...s, conclusion: 'success' })) } : j));
-  const bad = assertCase({ gh: assertGh({ ...e, jobsOf: (run) => (run === 12 ? e.editJobs : passed) }), statePath: state, caseId: 'b', pr: 7 });
-  assert.equal(bad.code, 1, JSON.stringify(bad));
-  assert.deepEqual(bad.results.filter((x) => !x.ok).map((x) => x.job), ['lint']);
+  assert.deepEqual(r.run_ids, [12]);
 });
 
 test('assert CLI exits 1 on a mismatch', (t) => {

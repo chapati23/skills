@@ -8,7 +8,7 @@ import { GATE_MAP, JOBS, LOCK_EXTENSION, LOCK_EXTENSION_SHA256, MANAGED_HEADER }
 import { CI_PATH, NIGHTLY_PATH, fillTemplate, renderWorkflows, requiredKeys } from './render-workflows.mjs';
 import { readWorkflow } from './yaml-lite.mjs';
 import { checkInvariants } from './invariants.mjs';
-import { evaluateIf, evaluateValue } from '../../tests/gh-expression.mjs';
+import { evaluateValue } from '../../tests/gh-expression.mjs';
 
 const SHA = (c) => c.repeat(40);
 const VERSIONS = {
@@ -96,12 +96,12 @@ test('ci-ok flag map is built from the job list', () => {
 test('per-event job counts follow report section 2.6', () => {
   const counts = Object.fromEntries(CASES.map(([s, l]) => [`${s} ${l}`, render(discovery(s, l)).jobs.per_event]));
   assert.deepEqual(counts, {
-    'typescript public-parallel': { docs_only: 3, source: 5, push: 6, text_edit: 1, nightly: 3 },
-    'typescript private-compact': { docs_only: 2, source: 3, push: 3, text_edit: 1, nightly: 3 },
-    'docs-repo public-parallel': { docs_only: 3, source: 3, push: 4, text_edit: 1, nightly: 0 },
-    'docs-repo private-compact': { docs_only: 2, source: 2, push: 2, text_edit: 1, nightly: 0 },
-    'python public-parallel': { docs_only: 3, source: 4, push: 5, text_edit: 1, nightly: 2 },
-    'python private-compact': { docs_only: 2, source: 2, push: 2, text_edit: 1, nightly: 2 },
+    'typescript public-parallel': { docs_only: 3, source: 5, push: 6, nightly: 3 },
+    'typescript private-compact': { docs_only: 2, source: 3, push: 3, nightly: 3 },
+    'docs-repo public-parallel': { docs_only: 3, source: 3, push: 4, nightly: 0 },
+    'docs-repo private-compact': { docs_only: 2, source: 2, push: 2, nightly: 0 },
+    'python public-parallel': { docs_only: 3, source: 4, push: 5, nightly: 2 },
+    'python private-compact': { docs_only: 2, source: 2, push: 2, nightly: 2 },
   });
 });
 
@@ -111,7 +111,7 @@ test('empty repo with a Declared stack gets the declared shape, guarded installs
   const ci = readWorkflow(r.files.get(CI_PATH));
   assert.deepEqual(Object.keys(ci.jobs), JOBS.typescript['public-parallel']);
   assert.deepEqual(r.jobs.unproven, ['test', 'e2e']);
-  assert.deepEqual(r.jobs.per_event, { docs_only: 3, source: 3, push: 4, text_edit: 1, nightly: 3 });
+  assert.deepEqual(r.jobs.per_event, { docs_only: 3, source: 3, push: 4, nightly: 3 });
   for (const [id, job] of Object.entries(ci.jobs)) {
     for (const step of job.steps) {
       if (!/mise run (install|check:stack)/.test(step.run ?? '')) continue;
@@ -303,8 +303,8 @@ test('CI jobs call exactly the GATE_MAP tasks, one step per task', () => {
 test('concurrency matches report section 2.1', () => {
   const r = render(discovery('typescript', 'public-parallel'));
   const ci = readWorkflow(r.files.get(CI_PATH));
-  assert.equal(ci.concurrency.group, "${{ github.workflow }}-${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) && format('pr-{0}', github.event.pull_request.number) || github.run_id }}");
-  assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) }}");
+  assert.equal(ci.concurrency.group, "${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}");
+  assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
   const n = readWorkflow(r.files.get(NIGHTLY_PATH));
   assert.equal(n.concurrency.group, '${{ github.workflow }}-${{ github.run_id }}');
   assert.equal(n.concurrency['cancel-in-progress'], false);
@@ -327,33 +327,24 @@ const EDIT_EVENTS = {
   push: ['push', { ref: 'refs/heads/main' }],
   dispatch: ['workflow_dispatch', { inputs: {} }],
 };
-const TEXT_EDITS = ['title edit', 'body edit'];
-
-test('edited events: a base change runs in full; a title or body edit cancels nothing and posts no ci-ok', () => {
+test('edited events: a title or body edit runs like every other pull_request event', () => {
   for (const [shape, layout] of CASES) {
     const ci = readWorkflow(render(discovery(shape, layout)).files.get(CI_PATH));
     const flagsJob = layout === 'public-parallel' ? 'classify' : 'check';
     const evaluateStep = ci.jobs['ci-ok'].steps.find((s) => s.name === 'Evaluate needed jobs');
-    // Every other job needs the flags job and has no status function, so it skips when the flags
-    // job skips; ci-ok alone runs with always().
-    for (const [id, job] of Object.entries(ci.jobs)) {
-      if (id === 'ci-ok' || id === flagsJob) continue;
-      assert.ok([job.needs].flat().includes(flagsJob), `${shape} ${layout} ${id} needs ${flagsJob}`);
-      assert.doesNotMatch(String(job.if ?? ''), /always\(|failure\(|cancelled\(/, `${shape} ${layout} ${id}`);
-    }
+    // Nothing in ci.yml reads the action of the event: the flags job and the evaluate step run on
+    // every event, and ci-ok has its literal name, so each new check suite holds a real ci-ok.
+    assert.equal(ci.jobs[flagsJob].if, undefined, `${shape} ${layout}`);
+    assert.equal(evaluateStep.if, undefined, `${shape} ${layout}`);
+    assert.equal(ci.jobs['ci-ok'].name, 'ci-ok', `${shape} ${layout}`);
+    assert.equal(ci.jobs['ci-ok'].if, 'always()', `${shape} ${layout}`);
     for (const [label, [eventName, event]] of Object.entries(EDIT_EVENTS)) {
       const ctx = { github: { workflow: 'ci', run_id: 4242, event_name: eventName, event } };
       const where = `${shape} ${layout} ${label}`;
       if (eventName === 'pull_request') assert.ok(ci.on.pull_request.types.includes(event.action), where);
-      const textEdit = TEXT_EDITS.includes(label);
-      const prGroup = eventName === 'pull_request' && !textEdit;
+      const prGroup = eventName === 'pull_request';
       assert.equal(evaluateValue(ci.concurrency.group, ctx), prGroup ? 'ci-pr-7' : 'ci-4242', where);
       assert.equal(evaluateValue(ci.concurrency['cancel-in-progress'], ctx), prGroup, where);
-      assert.equal(evaluateIf(ci.jobs[flagsJob].if, ctx), !textEdit, where);
-      assert.equal(evaluateIf(evaluateStep.if, ctx), !textEdit, where);
-      const names = Object.values(ci.jobs).map((j) => String(evaluateValue(j.name, ctx)).toLowerCase());
-      assert.equal(names.filter((n) => n === 'ci-ok').length, textEdit ? 0 : 1, `${where}: ${names}`);
-      assert.equal(evaluateValue(ci.jobs['ci-ok'].name, ctx) === 'ci-ok', !textEdit, where);
     }
   }
 });

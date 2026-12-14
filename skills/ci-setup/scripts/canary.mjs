@@ -20,8 +20,9 @@
 // the case head marks the case pushed, any other head drops the case.
 // `wait` returns 0 when every pull_request run of the case head finished and 3 when a run
 // still runs or none started yet; the caller calls it again. Neither `wait` nor `assert`
-// takes a title-or-body-edit run of the Canary PR as evidence: its jobs skip under their own names. It returns 1 with `no_run` when
-// no pull_request run started: the PR has a merge conflict, its head moved, or no run
+// takes a cancelled run as evidence while another run of the case head ran to its end: a title
+// or body edit of the Canary PR starts a full run that cancels the running one. It returns 1
+// with `no_run` when no pull_request run started: the PR has a merge conflict, its head moved, or no run
 // appeared within 600 seconds (NO_RUN_TIMEOUT_SEC) of the first wait of the case, whatever
 // --timeout each call has. A failed read of the runs (gh run list or gh run view) is not
 // "no run": `wait` reads again every --interval seconds, and at its --timeout returns 3 with
@@ -46,7 +47,6 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CANARY_BRANCH_PREFIXES, EXIT, FLAGS, LAYOUTS } from './lib/constants.mjs';
 import { DEFAULT_TIMEOUT_MS as GH_TIMEOUT_MS, makeGh } from './lib/gh.mjs';
 import { buildCase, compareBuckets, compareSteps, TEST_RUNNERS } from './lib/canary-cases.mjs';
-import { TEXT_EDIT_CHECK } from './lib/render-workflows.mjs';
 
 export const CANARY_TITLE = 'ci-setup canary: do not merge';
 export const DEFAULT_BRANCH = 'ci-setup/canary';
@@ -416,9 +416,9 @@ export function waitCase({ gh, statePath, pr, timeoutSec = DEFAULT_TIMEOUT_SEC, 
     try {
       runs = listRuns(gh, state.repo, kase.sha, readMs).filter((r) => r.event === 'pull_request');
       if (runs.length > 0 && runs.every((r) => r.status === 'completed')) {
-        // A title or body edit of the Canary PR adds a run on the same head whose jobs skip:
-        // it is no evidence for the case.
-        runs = caseRuns(runs, jobsByRun(gh, state.repo, runs, readMs));
+        // A title or body edit of the Canary PR starts a new run on the same head, which
+        // cancels the running one: the cancelled run is no evidence for the case.
+        runs = caseRuns(runs);
         finished = true;
       }
     } catch (e) {
@@ -482,10 +482,13 @@ function jobsByRun(gh, repo, runs, readMs = () => undefined) {
   return byRun;
 }
 
-// The runs that are evidence for a case: every run except a title-or-body-edit run, whose
-// ci-ok job reports under TEXT_EDIT_CHECK and whose other jobs skip under their own names.
-function caseRuns(runs, byRun) {
-  return runs.filter((r) => !(byRun.get(r.databaseId) || []).some((j) => j.name === TEXT_EDIT_CHECK));
+// The runs that are evidence for a case: every run that was not cancelled, when one exists. Each
+// pull_request event of the Canary PR, a title or body edit included, starts a full run on the
+// same head and cancels the running one (references/general.md, "Title and body edits"). The
+// cancelled run's ci-ok still reports a failure.
+function caseRuns(runs) {
+  const finished = runs.filter((r) => r.conclusion !== 'cancelled');
+  return finished.length ? finished : runs;
 }
 
 // The gh pr checks bucket of a job conclusion from `gh run view`.
@@ -522,8 +525,8 @@ export function assertCase({ gh, statePath, caseId, pr, checks: given }) {
   const allRuns = listRuns(gh, state.repo, kase.sha).filter((r) => r.event === 'pull_request');
   if (allRuns.some((r) => r.status !== 'completed')) throw new PreconditionError('a run still runs: call wait first');
   const byRun = jobsByRun(gh, state.repo, allRuns);
-  const runs = caseRuns(allRuns, byRun);
-  const editRuns = new Set(allRuns.filter((r) => !runs.includes(r)).map((r) => r.databaseId));
+  const runs = caseRuns(allRuns);
+  const cancelledRuns = new Set(allRuns.filter((r) => !runs.includes(r)).map((r) => r.databaseId));
   const problems = [];
   if (runs.length === 0) problems.push(`no pull_request run for ${kase.sha}`);
   for (const r of runs) {
@@ -544,9 +547,9 @@ export function assertCase({ gh, statePath, caseId, pr, checks: given }) {
   const actual = {};
   for (const x of list) {
     if (ciWorkflow !== undefined && x.workflow !== ciWorkflow) continue;
-    // The skipped check of a title-or-body-edit run replaces the job's result in gh pr checks:
-    // take the job's result from the case run instead.
-    if (editRuns.has(runIdOfLink(x.link))) {
+    // A check of a cancelled run (its ci-ok fails) is no evidence: take the job's result from
+    // the case run instead.
+    if (cancelledRuns.has(runIdOfLink(x.link))) {
       const job = jobs.find((j) => j.name === x.name);
       if (job) actual[x.name] = bucketOf(job.conclusion);
       continue;

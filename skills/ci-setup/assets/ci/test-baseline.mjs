@@ -26,8 +26,9 @@
 //                after the update.
 //   --json       Print the counts and the verdict as JSON on stdout.
 //
-// Exit codes: 0 pass, 1 executed < min_tests, skipped > max_skipped, no report file while
-// reports_expected is true, no report file for --seed --require-reports, or a tracked report
+// Exit codes: 0 pass, 1 executed < min_tests, skipped > max_skipped, executed tests while
+// min_tests is 0 (seed the baseline in the pull request that adds the first tests), no report
+// file while reports_expected is true, no report file for --seed --require-reports, or a tracked report
 // file; 2 bad usage, an unreadable baseline, or a failed git ls-files.
 //
 // JUnit reader limits: this is a regex reader, not an XML parser. It removes comments and
@@ -103,8 +104,16 @@ export function readBaseline(file) {
   return b;
 }
 
-export function judge(counts, baseline) {
+// The seed command that the zero-baseline message names.
+const SEED_COMMAND = 'node .github/ci/test-baseline.mjs reports --seed --require-reports';
+
+export function judge(counts, baseline, { baselinePath = '.github/ci/test-baseline.json' } = {}) {
   const problems = [];
+  // A baseline of 0 holds only while the repo has no tests (a dormant stack, or the owner's answer
+  // "no tests yet"). Once tests run, a 0 baseline would let them all be deleted unnoticed.
+  if (baseline.min_tests === 0 && counts.executed > 0) {
+    problems.push(`${counts.executed} tests executed, but the baseline has min_tests 0: seed it after the test tasks with ${SEED_COMMAND}, and commit ${baselinePath} in the same pull request as the first tests`);
+  }
   if (baseline.reports_expected === true && counts.files === 0) {
     problems.push('no JUnit report files found, but the baseline expects reports (reports_expected true)');
   }
@@ -207,7 +216,7 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
       return EXIT.INCOMPLETE;
     }
   }
-  const problems = judge(counts, baseline);
+  const problems = judge(counts, baseline, { baselinePath: o.baseline });
   io.stderr.write(`test-baseline: ${counts.executed} executed, ${counts.skipped} skipped in ${counts.files} report files (min_tests ${baseline.min_tests}, max_skipped ${baseline.max_skipped})\n`);
   if (updated && o.seed) io.stderr.write(`test-baseline: seeded min_tests ${baseline.min_tests}, max_skipped ${baseline.max_skipped}, reports_expected ${baseline.reports_expected} in ${o.baseline}\n`);
   else if (updated) io.stderr.write(`test-baseline: raised min_tests to ${baseline.min_tests} in ${o.baseline}\n`);

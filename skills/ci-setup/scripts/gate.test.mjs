@@ -22,7 +22,12 @@ const FAKE_MISE = `#!/usr/bin/env node
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 fs.appendFileSync(process.env.FAKE_MISE_LOG, JSON.stringify(args) + '\\n');
-fs.appendFileSync(process.env.FAKE_MISE_LOG + '.env', JSON.stringify([args[1], process.env.SCAN_BASE ?? null]) + '\\n');
+if (args[0] === 'run') fs.appendFileSync(process.env.FAKE_MISE_LOG + '.env', JSON.stringify([args[1], process.env.SCAN_BASE ?? null]) + '\\n');
+// mise exec -- CMD...: with FAKE_MISE_EXEC=1 run CMD from PATH (the real gitleaks), else pass.
+if (args[0] === 'exec' && process.env.FAKE_MISE_EXEC === '1') {
+  const r = require('node:child_process').spawnSync(args[2], args.slice(3), { stdio: 'inherit' });
+  process.exit(r.status === null ? 1 : r.status);
+}
 const fail = (process.env.FAKE_MISE_FAIL || '').split(',').filter(Boolean);
 const kill = (process.env.FAKE_MISE_KILL || '').split(',').filter(Boolean);
 if (args[0] === 'run' && kill.includes(args[1])) process.kill(process.pid, 'SIGKILL');
@@ -62,7 +67,8 @@ function setup(t, shape = 'typescript', files = ['package.json', 'pnpm-lock.yaml
     const scanBase = Object.fromEntries(read(`${env.FAKE_MISE_LOG}.env`));
     rmSync(env.FAKE_MISE_LOG, { force: true });
     rmSync(`${env.FAKE_MISE_LOG}.env`, { force: true });
-    return { ...r, calls: log, tasks: log.map((a) => a[1]), scanBase };
+    const runs = log.filter((a) => a[0] === 'run');
+    return { ...r, calls: log, runs, tasks: runs.map((a) => a[1]), execs: log.filter((a) => a[0] === 'exec'), scanBase };
   };
   // Replace the Classifier next to gate.mjs with a stub script.
   const stubClassifier = (body) => writeFileSync(join(root, '.github', 'ci', 'classify.mjs'), body);
@@ -85,7 +91,11 @@ test('README-only change runs only the always tasks', (t) => {
   const r = s.gate(['--base-ref', 'main']);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.tasks, ['secrets', 'lint-docs']);
-  assert.ok(r.calls.every((a) => a.length === 2 && a[0] === 'run'), 'each call is `mise run <task>`');
+  assert.ok(r.runs.every((a) => a.length === 2), 'each task call is `mise run <task>`');
+  // The secrets task scans commits; the Gate then scans the working tree once, through mise exec.
+  assert.equal(r.execs.length, 1);
+  assert.deepEqual(r.execs[0].slice(0, 4), ['exec', '--', 'sh', '-c']);
+  assert.match(r.execs[0][4], /gitleaks dir --redact --exit-code 1 \.$/);
   assert.match(r.stderr, /all 2 tasks passed/);
 });
 
@@ -143,6 +153,7 @@ test('--dry-run --json prints the list and runs nothing', (t) => {
   assert.deepEqual(r.tasks, []);
   const out = JSON.parse(r.stdout);
   assert.deepEqual(out.run, ['secrets', 'lint-docs']);
+  assert.equal(out.worktree_scan, true);
   assert.equal(out.flags.docs, true);
 });
 
@@ -152,6 +163,33 @@ test('docs-repo shape: a shell change runs lint-shell and lint-skills', (t) => {
   const r = s.gate(['--base-ref', 'main']);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(r.tasks, ['secrets', 'lint-docs', 'lint-shell', 'lint-skills']);
+});
+
+// A token that gitleaks' default github-pat rule detects. It is built at run time, so this file
+// holds no secret-looking literal (the same helper as in render.test.mjs).
+function fakeGithubToken() {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let body = '';
+  for (let i = 0; i < 36; i++) body += alphabet[Math.floor(Math.random() * alphabet.length)];
+  return ['gh', 'p_', body].join('');
+}
+
+test('the Gate fails on a token in an untracked file before the first commit; an ignored file is not scanned (skips without gitleaks)', (t) => {
+  if (spawnSync('gitleaks', ['version']).status !== 0) { t.skip('gitleaks is not on PATH'); return; }
+  const s = setup(t);
+  // Nothing is committed on the branch, so the range scan of the secrets task has no commit to read.
+  writeFileSync(join(s.root, '.gitignore'), 'ignored/\n');
+  mkdirSync(join(s.root, 'ignored'));
+  writeFileSync(join(s.root, 'ignored', 'token.txt'), `token = "${fakeGithubToken()}"\n`);
+  const clean = s.gate(['--base-ref', 'main'], { FAKE_MISE_EXEC: '1' });
+  assert.equal(clean.status, 0, clean.stderr);
+  writeFileSync(join(s.root, 'notes.txt'), `token = "${fakeGithubToken()}"\n`);
+  const r = s.gate(['--base-ref', 'main', '--json'], { FAKE_MISE_EXEC: '1' });
+  assert.equal(r.status, 1, r.stderr);
+  assert.ok(r.tasks.includes('secrets'), 'the range scan still runs');
+  assert.match(r.stderr, /the secret scan of the working tree failed \(exit 1\)/);
+  const secrets = JSON.parse(r.stdout).results.find((x) => x.task === 'secrets');
+  assert.deepEqual([secrets.status, secrets.worktree], ['failed', 'failed']);
 });
 
 test('mise missing from PATH exits 2', (t) => {

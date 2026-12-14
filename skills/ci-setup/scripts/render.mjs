@@ -18,7 +18,8 @@
 // lists it under merged_existing. `dev_dependencies` lists the tools the tasks call that package.json
 // (Python: uv.lock) lacks.
 // `dormant_stack` is true for an empty repo with a Declared TypeScript or Python stack and no root
-// package.json or pyproject.toml; `dev_dependencies` is then empty, so setup creates neither.
+// package.json or pyproject.toml; `dev_dependencies` is then empty, so setup creates neither, and
+// `dormant_dev_tools` lists the dev tools with the versions that the user adds with the manifest.
 // Exit codes: 0 ok, 1 failed (invariant errors), 2 incomplete (bad usage or input, or an
 // organization-owned repo without --owner), 3 precondition not met (discovery stopped,
 // unsupported shape, or no Declared stack).
@@ -417,6 +418,7 @@ export async function runRender(args, deps, io) {
     written: errors.length ? [] : [...all.keys()].sort(),
     dev_dependencies: rf.dev_dependencies ?? [],
     dormant_stack: rf.dormant_stack === true,
+    dormant_dev_tools: rf.dormant_dev_tools ?? [],
     skipped_existing: plan.skipped,
     merged_existing: plan.merged,
     decisions,

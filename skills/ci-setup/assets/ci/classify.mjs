@@ -4,7 +4,7 @@
 // It has no dependencies, so it runs with the runner image's Node before any install.
 //
 // Usage:
-//   classify.mjs [--config FILE] [--stdin [--base SHA] | --base SHA --head SHA] [--all]
+//   classify.mjs [--config FILE] [--stdin [--base REV] | --base REV --head REV] [--all]
 //                [--local [--base-ref REF]] [--languages] [--protected [--manifest FILE]]
 //                [--format json|github-output] [--test [FILE]] [--repo-dir DIR]
 //
@@ -13,7 +13,8 @@
 //                `git diff --name-only -z --no-renames BASE...HEAD` when --base and --head
 //                are given. A rename counts as a delete plus an add. With --stdin, --base SHA
 //                names the base of the diff on stdin; `requires` then reads the files of the
-//                merge base of that SHA and HEAD too.
+//                merge base of that SHA and HEAD too. --base and --head also take a ref name
+//                (a branch, a tag, origin/main), which git resolves to its commit.
 //   --all        Print every flag true (push, schedule, workflow_dispatch).
 //   --local      Diff merge-base(REF, HEAD) against the working tree, plus untracked files.
 //                REF defaults to origin/HEAD, then origin/main. A missing REF acts like --all.
@@ -310,6 +311,15 @@ export function trackedFiles(root) {
   } catch { return null; }
 }
 
+// The commit SHA of a --base or --head value: a SHA stays as it is; a ref name (a branch, a tag,
+// origin/main) resolves through git. '' when git cannot resolve it to a commit. Without this,
+// a branch name failed the SHA check of mergeBase and baseFiles, and `requires` lost the base.
+export function resolveCommit(root, rev) {
+  if (validBase(rev)) return rev;
+  if (typeof rev !== 'string' || rev === '' || rev.startsWith('-')) return '';
+  try { return validBase(git(root, ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`]).trim()); } catch { return ''; }
+}
+
 // The merge base of a base commit and a head (a SHA or HEAD), or null when git cannot compute it.
 export function mergeBase(root, base, head) {
   const b = validBase(base);
@@ -472,6 +482,8 @@ export function main(argv, io = { stdout: process.stdout, stderr: process.stderr
   }
 
   const root = repoRoot(repoDir);
+  // --base and --head take a SHA or a ref name; every later step needs the SHA.
+  if (root) for (const k of ['base', 'head']) if (o[k] && !validBase(o[k])) o[k] = resolveCommit(root, o[k]) || o[k];
 
   if (o.languages) {
     const tracked = root ? trackedFiles(root) : null;

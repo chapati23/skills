@@ -31,14 +31,14 @@ Versions below are the state on 2026-11-25; `versions.mjs` resolves the real one
 
 Every Node tool in a mise task runs through the exec prefix of the detected manager: `pnpm exec` for pnpm, `npm exec --no --` for npm. `--no` stops npm from downloading a tool that the repo does not install.
 
-Dev dependencies: when `package.json` lacks a tool that the tasks call (`@biomejs/biome`, `typescript`, `vitest`, or `jest-junit` for Jest), the render report lists it under `dev_dependencies` with the version from `versions.json`. references/generate.md adds each one as an exact devDependency before the frozen install runs. For a dormant stack (an empty repo with a Declared stack and no `package.json`) the list is empty and the report has `dormant_stack: true`: nothing creates `package.json` until the user does, so the Classifier keeps the stack jobs off.
+Dev dependencies: when `package.json` lacks a tool that the tasks call (`@biomejs/biome`, `typescript`, `vitest`, or `jest-junit` for Jest), the render report lists it under `dev_dependencies` with the version from `versions.json`. references/generate.md adds each one as an exact devDependency before the frozen install runs. For a dormant stack (an empty repo with a Declared stack and no `package.json`) the list is empty and the report has `dormant_stack: true`: nothing creates `package.json` until the user does, so the Classifier keeps the stack jobs off. `dormant_dev_tools` lists the tools, with their versions, that the user adds with `package.json`.
 
 Cache: CI caches `~/.local/share/mise` plus the store of the package manager: `~/.local/share/pnpm/store` keyed by `pnpm-lock.yaml` for pnpm, `~/.npm` keyed by `package-lock.json` for npm. Both keys also hash `mise.toml` and `mise.lock`.
 
 ## Test baseline
 
 - `.github/ci/test-baseline.json` starts with `min_tests: 0`, `max_skipped: 0` and `reports_expected: false`.
-- Phase 6 runs `mise run test` and `mise run test-integration` first, then `node .github/ci/test-baseline.mjs reports --seed`, then the Gate. The seeded baseline has `max_skipped: 0`, so a repo with a skipped test would fail a Gate that runs before the seed. `--seed` sets `min_tests` and `max_skipped` from the current counts. It sets `reports_expected: true` when at least one report exists.
+- Phase 6 runs `mise run test` and `mise run test-integration` first, then `node .github/ci/test-baseline.mjs reports --seed`, then the Gate. The seeded baseline has `min_tests: 0` and `max_skipped: 0`, so a repo with a skipped test, or with any executed test, would fail a Gate that runs before the seed: `test-baseline` fails while `min_tests` is 0 and at least one test executed. `--seed` sets `min_tests` and `max_skipped` from the current counts. It sets `reports_expected: true` when at least one report exists.
 - Later, `--update` only raises `min_tests`. It never changes `max_skipped` or `reports_expected`.
 - The check fails on zero report files only when `reports_expected` is true.
 - The check counts only `junit-unit.xml` and `junit-integration.xml`, the reports that the test tasks write. Another file in `reports/` does not count. The check fails when git tracks one of these two files: a committed report could raise the count and hide deleted tests. Another tracked file under `reports/` does not fail it.
@@ -61,7 +61,7 @@ Cache: CI caches `~/.local/share/mise` plus the store of the package manager: `~
 ## Supply chain
 
 - pnpm: `minimumReleaseAge`, `trustPolicy: no-downgrade` and `trustLockfile: false` in `pnpm-workspace.yaml` are recommended, but this version does not write `pnpm-workspace.yaml`. The settings are deferred; nothing sets them. pnpm 11 and later ignore non-auth keys in `.npmrc`.
-- Dependabot `npm` entry with `cooldown: {default-days: 7}`. A repo with a Renovate config gets no `.github/dependabot.yml`; render adds a `needs_review` decision with key `dependabot`.
+- Dependabot `npm` entry with `cooldown: {default-days: 14}`, the 14-day rule of `versions.mjs`. A dormant stack gets no `npm` entry and the `needs_review` decision `dependabot_dormant`, because each Dependabot run of an `npm` entry without a `package.json` is expected to fail as the `uv` entry did live (`python.md`, "Supply chain"). A repo with a Renovate config gets no `.github/dependabot.yml`; render adds a `needs_review` decision with key `dependabot`.
 - Dependency manifests and lockfiles are not protected paths. The audit task and the cooldown cover them.
 
 ## Protected tool configs

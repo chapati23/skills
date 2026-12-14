@@ -962,7 +962,18 @@ export function activate(gh, { repo, sha, rulesetName = RULESET_NAME }) {
   if (!ci.ok) {
     return { code: EXIT.PRECONDITION, error: `no passing ${CI_OK_JOB} job in a push run of ${CI_WORKFLOW_PATH} on ${branch} at ${head}: ${ci.why}` };
   }
-  const list = gh.api('GET', `${R}/rulesets`, { paginate: true }).data || [];
+  let list;
+  try {
+    list = gh.api('GET', `${R}/rulesets`, { paginate: true }).data || [];
+  } catch (e) {
+    // A private repo on GitHub Free: GitHub answers 403 ("Upgrade to GitHub Pro or make this
+    // repository public to enable this feature."). A condition of the repo, not a failure. Any
+    // other 403 (a rate limit, a token without permission) is not this condition: rethrow it.
+    const text = String(e.stderr ?? e.message);
+    if (!/\(HTTP 403\)/.test(text) || !/Upgrade to GitHub Pro or make this repository public/.test(text)) throw e;
+    return { code: EXIT.PRECONDITION,
+      error: 'nothing can be required on this plan: GitHub answers 403 for rulesets (a private repo on GitHub Free); the owner can make the repo public or move to a paid plan, then run activate again' };
+  }
   const hit = list.find((x) => x?.name === rulesetName);
   if (!hit) {
     return { code: EXIT.PRECONDITION, error: `no ruleset named "${rulesetName}": nothing can be required on this plan, or the settings apply did not run` };

@@ -1,5 +1,5 @@
 # Seeded by ci-setup __SKILL_VERSION__ on __GENERATED_DATE__. This file now belongs to the repo.
-# Every entry waits 7 days after a release (cooldown). CODEOWNERS routes these PRs to the owner.
+# Every entry waits __COOLDOWN_DAYS__ days after a release (cooldown): the age rule that ci-setup used for each version. CODEOWNERS routes these PRs to the owner.
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -7,7 +7,7 @@ updates:
     schedule:
       interval: weekly
     cooldown:
-      default-days: 7
+      default-days: __COOLDOWN_DAYS__
     groups:
       github-actions:
         patterns:

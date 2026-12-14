@@ -35,7 +35,11 @@ tell them apart:
     again.
   - No: the repo has only Playwright specs, or no tests yet. Run
     `node .github/ci/test-baseline.mjs reports --seed` without the flag. The
-    seed then sets `min_tests` to 0. Say that in the Setup PR body.
+    seed then sets `min_tests` to 0. Say that in the Setup PR body. While
+    `min_tests` is 0, `test-baseline` fails as soon as one test executes: the pull
+    request that adds the first tests must run the two test tasks and
+    `node .github/ci/test-baseline.mjs reports --seed --require-reports`, and
+    commit `.github/ci/test-baseline.json`.
 
 Never seed a baseline of 0 for a repo that has tests. A seed with the flag
 that fails is the signal to ask, not a reason to remove the flag. Playwright
@@ -44,13 +48,16 @@ Vitest config matches `*.test.*` only and skips `e2e/`.
 
 Docs repo, or a TypeScript or Python repo with `dormant_stack: true`: `mise run check`
 only. A docs repo has no test tasks and no test baseline. A dormant stack has
-no tests yet, and the Classifier keeps its tasks off.
+no tests yet, and the Classifier keeps its tasks off. Its baseline stays at
+`min_tests: 0`, so the pull request that adds the first tests must seed it, as
+above for the answer No.
 
 A first Gate can fail `lint-docs` on Markdown that the task treats on purpose. It lints the files that git lists, once each, and skips every symlink: a finding in a symlinked skill directory shows once, at the real path, so fix it there. In prompt files (`prompts/**`, `*.prompt.*`) MD033 and MD040 are off and every other rule applies: a finding from another rule is a real finding, and the baseline question below applies. Do not add `markdownlint-disable` comments to a prompt file. A `lint-docs` task in a `mise.toml` that the repo keeps is not replaced: its file selection and its `markdownlint-cli2` pin stay as they are, and render only reports them for review. The generated task also lints a tracked file that `.gitignore` matches; add an `ignores` entry to skip it. An existing Markdown lint config in the repo replaces the seeded one, so the prompt exemption is absent: MD033 and MD040 findings in prompt files then stand, and the baseline question applies. A nested lint config below `prompts/` owns that directory's rules, so the exemption can be missing there too. `references/docs-repos.md` ("Tasks") has the details.
 
 The order matters. The seeded `.github/ci/test-baseline.json` has
 `min_tests: 0` and `max_skipped: 0`. The Gate runs the `test-baseline` task,
-so a repo with one skipped test fails its first Gate before a seed. The test
+so a repo with one skipped test, or with any executed test, fails its first
+Gate before a seed. The test
 tasks write the JUnit reports to `reports/`. `--seed` then sets `min_tests`
 and `max_skipped` to the counts of those reports, and the Gate checks against
 them. Use `--seed` only here; later runs use `--update`, which only raises

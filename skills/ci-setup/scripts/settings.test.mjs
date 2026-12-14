@@ -672,6 +672,22 @@ test('activate exits 3 when no ruleset exists', () => {
   assert.equal(fake.writes().length, 0);
 });
 
+test('activate exits 3 with one line when GitHub answers 403 for rulesets (private repo on Free)', () => {
+  const fake = fakeGitHub(activateState([PUSH_RUN], GREEN));
+  const refuse = (stderr) => makeGh({ run: (args, input, opts) => (args[2] === 'GET' && args[3] === `${R}/rulesets`
+    ? { status: 1, stdout: '', stderr } : fake.run(args, input, opts)) });
+  const r = activate(refuse('gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)\n'), { repo: 'o/r', sha: SHA40 });
+  assert.equal(r.code, EXIT.PRECONDITION, JSON.stringify(r));
+  assert.match(r.error, /^nothing can be required on this plan: .*make the repo public or move to a paid plan/);
+  assert.doesNotMatch(r.error, /\n/);
+  assert.equal(fake.writes().length, 0);
+  // Any other failure of the read is not this condition.
+  assert.throws(() => activate(refuse('gh: Server Error (HTTP 500)\n'), { repo: 'o/r', sha: SHA40 }), /HTTP 500/);
+  // A 403 without GitHub's plan text (a rate limit, a token without permission) is not the plan.
+  assert.throws(() => activate(refuse('gh: API rate limit exceeded for user ID 1. (HTTP 403)\n'), { repo: 'o/r', sha: SHA40 }), /rate limit/);
+  assert.throws(() => activate(refuse('gh: Resource not accessible by integration (HTTP 403)\n'), { repo: 'o/r', sha: SHA40 }), /not accessible/);
+});
+
 test('activate fails when the branch rules lack the code-owner rule', () => {
   const s = activateState([PUSH_RUN], GREEN);
   s[`${R}/rules/branches/main`].data = s[`${R}/rules/branches/main`].data.filter((x) => x.type !== 'pull_request');

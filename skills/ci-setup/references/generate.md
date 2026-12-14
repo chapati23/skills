@@ -22,7 +22,9 @@ This file holds the steps of SKILL.md phase 4 ("4. Generate").
    stack: no `package.json` or `pyproject.toml` yet), `dev_dependencies` is
    empty. Install nothing and create no `package.json` or `pyproject.toml`:
    the Classifier keeps the stack jobs off until the user adds the stack files,
-   and a manifest made here would turn them on for a repo with no code.
+   and a manifest made here would turn them on for a repo with no code. The
+   report lists the dev tools that the user adds with the manifest, with the
+   versions from `versions.json`, under `dormant_dev_tools`; phase 10 reports them.
    Otherwise, when `dev_dependencies` is not empty, add each entry as an exact
    devDependency with the detected package manager. List the entries with
    `jq -r '.dev_dependencies[] | "\(.name)@\(.version)"' <report>`

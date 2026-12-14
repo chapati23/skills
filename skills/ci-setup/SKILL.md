@@ -17,14 +17,14 @@ repository settings.
 Report section, stage and decision labels (Q, C, Z ids) refer to an
 unpublished design report and are labels only.
 
-**Status (2026-11-26):** three live runs on public repos on GitHub Free
-proved the skill: a TypeScript repo (phases 1 to 11), a repo built
-as `docs-repo` from a Declared stack of `docs` over code (phases 1 to 11), and
-a README-only repo with a Declared stack of `docs` (phases 1 to 11).
-`references/validation.md` ("Live proof") lists what is proven and what is
-not. Those runs predate the expression name of `ci-ok`: until a new live run, matching the required check by its evaluated name is unproven on every event, activation included. Still unproven live: the `private-compact` layout, a repo with no
-commits, the Agent account, and the `python` shape (built 2026-12-14; its
-tasks ran locally, no live run yet). Report every defect a run shows, and never
+**Status (2026-12-14):** live runs proved the skill through phases 1 to 11
+on public repos on GitHub Free (2026-11-26: a TypeScript repo, a repo built as
+`docs-repo` from a Declared stack of `docs` over code, and a README-only repo
+with a Declared stack of `docs`; 2026-12-14: a Python repo, and a repo with no
+commits and a Declared stack of `python`) and on a private Python repo on Free
+(the `private-compact` layout). `references/validation.md` ("Live proof")
+lists what is proven and what is not; the Agent account is still unproven
+live. Report every defect a run shows, and never
 present a result that the report marks as unproven as proven.
 
 ## Terms
@@ -303,8 +303,8 @@ Show the plan in plain prose and one table. Build it from `<report>` and
 `<state>/plan.json`:
 
 - each workflow and job, what it does, its main benefit and its main cost;
-- jobs per event type (`per_event`: docs-only PR, source PR, push, title or
-  body edit, nightly) against the 20-job account cap;
+- jobs per event type (`per_event`: docs-only PR, source PR, push, nightly;
+  a title or body edit runs the PR's jobs again) against the 20-job account cap;
 - each settings step with its method and path, and each step that is
   `available: false` with its `skip_reason`;
 - every feature that GitHub cannot enforce on this visibility and plan
@@ -384,9 +384,9 @@ Then read the run conclusions of the branch, not only the PR checks:
 gh run list --branch ci-setup/setup --json databaseId,conclusion,event,workflowName,headSha
 ```
 
-Every run must conclude `success`. Read the newest `ci.yml` run that is not a
-title-or-body-edit run: a body edit of the Setup PR adds a `ci.yml` run in
-which only the renamed `ci-ok` job (`no CI run (title or body edit)`) runs.
+Every run must conclude `success`, except a run that a newer run of the PR
+cancelled (a push, or a title or body edit, during the run). Read the newest
+`ci.yml` run that was not cancelled.
 In lockfile mode, one job of that run must log "Using locked action versions from the workflow's lockfile"
 (`gh run view <id> --log`). `nightly.yml` runs only on `schedule` and
 `workflow_dispatch`, so it cannot run from the Setup PR branch. Phase 11
@@ -408,7 +408,8 @@ Report, in this order: what changed; what failed, and the phase where the run
 stopped; what this plan and visibility cannot enforce; the Setup PR link;
 each canary case with its head SHA, run id and result (or "not run
 (unproven)" with the reason); jobs per event type; each unproven job and each
-forced-off flag; the manual checklist below with exact commands.
+forced-off flag; for a dormant stack, each dev tool with its version that the
+user adds with the first manifest (`dormant_dev_tools`); the manual checklist below with exact commands.
 
 - When the Setup PR exists (phase 8 opened it): ask the user to merge the
   Setup PR and to run `/ci-setup activate`.
@@ -476,7 +477,9 @@ and `gh workflow enable nightly.yml` after 60 idle days.
 Verified on 2026-11-25; check again before you quote them: the plan gates on
 GitHub Free (`references/security.md`), runner labels, limits and prices
 (`references/hosted-runners.md`), the `gh-actions-lock` pin v0.4.1, the
-GitHub Actions app id 15368 and the API version 2026-03-10. `versions.mjs`
+GitHub Actions app id 15368 and the API version 2026-03-10. Seen on 2026-12-14:
+mise marks its registry entry `actionlint` deprecated and names the fork `jactionlint`;
+the owner decides whether to switch. `versions.mjs`
 resolves tool versions at run time. Never copy a version from a reference
 into a template.
 

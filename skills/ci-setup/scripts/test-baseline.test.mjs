@@ -120,7 +120,7 @@ test('CLI exits 1 when executed tests drop below min_tests', (t) => {
 });
 
 test('CLI exits 1 when skipped tests rise above max_skipped', (t) => {
-  const root = repo(t, { min_tests: 0, max_skipped: 0 });
+  const root = repo(t, { min_tests: 4, max_skipped: 0 });
   report(root, 'reports/junit-unit.xml', VITEST);
   const r = run(root);
   assert.equal(r.status, 1);
@@ -145,6 +145,19 @@ test('an absent reports dir with min_tests 0 passes; with min_tests above 0 it f
   assert.equal(run(zero, ['reports']).status, 0);
   const some = repo(t, { min_tests: 1, max_skipped: 0 });
   assert.equal(run(some, ['reports']).status, 1);
+});
+
+test('a baseline of 0 passes with no tests and fails once tests ran, naming the seed command', (t) => {
+  assert.deepEqual(judge({ executed: 0, skipped: 0, files: 0 }, { min_tests: 0, max_skipped: 0 }), []);
+  assert.deepEqual(judge({ executed: 0, skipped: 0, files: 2 }, { min_tests: 0, max_skipped: 0 }), []);
+  const root = repo(t, { min_tests: 0, max_skipped: 1 });
+  report(root, 'reports/junit-unit.xml', VITEST);
+  const r = run(root, ['reports']);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /FAIL 4 tests executed, but the baseline has min_tests 0: seed it after the test tasks with node \.github\/ci\/test-baseline\.mjs reports --seed --require-reports, and commit \.github\/ci\/test-baseline\.json in the same pull request as the first tests/);
+  // The seed (or --update) in the same pull request clears it.
+  assert.equal(run(root, ['reports', '--seed', '--require-reports']).status, 0);
+  assert.equal(run(root, ['reports']).status, 0);
 });
 
 test('a missing or invalid baseline and bad usage exit 2', (t) => {

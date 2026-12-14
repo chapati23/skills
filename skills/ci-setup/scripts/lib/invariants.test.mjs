@@ -81,10 +81,11 @@ const MUTATIONS = [
   ['pinning', replaceOnce('actions/checkout@v7.0.1', 'actions/checkout@v7')],
   ['pinning', replaceOnce('actions/checkout@v7.0.1', `actions/checkout@${SHA('a')}`)],
   ['concurrency', replaceOnce("format('pr-{0}', github.event.pull_request.number) || github.run_id", 'github.ref')],
-  ['concurrency', replaceOnce("  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) }}", '  cancel-in-progress: true')],
-  // A title or body edit would share the PR group and cancel the running run.
-  ['concurrency', replaceOnce("  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) }}", "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}")],
-  ['concurrency', replaceOnce("pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) && format(", "pull_request' && format(")],
+  ['concurrency', replaceOnce("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", '  cancel-in-progress: true')],
+  // The edit special case that the live run of 2026-12-14 proved wrong: an edit run in its own
+  // group that cancels nothing (references/general.md, "Title and body edits").
+  ['concurrency', replaceOnce("  cancel-in-progress: ${{ github.event_name == 'pull_request' }}", "  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) }}")],
+  ['concurrency', replaceOnce("pull_request' && format(", "pull_request' && !(github.event.action == 'edited' && !github.event.changes.base) && format(")],
   ['cache', replaceOnce("        if: github.event_name == 'push' && github.ref", "        if: github.ref")],
   ['cache', replaceOnce('          cache: false\n      - name: install\n        run: mise run install\n      - name: unit', '          cache: true\n      - name: install\n        run: mise run install\n      - name: unit')],
   ['mise', replaceOnce('          version: 2026.11.6\n          install: true\n          cache: false\n      - name: install\n        run: mise run install\n      - name: unit',
@@ -94,12 +95,17 @@ const MUTATIONS = [
   ['runner', replaceOnce('runs-on: ubuntu-24.04', 'runs-on: ubuntu-22.04')],
   ['runner', replaceOnce('runs-on: ubuntu-24.04', 'runs-on: ubuntu-latest')],
   ['runner', replaceOnce('runs-on: ubuntu-24.04', 'runs-on: macos-15')],
-  ['ci-ok', replaceOnce("    name: ${{ (github.event.action == 'edited' && !github.event.changes.base) && 'no CI run (title or body edit)' || 'ci-ok' }}\n", '    name: ${{ github.job }}\n')],
-  // A literal name posts a new ci-ok result on a title or body edit.
-  ['ci-ok', replaceOnce("    name: ${{ (github.event.action == 'edited' && !github.event.changes.base) && 'no CI run (title or body edit)' || 'ci-ok' }}\n", '    name: ci-ok\n')],
-  // Without the guard, a title edit runs every job and ci-ok, renamed, still evaluates.
-  ['ci-ok', replaceOnce("    name: classify\n    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n", '    name: classify\n')],
-  ['ci-ok', replaceOnce("      - name: Evaluate needed jobs\n        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n", '      - name: Evaluate needed jobs\n')],
+  ['ci-ok', replaceOnce('    name: ci-ok\n', '    name: ${{ github.job }}\n')],
+  // An edit run whose suite holds no check run named ci-ok blocks a green PR until the next push.
+  ['ci-ok', replaceOnce('    name: ci-ok\n', "    name: ${{ (github.event.action == 'edited' && !github.event.changes.base) && 'no CI run (title or body edit)' || 'ci-ok' }}\n")],
+  // A skipped flags job skips every job, and the edit run then evaluates nothing.
+  ['ci-ok', replaceOnce('    name: classify\n', "    name: classify\n    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n")],
+  ['ci-ok', replaceOnce('      - name: Evaluate needed jobs\n', "      - name: Evaluate needed jobs\n        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n")],
+  // A skipped ci-ok counts as passed, so an edit would make a failing PR mergeable (variant V3).
+  ['ci-ok', replaceOnce('    if: always()\n', "    if: always() && !(github.event.action == 'edited' && !github.event.changes.base)\n")],
+  ['event-action', replaceOnce('    name: lint\n', "    name: lint\n    if: github.event.action != 'edited'\n")],
+  ['event-action', replaceOnce('      - name: unit\n', "      - name: unit\n        if: github.event.action != 'edited'\n")],
+  ['event-action', replaceOnce('    name: lint\n', "    name: lint\n    if: github.event['action'] != 'edited'\n")],
   ['ci-ok', replaceOnce('    if: always()\n', '')],
   ['ci-ok', replaceOnce('needs: [classify, lint, test, e2e, workflows]', 'needs: [classify, lint, test, e2e]')],
   ['ci-ok', (t) => t.replace(/(    needs: \[classify, lint, test, e2e, workflows\]\n    runs-on: )ubuntu-latest/, '$1ubuntu-24.04')],
@@ -108,7 +114,7 @@ const MUTATIONS = [
   ['ci-ok', replaceOnce("        if: github.event_name == 'pull_request'\n        env:\n          HEAD_REPO", '        env:\n          HEAD_REPO')],
   ['ci-ok', replaceOnce('      - name: Require a trusted author for fork PRs\n', '      - name: Require a trusted author for fork PRs\n        continue-on-error: true\n')],
   ['ci-ok', replaceOnce('      - name: Evaluate needed jobs\n', '      - name: Evaluate needed jobs\n        continue-on-error: true\n')],
-  ['ci-ok', replaceOnce("        if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n        env:\n          NEEDS", "        if: github.event_name == 'never'\n        env:\n          NEEDS")],
+  ['ci-ok', replaceOnce('      - name: Evaluate needed jobs\n', "      - name: Evaluate needed jobs\n        if: github.event_name == 'never'\n")],
   ['ci-ok', replaceOnce('    if: always()\n', '    if: always()\n    continue-on-error: true\n')],
   ['ci-ok', replaceOnce('{"test": "code", "e2e": "e2e", "workflows": "workflows"}', '{"test": "code", "e2e": "e2e", "workflows": "workflows", "lint": "code"}')],
   ['ci-ok', replaceOnce('{"test": "code", "e2e": "e2e", "workflows": "workflows"}', '{"test": "code", "e2e": "e2e"}')],
@@ -226,7 +232,7 @@ test('private layout: only check may save the cache, at most 3 jobs, lock extens
   assert.ok(rulesAfter((t) => t.replace('\n  ci-ok:\n', `${extra}\n  ci-ok:\n`), opts).includes('job-count'));
   assert.ok(rulesAfter(replaceOnce('      - name: install gh-actions-lock\n        run: gh extension install github/gh-actions-lock --pin v0.4.1\n', ''), opts).includes('lock-extension'));
   assert.ok(rulesAfter(replaceOnce('mise run check:stack', 'mise run lint'), opts).includes('gate-map-parity'));
-  assert.ok(rulesAfter(replaceOnce("    name: check\n    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n", '    name: check\n'), opts).includes('ci-ok'));
+  assert.ok(rulesAfter(replaceOnce('    name: check\n', "    name: check\n    if: ${{ !(github.event.action == 'edited' && !github.event.changes.base) }}\n"), opts).includes('ci-ok'));
 });
 
 test('sha mode rejects semver tags and any gh-actions-lock use', () => {
