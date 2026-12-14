@@ -58,6 +58,16 @@ cast rpc web3_clientVersion
 A pin is a block number, a block hash, and a UTC timestamp from a real header.
 Read one with `cast block latest --json`.
 
+The JSON shape depends on the subcommand and the cast version. In cast 1.9.0,
+`cast block`, `cast tx`, and `cast chain-id` wrap the payload in an envelope:
+`{"schema_version":1,"success":true,"data":{...},"errors":[],"warnings":[]}`.
+`cast receipt` and `cast send` print the payload directly. `cast logs` prints a
+JSON array of log objects directly, or `[]` when it finds none. Older cast
+versions print the payload directly for every subcommand. Start each jq program
+that reads cast JSON with `(.data? // .)`. It reads the envelope and the direct
+payload, for objects and arrays. When one field is enough, skip JSON:
+`cast block latest -f hash`.
+
 1. Take the pin from a real header. Never compute a pin from a timestamp guess.
 2. Give each chain its own pin. Do not reuse a block number across chains.
 3. Use the pin block on every read for that chain.

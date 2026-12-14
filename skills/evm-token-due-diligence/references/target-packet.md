@@ -46,7 +46,7 @@ Manual equivalent with Foundry:
 ```bash
 if [ -n "$(printenv ETH_RPC_URL)" ]; then
   cast chain-id
-  cast block latest --json          # number, hash, parentHash, timestamp
+  cast block latest --json          # number, hash, parentHash, timestamp; under .data in cast 1.9.0
   cast code 0x<token> --block <n> | cast keccak
   cast storage 0x<token> 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc --block <n>
   cast call 0x<token> "symbol()(string)" --block <n>

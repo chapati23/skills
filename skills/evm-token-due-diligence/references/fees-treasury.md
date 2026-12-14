@@ -116,7 +116,7 @@ Do not count a transformation as an inflow or an outflow of value.
 7. Reverted transactions moved no assets. Exclude their transfers. Include the gas when the tracked wallet paid it.
 
 ```bash
-cast receipt "$TX" --json | jq '{status, gasUsed, effectiveGasPrice, from}'
+cast receipt "$TX" --json | jq '(.data? // .) | {status, gasUsed, effectiveGasPrice, from}'
 ```
 
 Record the exclusion rule you applied for reverts in the coverage field of the evidence row.

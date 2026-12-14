@@ -152,7 +152,7 @@ A distribution system that stops paying is a finding even when its accounting is
 ```bash
 cast logs "RewardPaid(address indexed user, uint256 reward)" --address "$DISTRIBUTOR" \
   --from-block "$SCAN_FROM" --to-block "$PIN_BLOCK" --json | tail -n 1
-cast block "$PIN_BLOCK" --json | jq '{number, hash, timestamp}'
+cast block "$PIN_BLOCK" --json | jq '(.data? // .) | {number, hash, timestamp}'
 ```
 
 Verify: the payout event name is contract specific. Read it from the runtime of the target distributor.

@@ -32,7 +32,7 @@ A quote is a prediction. A settled transaction is a proven fact for its block.
 
 1. Search `Swap` logs on the canonical pool over a declared range. For a v2 pool the event is `Swap(address,uint256,uint256,uint256,uint256,address)`. For v3 it is `Swap(address,address,int256,int256,uint160,uint128,int24)`. For v4 see `uniswap-v4.md`.
 2. Select a swap where the target token is the input.
-3. Fetch the receipt and confirm `status` is 1.
+3. Fetch the receipt and confirm `status` is 1. The JSON form prints it as `"0x1"`.
 
 ```bash
 cast receipt "$TX"
@@ -42,7 +42,7 @@ cast tx "$TX"
 4. Decode every `Transfer` log in that receipt. Sum the quote-asset `Transfer` logs to and from the seller inside this receipt; that transaction-level delta is the proceeds. For native-asset proceeds, use a trace of this transaction (`cast run "$TX"` or `debug_traceTransaction`) and read the value transfers to the seller.
 
 ```bash
-cast receipt "$TX" --json | jq '.logs[] | select(.address == ($quote | ascii_downcase))' --arg quote "$QUOTE"
+cast receipt "$TX" --json | jq '(.data? // .).logs[] | select(.address == ($quote | ascii_downcase))' --arg quote "$QUOTE"
 ```
 
    A block-level comparison of `balanceOf` at `TXBLOCK-1` and `TXBLOCK` measures the seller's net change across every transaction in that block. Use it only as corroboration, and only after you have listed the seller's other transactions in that block and shown that none of them moved the quote asset.

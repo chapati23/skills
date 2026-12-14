@@ -30,6 +30,9 @@ ANVIL_SHORT_FLAG = re.compile(r"(?<!\S)-f" + VALUE)
 BARE_RPC_URL = re.compile(r"(?<![A-Za-z0-9_])RPC_URL(?![A-Za-z0-9_])")
 ETH_RPC_URL_EXPANSION = re.compile(r"\$\{?ETH_RPC_URL\b")
 CURL_COMMAND = re.compile(r"(?:^|[\s;|&(`])curl\s")
+CAST_JSON_TO_JQ = re.compile(r"(?:^|[\s;&(`])cast\s[^|;&]*--json\b[^|;&]*\|\s*jq\b(?P<rest>.*)")  # cast ... --json piped into jq
+JQ_OPTION = r"""(?:--(?:arg|argjson|slurpfile|rawfile)[ \t]+\S+[ \t]+(?:"[^"]*"|'[^']*'|\S+)|--?[A-Za-z][\w-]*)"""
+JQ_UNWRAP = re.compile(r"""(?:[ \t]+""" + JQ_OPTION + r""")*[ \t]+['"]\(\.data\? // \.\)""")  # (.data? // .) opens the program
 SEGMENT_END = re.compile(r"\|\|?|&&|;|\$\(|`")  # where one shell command ends and the next starts
 
 
@@ -75,6 +78,9 @@ def line_violations(path: str, line: str) -> list[str]:
         found.append("anvil fork URL as an argument: start anvil with the alias live (references/local-fork.md)")
     elif fork_values and not (path == FORK_PATH and line.strip() == ANVIL_LINE):
         found.append("--fork-url outside the one anvil line in references/local-fork.md")
+    for match in CAST_JSON_TO_JQ.finditer(line):
+        if not JQ_UNWRAP.match(match.group("rest")):
+            found.append("jq program on cast --json output does not start with (.data? // .): cast 1.9.0 wraps some subcommands in an envelope")
     for match in CURL_COMMAND.finditer(line):
         command = SEGMENT_END.split(line[match.end():], 1)[0]
         if is_endpoint(command):
@@ -164,7 +170,7 @@ class ReferenceCommandTests(unittest.TestCase):
             'cast rpc anvil_nodeInfo --rpc-url "$FORK_RPC"',
             'cast call "$TOKEN" "owner()(address)" -r "$FORK_RPC"',
             'timeout 30 cast call "$TOKEN" "owner()(address)" -r"$FORK_RPC"',
-            'cast block "$PIN_BLOCK" --rpc-url "$FORK_RPC" --json | jq -r .hash',
+            "cast block \"$PIN_BLOCK\" --rpc-url \"$FORK_RPC\" --json | jq -r '(.data? // .).hash'",
             "Set the endpoint in the environment as `ETH_RPC_URL`. The helper refuses `--rpc-url`.",
             "cast rpc web3_clientVersion",
             "SNAP=$(cast rpc evm_snapshot --rpc-url \"$FORK_RPC\")",
@@ -179,6 +185,40 @@ class ReferenceCommandTests(unittest.TestCase):
                 self.assertEqual(violations("references/example.md", text), [])
         self.assertEqual(line_violations(FORK_PATH, ANVIL_LINE), [])
         self.assertEqual(line_violations(FORK_PATH, TOML_LINE), [])
+
+    def test_jq_on_cast_json_starts_with_the_unwrap(self):
+        bad = [
+            'cast block "$PIN_BLOCK" --rpc-url "$FORK_RPC" --json | jq -r .hash',
+            'cast block "$PIN_BLOCK" --json | jq \'{number, hash, timestamp}\'',
+            "cast receipt \"$TX\" --json | jq '.logs[] | {address, topics, data}'",
+            "cast receipt \"$TX\" --json | jq '.status, (.logs | length)'",
+            "cast receipt \"$TX\" --json | jq '{status, gasUsed, effectiveGasPrice, from}'",
+            "cast receipt \"$Q\" --json | jq --arg quote \"$QUOTE\" '.logs[] | select(.address == ($quote | ascii_downcase))'",
+            "cast logs --address \"$T\" \\\n  --json | jq -r '.[].data'",
+            "cast block latest --json | jq -r '.data.hash'",
+            "cast tx \"$H\" --json | jq -c '.input'",
+        ]
+        for text in bad:
+            with self.subTest(text=text):
+                self.assertTrue(violations("references/example.md", text))
+        good = [
+            "cast block \"$PIN_BLOCK\" --json | jq -r '(.data? // .).hash'",
+            "cast block \"$PIN_BLOCK\" --json | jq '(.data? // .) | {number, hash, timestamp}'",
+            "cast receipt \"$TX\" --json | jq '(.data? // .) | .logs[] | {address, topics, data}'",
+            "cast receipt \"$TX\" --json | jq '(.data? // .) | .status, (.logs | length)'",
+            "cast receipt \"$TX\" --json | jq '(.data? // .) | {status, gasUsed, effectiveGasPrice, from}'",
+            "cast receipt \"$Q\" --json | jq --arg quote \"$QUOTE\" '(.data? // .) | .logs[] | select(.address == ($quote | ascii_downcase))'",
+            "cast logs --address \"$T\" \\\n  --json | jq '(.data? // .) | length'",
+            'cast block latest --json',
+            'cast chain-id --json | tee out.json',
+            "echo \"$OUT\" | jq -r .hash",
+            "echo '{}' | jq -r .hash",
+            'cast block "$PIN_BLOCK" -f hash',
+            "cast call \"$TOKEN\" 'decimals()(uint8)' | jq -r .x",
+        ]
+        for text in good:
+            with self.subTest(text=text):
+                self.assertEqual(violations("references/example.md", text), [])
 
     def test_messages_name_the_flag_but_not_its_value(self):
         # A rejected value can be a credentialed URL; CI logs must not show it.
