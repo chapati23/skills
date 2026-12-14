@@ -70,7 +70,8 @@ A re-run of `new` on a repo with skill-owned CI re-renders the files and opens
 a new Setup PR with the diff. The re-run keeps the stack that
 `.github/ci-setup.json` records and never switches it, also when the
 detected stack differs. Discover ignores `--declared` on such a re-run, with a
-warning. A recorded docs-repo stack is built again, with the `needs_review`
+warning. That holds for a repo that is still empty too: a Declared stack that
+differs from the recorded one is ignored. A recorded docs-repo stack is built again, with the `needs_review`
 decision `stack_migration` (see the docs-only bullets in "What this version
 supports"). A recorded `typescript` or `python` stack whose code is gone
 stops as `unsupported`. This version does not switch an existing setup to

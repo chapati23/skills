@@ -724,6 +724,15 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
   const workflows = classifyWorkflows(root, tree.files, warnings, manifest);
   const fromManifest = manifestDeclared(manifest);
   let declaredStack = detectedShape === 'empty' ? declaredList : [];
+  // A re-run keeps the recorded stack, also in a repo that is still empty: a Declared stack that
+  // differs from the recorded one is ignored. Otherwise render would build the new stack over the
+  // seeded files of the recorded one (issue 14 tracks the switch).
+  const sameList = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+  if (detectedShape === 'empty' && declaredStack.length > 0 && manifest && typeof manifest.stack === 'string'
+    && !sameList(declaredStack, fromManifest)) {
+    warnings.push(`--declared ${declaredStack.join(',')} is ignored: ${MANIFEST_PATH} records the stack ${manifest.stack}, and a re-run keeps the recorded stack`);
+    declaredStack = [];
+  }
   if (detectedShape === 'empty' && declaredStack.length === 0 && fromManifest.length > 0) {
     declaredStack = fromManifest;
     warnings.push(`Declared stack read from ${MANIFEST_PATH}: ${declaredStack.join(', ')}`);

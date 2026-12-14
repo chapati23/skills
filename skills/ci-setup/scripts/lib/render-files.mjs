@@ -149,7 +149,9 @@ export function uvLockPackages(text) {
 // ~=X.Y or ==X.Y.*), optionally with upper clauses (<V or <=V).
 export function requiresPythonFloor(pyproject) {
   const text = String(pyproject ?? '');
-  const start = text.search(/^\s*\[project\]\s*(#.*)?$/m);
+  // Horizontal space only before the header: \s would also take the blank line above it, and
+  // the header would then stay in the body and end the table at once.
+  const start = text.search(/^[ \t]*\[project\][ \t]*(#.*)?\r?$/m);
   if (start < 0) return null;
   const body = text.slice(start).split(/\r?\n/).slice(1);
   const end = body.findIndex((l) => /^\s*\[/.test(l));

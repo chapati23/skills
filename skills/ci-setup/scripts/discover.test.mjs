@@ -449,6 +449,23 @@ test('hash rule: seeded files never stop a re-run', (t) => {
   assert.equal(d.needs_question, false);
 });
 
+test('re-run: an empty repo with a recorded stack ignores another Declared stack', (t) => {
+  const yml = `${MANAGED_HEADER}\nname: ci\n`;
+  const manifest = {
+    shape: 'empty', stack: 'typescript', declared_stack: ['typescript'],
+    owned_files: { '.github/workflows/ci.yml': sha256(yml) }, seeded_files: ['mise.toml'],
+  };
+  const files = { 'README.md': '', '.github/workflows/ci.yml': yml, '.github/ci-setup.json': JSON.stringify(manifest), 'mise.toml': 'seeded\n' };
+  const d = discover({ repoDir: tree(t, files), facts: facts('public-free'), declared: ['python'], now: NOW });
+  assert.deepEqual(d.declared_stack, ['typescript']);
+  assert.equal(d.recorded_stack, 'typescript');
+  assert.ok(d.warnings.some((w) => /--declared python is ignored: .*records the stack typescript/.test(w)), JSON.stringify(d.warnings));
+  // The same Declared stack is no conflict and draws no such warning.
+  const same = discover({ repoDir: tree(t, files), facts: facts('public-free'), declared: ['typescript'], now: NOW });
+  assert.deepEqual(same.declared_stack, ['typescript']);
+  assert.ok(!same.warnings.some((w) => /is ignored/.test(w)), JSON.stringify(same.warnings));
+});
+
 test('setup lockfiles from an earlier run do not make a declared repo non-empty', (t) => {
   const dir = tree(t, {
     'README.md': '', 'mise.lock': 'lock\n', '.github/workflows/actions.lock': 'lock\n',

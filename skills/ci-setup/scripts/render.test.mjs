@@ -530,6 +530,17 @@ describe('render: python', async () => {
   });
 });
 
+test('requiresPythonFloor reads [project] below a blank line, another table and CRLF line ends', async () => {
+  const { requiresPythonFloor } = await import('./lib/render-files.mjs');
+  const body = 'name = "demo"\nrequires-python = ">=3.9"\n';
+  assert.deepEqual(requiresPythonFloor(`[project]\n${body}`), [3, 9]);
+  assert.deepEqual(requiresPythonFloor(`[build-system]\nrequires = ["hatchling"]\n\n[project]\n${body}`), [3, 9]);
+  assert.deepEqual(requiresPythonFloor(`\n\n  [project]  # the package\n${body}`), [3, 9]);
+  assert.deepEqual(requiresPythonFloor(`[build-system]\r\nrequires = []\r\n\r\n[project]\r\n${body.replaceAll('\n', '\r\n')}`), [3, 9]);
+  // A requires-python of another table does not count.
+  assert.equal(requiresPythonFloor('[project]\nname = "demo"\n\n[tool.x]\nrequires-python = ">=3.9"\n'), null);
+});
+
 describe('render: python dev tools come from uv.lock and fit requires-python', async () => {
   const project = (rp) => `[project]\nname = "demo"\nversion = "0.1.0"\n${rp === undefined ? '' : `requires-python = "${rp}"\n`}description = "uses pytest, ruff and mypy"\n# pip-audit runs in CI\n`;
   const render = (rp, lock = uvLock('demo')) => run(discovery({ shape: 'python' }), [], { repoFiles: { 'pyproject.toml': project(rp), 'uv.lock': lock } });
