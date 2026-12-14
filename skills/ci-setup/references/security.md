@@ -73,7 +73,7 @@ Owner-approval paths (`PROTECTED_PATHS` in `scripts/lib/constants.mjs`): `/.gith
 
 The rendered manifest and CODEOWNERS carry the list for the repo's stack (`protected_paths` in `.github/ci-setup.json`), so a docs repo lacks the TypeScript patterns.
 
-Seeded configs: render writes `.markdownlint-cli2.yaml` with `gitignore: true` (so the local Gate and CI lint the same files) and MD013 and MD041 off (the seeded `AGENTS.md` and `CLAUDE.md` would fail them). An existing `.markdownlint*` or `.markdownlint-cli2.*` file replaces the seeded one, and render adds a `needs_review` decision. A repo with a Renovate config gets no `.github/dependabot.yml` and a `needs_review` decision with key `dependabot`.
+Seeded configs: render writes `.markdownlint-cli2.yaml` with `gitignore: true` (so the local Gate and CI lint the same files) and MD013 and MD041 off (the seeded `AGENTS.md` and `CLAUDE.md` would fail them). It also turns MD033 and MD040 off for prompt files and ignores each symlinked directory whose target is in the repo (`docs-repos.md`, "Tasks"). An existing `.markdownlint*` or `.markdownlint-cli2.*` file replaces the seeded one, and render adds a `needs_review` decision. A repo with a Renovate config gets no `.github/dependabot.yml` and a `needs_review` decision with key `dependabot`.
 
 Four layers protect them:
 

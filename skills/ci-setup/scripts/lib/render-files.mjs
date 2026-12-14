@@ -170,6 +170,7 @@ function normFacts(discovery) {
     node_version: f.node_version ?? null,
     frameworks: f.frameworks ?? [],
     renovate: f.renovate === true,
+    markdown_symlinks: f.markdown_symlinks ?? [],
   };
 }
 
@@ -521,6 +522,19 @@ export function isCopiedAsset(path) {
     || /^\.github\/ci\/classify(\.fixtures)?\.json$/.test(path);
 }
 
+// A symlinked directory path with a glob or YAML control character is not ignored: the lint reads
+// that Markdown twice, and nothing is lost. Every other path becomes one quoted glob.
+const PLAIN_PATH = /^[^*?[\]{}()!#\\\s][^*?[\]{}()\\]*$/;
+
+function renderMarkdownlint(ctx, dated) {
+  const base = fill(readTemplate('markdownlint-cli2.yaml'), dated, '.markdownlint-cli2.yaml');
+  const links = ctx.facts.markdown_symlinks.filter((p) => PLAIN_PATH.test(p));
+  if (links.length === 0) return base;
+  ctx.decisions.push({ key: 'markdown_symlinks', value: `the Markdown lint ignores ${links.join(', ')}: each is a symlink to a directory in this repo, and the lint reads that Markdown through its real path`, source: 'detected' });
+  const list = links.map((p) => `  - ${JSON.stringify(`${p}/**`)}`).join('\n');
+  return `${base}# Symlinked directories (ci-setup found each target inside this repo): linted once, through the real path.\nignores:\n${list}\n`;
+}
+
 export function renderRepoFiles({ discovery, versions, options = {} }) {
   const ctx = context({ discovery, versions, options });
   checkVersions(ctx);
@@ -543,7 +557,7 @@ export function renderRepoFiles({ discovery, versions, options = {} }) {
   files.set('AGENTS.md', `# Agent instructions\n\n${renderAgentsSection(ctx)}`);
   files.set('CLAUDE.md', '@AGENTS.md\n');
   files.set('.gitleaks.toml', fill(readTemplate('gitleaks.toml'), dated, '.gitleaks.toml'));
-  files.set('.markdownlint-cli2.yaml', fill(readTemplate('markdownlint-cli2.yaml'), dated, '.markdownlint-cli2.yaml'));
+  files.set('.markdownlint-cli2.yaml', renderMarkdownlint(ctx, dated));
   files.set('.github/ci/test-baseline.json', fill(readTemplate('test-baseline.json'), dated, 'test-baseline.json'));
   files.set('.github/ci/quarantine.json', fill(readTemplate('quarantine.json'), {}, 'quarantine.json'));
   copyClassifierAssets(ctx, files);

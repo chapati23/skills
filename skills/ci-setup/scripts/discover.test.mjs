@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -153,6 +153,23 @@ test('docs repo facts: shell and skill files', () => {
   assert.deepEqual(d.facts.skills, ['skills/example-skill/SKILL.md']);
   assert.deepEqual(d.facts.languages, ['markdown', 'shell']);
   assert.equal(d.facts.package_manager, null);
+});
+
+test('markdown_symlinks lists a symlinked directory whose target in the repo holds Markdown', () => {
+  const d = run('docs-repo-links');
+  assert.equal(d.shape, 'docs-repo');
+  assert.deepEqual(d.facts.markdown_symlinks, ['.claude/skills/demo']);
+  assert.deepEqual(d.facts.skills, ['.agents/skills/demo/SKILL.md']);
+  assert.deepEqual(run('docs-repo').facts.markdown_symlinks, []);
+});
+
+test('markdown_symlinks leaves out a link to a target outside the repo and a real directory', (t) => {
+  const outside = tree(t, { 'x.md': '# X\n' });
+  const dir = tree(t, { 'README.md': '# R\n', 'docs/a.md': '# A\n', '.claude/skills/real/SKILL.md': '# Real\n' });
+  symlinkSync(outside, join(dir, 'ext'));
+  symlinkSync(join(dir, 'docs'), join(dir, 'guide'));
+  const d = discover({ repoDir: dir, facts: facts('public-free'), now: NOW });
+  assert.deepEqual(d.facts.markdown_symlinks, ['guide']);
 });
 
 test('shell or markdown files do not turn a typescript repo into a docs repo', (t) => {

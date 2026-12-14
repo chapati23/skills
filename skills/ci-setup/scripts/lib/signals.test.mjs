@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { gitEnv, listFiles, MAX_FILES, MAX_GIT_FILES, readText, runGit, scanTree } from './signals.mjs';
+import { gitEnv, linkedMarkdownDirs, listFiles, MAX_FILES, MAX_GIT_FILES, readText, runGit, scanTree } from './signals.mjs';
 
 function tree(t, files) {
   const dir = mkdtempSync(join(tmpdir(), 'ci-setup-signals-'));
@@ -40,6 +40,25 @@ test('scanTree skips symlinked files and directories', (t) => {
   symlinkSync(outside, join(dir, 'linked-dir'));
   assert.deepEqual(scanTree(dir).files, ['real/a.ts', 'top.md']);
   assert.equal(readText(dir, 'link.md'), null);
+});
+
+test('linkedMarkdownDirs keeps a directory link only when its target inside the repo holds linted Markdown', (t) => {
+  const outside = tree(t, { 'x.md': '# X\n' });
+  const dir = tree(t, {
+    'real/a.md': '# A\n', 'code/a.ts': '', 'doc.md': '# Doc\n', 'empty/.keep': '',
+  });
+  const link = (name, target) => symlinkSync(target, join(dir, name));
+  link('good', join(dir, 'real'));
+  link('relative', 'real');
+  link('no-markdown', join(dir, 'code'));
+  link('outside', outside);
+  link('file', join(dir, 'doc.md'));
+  link('dangling', join(dir, 'missing'));
+  link('up', '.');
+  const tr = scanTree(dir, { git: false });
+  assert.deepEqual(linkedMarkdownDirs(dir, tr.symlinks, tr.files), ['good', 'relative', 'up']);
+  // A target whose Markdown is not in the list (ignored by git, say) is not linted: keep the link.
+  assert.deepEqual(linkedMarkdownDirs(dir, ['good'], ['code/a.ts']), []);
 });
 
 test('scanTree stops at maxFiles and reports truncation', (t) => {
@@ -90,6 +109,19 @@ test('scanTree uses the git file list: tracked and untracked files, not gitignor
   const walked = scanTree(dir, { git: false });
   assert.equal(walked.source, 'walk');
   assert.ok(walked.files.includes('venv/lib/x.py'));
+});
+
+test('scanTree lists each symlink in symlinks, not in files, for the walk and for git', { skip: NO_GIT }, (t) => {
+  const dir = tree(t, { 'real/a.md': '# A\n', 'node_modules/x/y.md': '' });
+  symlinkSync(join(dir, 'real'), join(dir, 'link-dir'));
+  symlinkSync(join(dir, 'real', 'a.md'), join(dir, 'link.md'));
+  symlinkSync(join(dir, 'real'), join(dir, 'node_modules', 'skipped'));
+  assert.deepEqual(scanTree(dir, { git: false }).symlinks, ['link-dir', 'link.md']);
+  git(dir, 'init', '-q');
+  const out = scanTree(dir);
+  assert.equal(out.source, 'git');
+  assert.deepEqual(out.symlinks, ['link-dir', 'link.md']);
+  assert.deepEqual(out.files, ['real/a.md']);
 });
 
 test('scanTree walks a directory that is not the top level of a work tree', { skip: NO_GIT }, (t) => {

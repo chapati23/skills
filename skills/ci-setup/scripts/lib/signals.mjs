@@ -2,6 +2,8 @@
 //
 //   const tree = scanTree('/path/to/repo');
 //   tree.files        sorted repo-relative POSIX paths
+//   tree.symlinks     sorted repo-relative paths of the symlinks, outside SKIP_DIRS (files are not
+//                     listed through them; linkedMarkdownDirs reads this list)
 //   tree.source       'git' (the git file list) or 'walk' (file-system walk)
 //   tree.truncated    true when the scan stopped at its file limit
 //   tree.limit        the file limit of this source: maxGitFiles (default MAX_GIT_FILES,
@@ -21,8 +23,8 @@
 // directory and keeps the lower one. discover.mjs stops (scan-truncated) on a truncated scan.
 
 import { spawnSync } from 'node:child_process';
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, relative, sep } from 'node:path';
 
 export const SKIP_DIRS = ['.git', 'node_modules', 'vendor', '.venv', 'target'];
 export const MAX_FILES = 20000;
@@ -73,11 +75,14 @@ export function runGit(root, args, timeoutMs) {
 
 const isSkipped = (path) => path.split('/').slice(0, -1).some((d) => SKIP_DIRS.includes(d));
 
-function isRegularFile(root, path) {
-  try { return lstatSync(join(root, ...path.split('/'))).isFile(); } catch { return false; }
+function kindOf(root, path) {
+  try {
+    const st = lstatSync(join(root, ...path.split('/')));
+    return st.isFile() ? 'file' : st.isSymbolicLink() ? 'symlink' : null;
+  } catch { return null; }
 }
 
-// Returns the git file list, or null when root is not the top level of a work tree.
+// Returns { files, symlinks } from git, or null when root is not the top level of a work tree.
 export function gitFiles(root, { timeoutMs = GIT_TIMEOUT_MS } = {}) {
   const top = runGit(root, ['rev-parse', '--show-toplevel'], timeoutMs);
   if (top === null) return null;
@@ -88,7 +93,9 @@ export function gitFiles(root, { timeoutMs = GIT_TIMEOUT_MS } = {}) {
   if (out === null) return null;
   // A conflicted file is listed once per stage; a deleted tracked file fails the lstat.
   const paths = [...new Set(out.split('\0').filter(Boolean))];
-  return paths.filter((p) => !isSkipped(p) && isRegularFile(root, p)).sort(byCodeUnit);
+  const kept = paths.filter((p) => !isSkipped(p)).map((p) => [p, kindOf(root, p)]);
+  const pick = (kind) => kept.filter(([, k]) => k === kind).map(([p]) => p).sort(byCodeUnit);
+  return { files: pick('file'), symlinks: pick('symlink') };
 }
 
 // A symlinked .github or .github/workflows directory is skipped, as the walk skips it.
@@ -107,10 +114,10 @@ export function listFiles(root, {
 } = {}) {
   const fromGit = git ? gitFiles(root, { timeoutMs }) : null;
   const limit = fromGit ? maxGitFiles : maxFiles;
-  const base = fromGit ? capped(fromGit, limit) : walkFiles(root, { maxFiles: limit });
+  const base = fromGit ? { ...capped(fromGit.files, limit), symlinks: fromGit.symlinks } : walkFiles(root, { maxFiles: limit });
   const set = new Set(base.files);
   for (const f of workflowFiles(root)) set.add(f);
-  return { files: [...set].sort(byCodeUnit), truncated: base.truncated, source: fromGit ? 'git' : 'walk', limit };
+  return { files: [...set].sort(byCodeUnit), symlinks: base.symlinks, truncated: base.truncated, source: fromGit ? 'git' : 'walk', limit };
 }
 
 function capped(files, maxFiles) {
@@ -119,6 +126,7 @@ function capped(files, maxFiles) {
 
 export function walkFiles(root, { maxFiles = MAX_FILES } = {}) {
   const files = [];
+  const symlinks = [];
   let truncated = false;
   const stack = [''];
   while (stack.length > 0) {
@@ -132,7 +140,10 @@ export function walkFiles(root, { maxFiles = MAX_FILES } = {}) {
     entries.sort((a, b) => byCodeUnit(a.name, b.name));
     for (const entry of entries) {
       const path = rel === '' ? entry.name : `${rel}/${entry.name}`;
-      if (entry.isSymbolicLink()) continue;
+      if (entry.isSymbolicLink()) {
+        symlinks.push(path);
+        continue;
+      }
       if (entry.isDirectory()) {
         if (!SKIP_DIRS.includes(entry.name)) stack.push(path);
         continue;
@@ -147,7 +158,8 @@ export function walkFiles(root, { maxFiles = MAX_FILES } = {}) {
     if (truncated) break;
   }
   files.sort(byCodeUnit);
-  return { files, truncated };
+  symlinks.sort(byCodeUnit);
+  return { files, symlinks, truncated };
 }
 
 // Reads a repo-relative text file. Returns null when it is missing, a symlink or unreadable.
@@ -161,8 +173,30 @@ export function readText(root, rel) {
   }
 }
 
+// The symlinked directories that a Markdown lint would read a second time. A link counts when
+// its real target is a directory inside the repo (root itself included) that holds a Markdown
+// file in `files`, so the lint reads that file through its real path. A link to a directory that
+// is outside the repo, ignored, skipped or without Markdown does not count: its path stays linted.
+export function linkedMarkdownDirs(root, symlinks, files) {
+  let realRoot;
+  try { realRoot = realpathSync(root); } catch { return []; }
+  const markdown = files.filter((f) => f.endsWith('.md'));
+  const out = [];
+  for (const link of symlinks) {
+    let rel;
+    try {
+      const real = realpathSync(join(root, ...link.split('/')));
+      if (!statSync(real).isDirectory()) continue;
+      rel = relative(realRoot, real).split(sep).join('/');
+    } catch { continue; }
+    if (rel === '..' || rel.startsWith('../') || isAbsolute(rel)) continue;
+    if (markdown.some((f) => rel === '' || f.startsWith(`${rel}/`))) out.push(link);
+  }
+  return out.sort(byCodeUnit);
+}
+
 export function scanTree(root, { maxFiles = MAX_FILES, maxGitFiles = MAX_GIT_FILES, git = true } = {}) {
-  const { files, truncated, source, limit } = listFiles(root, { maxFiles, maxGitFiles, git });
+  const { files, symlinks, truncated, source, limit } = listFiles(root, { maxFiles, maxGitFiles, git });
   let packageJson = null;
   let packageJsonError = null;
   if (files.includes('package.json')) {
@@ -173,5 +207,5 @@ export function scanTree(root, { maxFiles = MAX_FILES, maxGitFiles = MAX_GIT_FIL
       packageJsonError = err.message;
     }
   }
-  return { files, truncated, source, limit, packageJson, packageJsonError };
+  return { files, symlinks, truncated, source, limit, packageJson, packageJsonError };
 }

@@ -560,6 +560,21 @@ describe('render: seeded markdownlint config (F2, F46)', async () => {
     assert.ok(r.manifest.protected_paths.some((p) => codeownersMatcher(p)('.markdownlint-cli2.yaml')));
     assert.match(r.read('.github/CODEOWNERS'), /^\.markdownlint-cli2\.\*\s+@octo$/m);
   });
+  test('MD033 and MD040 are off for the prompt files only, and no ignores key without a symlink', () => {
+    const cfg = r.read('.markdownlint-cli2.yaml');
+    assert.match(cfg, /^overrides:\n {2}- filter:\n {6}- "prompts\/\*\*"\n {6}- "\*\*\/\*\.prompt\.md"\n {4}config:\n {6}MD033: false\n {6}MD040: false\n {4}combine: merge$/m);
+    assert.equal(cfg.match(/^ {2}MD033:/gm), null, 'MD033 stays on outside the override');
+    assert.doesNotMatch(cfg, /^ignores:/m);
+  });
+  test('a symlinked directory is ignored by its link path; a path with a glob character is not', async () => {
+    const links = ['.claude/skills/demo', 'odd[1]', 'plain name'];
+    const out = await run(discovery({ shape: 'docs-repo', facts: { markdown_symlinks: links } }));
+    assert.equal(out.code, 0, out.stderr);
+    const cfg = out.read('.markdownlint-cli2.yaml');
+    assert.match(cfg, /^ignores:\n {2}- ".claude\/skills\/demo\/\*\*"\n {2}- "plain name\/\*\*"\n$/m);
+    assert.doesNotMatch(cfg, /odd/);
+    assert.ok(out.report.decisions.some((d) => d.key === 'markdown_symlinks' && d.value.includes('.claude/skills/demo')));
+  });
   test('lint-docs excludes every nested node_modules', () => {
     assert.match(r.read('mise.toml'), /run = "markdownlint-cli2 '\*\*\/\*\.md' '#\*\*\/node_modules'"/);
   });

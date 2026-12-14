@@ -39,6 +39,8 @@ Docs repo, or a TypeScript repo with `dormant_stack: true`: `mise run check`
 only. A docs repo has no test tasks and no test baseline. A dormant stack has
 no tests yet, and the Classifier keeps its tasks off.
 
+A first Gate can fail `lint-docs` on Markdown that the seeded `.markdownlint-cli2.yaml` treats on purpose. A symlinked skill directory is ignored by its link path, so a finding in it shows once, at the real path: fix it there. In prompt files (`prompts/**`, `*.prompt.md`) MD033 and MD040 are off and every other rule applies: a finding from another rule is a real finding, and the baseline question below applies. Do not add `markdownlint-disable` comments to a prompt file. `references/docs-repos.md` ("Tasks") has the details.
+
 The order matters. The seeded `.github/ci/test-baseline.json` has
 `min_tests: 0` and `max_skipped: 0`. The Gate runs the `test-baseline` task,
 so a repo with one skipped test fails its first Gate before a seed. The test

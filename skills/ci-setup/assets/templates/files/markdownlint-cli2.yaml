@@ -8,3 +8,15 @@ config:
   MD013: false
   # A file may start without a top-level heading (CLAUDE.md holds only an import line).
   MD041: false
+# Prompt files keep their tags and bare code fences: the model reads them as written, so a lint
+# "fix" would change the prompt. MD033 and MD040 are off for them only; every other rule applies.
+# This needs markdownlint-cli2 0.23.0 or later (`overrides`); an older version ignores the block.
+# The paths are the prompt files that ci-setup finds: `prompts/` at the repo root and `*.prompt.*`.
+overrides:
+  - filter:
+      - "prompts/**"
+      - "**/*.prompt.md"
+    config:
+      MD033: false
+      MD040: false
+    combine: merge

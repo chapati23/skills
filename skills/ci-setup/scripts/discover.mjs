@@ -33,7 +33,7 @@ import {
 } from './lib/constants.mjs';
 import { makeGh } from './lib/gh.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
-import { readText, scanTree } from './lib/signals.mjs';
+import { linkedMarkdownDirs, readText, scanTree } from './lib/signals.mjs';
 
 // ---------------------------------------------------------------------------------------------
 // API facts (contract section 4.1)
@@ -379,6 +379,9 @@ export function extractFacts(root, tree, detected, warnings, declaredStack = [])
     node_version: nodeVersion(root, files, pkg),
     frameworks: fw,
     has_shell: files.some(isShell),
+    // Symlinked directories whose real target holds Markdown inside the repo. The seeded
+    // Markdown lint ignores these paths, so each file is linted once, through its real path.
+    markdown_symlinks: linkedMarkdownDirs(root, tree.symlinks ?? [], files),
     skills: files.filter((f) => baseName(f) === 'SKILL.md'),
     workspace: files.includes('pnpm-workspace.yaml') || Boolean(pkg && pkg.workspaces),
     integration_tests: files.some((f) => f.startsWith('tests/integration/') || /\.int\.test\.[cm]?[jt]sx?$/.test(f)),

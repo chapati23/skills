@@ -102,6 +102,6 @@ Why two layouts: hosted minutes are free on public repos, so parallel jobs cost 
 - Caches: restore in every job, save only from `lint` (private: `check`) on a push to the default branch. The TypeScript cache paths and key follow the package manager (`ts.md`, "Toolchain").
 - Untracked test output and agent worktrees must not count as changes: the Classifier ignores the test output paths, and the bootstrap `.gitignore` lists `reports/`, `test-results/`, `playwright-report/` and `.claude/worktrees/` (`security.md`, settings step 12).
 - Protected paths include every tool config that a task reads (`security.md`, "Protected paths"), and the `ci-ok` trusted-author step has invariants that render checks (`security.md`, "Fork PRs").
-- Seeded configs: `.markdownlint-cli2.yaml` (`gitignore: true`, MD013 and MD041 off) for the `lint-docs` task, `markdownlint-cli2 '**/*.md' '#**/node_modules'`. A repo with a Renovate config gets no `.github/dependabot.yml` (`security.md`, "Protected paths").
+- Seeded configs: `.markdownlint-cli2.yaml` (`gitignore: true`, MD013 and MD041 off, MD033 and MD040 off for prompt files, `ignores` for symlinked directories; `docs-repos.md`, "Tasks") for the `lint-docs` task, `markdownlint-cli2 '**/*.md' '#**/node_modules'`. A repo with a Renovate config gets no `.github/dependabot.yml` (`security.md`, "Protected paths").
 - One matrix cell on PRs. No macOS on PRs.
 - Every `upload-artifact` sets `retention-days`.
