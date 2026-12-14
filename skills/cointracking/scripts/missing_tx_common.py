@@ -30,6 +30,8 @@ REQUIRED_COLUMNS = ['CT ID', 'Datum', 'Type', 'Amount', 'Fee', 'Cur.', 'Wert in 
 OPTIONAL_COLUMNS = ['Fee Cur.']
 NUMBER_RE = re.compile(r'[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?')
 HASH_RE = re.compile(r'(0x[0-9a-fA-F]{60,})')
+# Solana trade IDs of the wallet import: <wallet-address>-<CUR>-<base58 signature, 80-90 chars>-<D|W|T>.
+SOL_SIG_RE = re.compile(r'-([1-9A-HJ-NP-Za-km-z]{80,90})-[DWT]$')
 # Imported free text that a spreadsheet could evaluate as a formula.
 FORMULA_LEAD = ('=', '+', '-', '@', '\t', '\r')
 # decision.csv columns that can hold imported text, directly or inside generated text. They are
@@ -95,12 +97,17 @@ def fee_applies(fee_cur, cur):
     return not fc or fc == cur.upper() or wrap_of(fc) == wrap_of(cur)
 
 
-def tx_hash(tradeid):
+def tx_key(tradeid):
+    """Transaction key of a trade ID: an EVM 0x hash in lower case, or a Solana signature with its
+    case kept (base58 is case-sensitive); None for any other trade ID."""
     if not isinstance(tradeid, str):
         return None
     mm = HASH_RE.search(tradeid)
     if mm:
         return mm.group(1).lower()
+    sig = SOL_SIG_RE.search(tradeid)
+    if sig:
+        return sig.group(1)
     return tradeid.lower() if tradeid.startswith('0x') and len(tradeid) > 60 else None
 
 
@@ -206,7 +213,7 @@ class LedgerIndex:
         self.acquisitions = defaultdict(list)        # alias -> rows with the token on the buy side
         self.tradeids = {t.get('tradeid') for t in ledger if t.get('tradeid')}
         for t in ledger:
-            h = tx_hash(t.get('tradeid'))
+            h = tx_key(t.get('tradeid'))
             if h:
                 self.by_hash[h].append(t)
             buy, sell = _cur(t.get('buy_cur')), _cur(t.get('sell_cur'))

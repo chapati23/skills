@@ -86,6 +86,7 @@ class LinkTests(unittest.TestCase):
                       tx_link(drow(1, '', 'Deposit', '1', wallet='HYPE Wallet A', tid=tid)))
         self.assertIn('no&nbsp;tx', tx_link(drow(1, '', 'Deposit', '1', wallet='XYZ Wallet A', tid=tid)))
         self.assertIn('no&nbsp;tx', tx_link(drow(1, '', 'Deposit', '1')))
+        self.assertIn('no&nbsp;tx', tx_link(drow(1, '', 'Deposit', '1', tid=f'{ADDRESS}-TKA-{"x" * 30}-D')))
 
     def test_text_fields_are_escaped(self):
         page = Board([drow(1, '09.05.2024 08:00:00', 'Deposit', '1', cur='<b>X')]).page()
@@ -102,6 +103,19 @@ class LinkTests(unittest.TestCase):
         sig = '5' * 88
         self.assertIn(f'https://solscan.io/tx/{sig}',
                       tx_link(drow(1, '', 'Deposit', '1', wallet='SOL Wallet A', tid=f'{ADDRESS}-TKA-{sig}-D')))
+
+    def test_solana_link_keeps_the_signature_case(self):
+        sig = 'aB' * 44  # base58 is case-sensitive
+        link = tx_link(drow(1, '', 'Deposit', '1', wallet='SOL Wallet A', tid=f"{'Gk' * 22}-SOL-{sig}-D"))
+        self.assertIn(f'https://solscan.io/tx/{sig}', link)
+        self.assertIn('no&nbsp;tx', tx_link(drow(1, '', 'Deposit', '1', wallet='ETH Wallet A',
+                                                 tid=f"{'Gk' * 22}-SOL-{sig}-D")))
+
+    def test_bracket_wallet_label_gets_its_explorer_link(self):
+        # A Börse label of the form "Wallet [base]": the chain is in the brackets.
+        tid = f'{ADDRESS}-TKA-{HASH}-D'
+        self.assertIn(f'https://basescan.org/tx/{HASH}',
+                      tx_link(drow(1, '', 'Deposit', '1', wallet='Wallet [base]', tid=tid)))
 
 
 class ContentTests(unittest.TestCase):

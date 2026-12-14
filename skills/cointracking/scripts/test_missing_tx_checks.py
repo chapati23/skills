@@ -15,6 +15,9 @@ from missing_tx_guard import DECISION_FIELDS
 from test_missing_tx_classify import ADDRESS, HASH_1, by_id, ledger_row, row, run
 
 HASH_3 = '0x' + 'cf' * 32
+# Synthetic Solana values: base58 wallet addresses and an 88-character signature of one repeated group.
+SOL_A, SOL_B = 'Gk' * 22, 'Hm' * 22
+SOL_SIG = '3x' * 44
 
 
 class CheckTests(unittest.TestCase):
@@ -72,6 +75,25 @@ class CheckTests(unittest.TestCase):
         self.assertIn('verify the contract address first', d['1071']['Proposed action'].lower())
         self.assertIn('tickers match', d['1071']['Proposed action'])
         self.assertEqual(d['1071']['Confidence'], 'medium')
+
+
+class SolanaHashTests(unittest.TestCase):
+    def test_solana_counterpart_in_the_ledger_is_a_transfer_pair(self):
+        # 0.01 SOL in, worth EUR 2.00 (under the de-minimis value); the ledger holds its withdrawal.
+        ledger = [ledger_row(f'{SOL_B}-SOL-{SOL_SIG}-W', 'Withdrawal', 'SOL Wallet B', sell=(0.01, 'SOL'))]
+        rows = [row(1081, '17.07.2025 03:25:00', 'Deposit', '0.01', 'SOL', '2.00', 'SOL Wallet A',
+                    tid=f'{SOL_A}-SOL-{SOL_SIG}-D')]
+        d = by_id(run(rows, ledger))['1081']
+        self.assertEqual(d['Bucket'], 'transfer-pair')
+        self.assertEqual(d['Confidence'], 'high')
+        self.assertIn('opposite leg with the same tx hash', d['Evidence'])
+
+    def test_solana_signatures_that_differ_in_case_do_not_match(self):
+        # base58 is case-sensitive: an upper-case copy of the signature is another transaction.
+        ledger = [ledger_row(f'{SOL_B}-SOL-{SOL_SIG.upper()}-W', 'Withdrawal', 'SOL Wallet B', sell=(0.01, 'SOL'))]
+        rows = [row(1082, '17.07.2025 03:25:00', 'Deposit', '0.01', 'SOL', '2.00', 'SOL Wallet A',
+                    tid=f'{SOL_A}-SOL-{SOL_SIG}-D')]
+        self.assertNotEqual(by_id(run(rows, ledger))['1082']['Bucket'], 'transfer-pair')
 
 
 class FormulaGuardTests(unittest.TestCase):

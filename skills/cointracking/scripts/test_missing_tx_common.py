@@ -7,7 +7,7 @@ from __future__ import annotations
 import unittest
 
 from missing_tx_common import (alias_sym, chain_of, fee_applies, native_coins, neutral, parse_number,
-                               variant_action)
+                               tx_key, variant_action)
 from test_missing_tx_classify import FEE_PAIR, MISSING_FIELDS, by_id, row, run
 
 
@@ -38,6 +38,15 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(native_coins('POL'), {'MATIC', 'POL'})
         self.assertEqual(native_coins('XYZ'), {'XYZ'})
         self.assertEqual(native_coins(''), set())
+
+    def test_tx_key(self):
+        evm, sol_addr, sig = '0x' + 'Cd' * 32, 'Gk' * 22, 'aB' * 44  # synthetic values
+        self.assertEqual(tx_key(f"{'0x' + 'ab' * 20}-TKA-{evm}-D"), evm.lower())
+        self.assertEqual(tx_key(evm), evm.lower())
+        self.assertEqual(tx_key(f'{sol_addr}-SOL-{sig}-D'), sig)  # base58: case kept
+        self.assertNotEqual(tx_key(f'{sol_addr}-SOL-{sig.upper()}-W'), sig)
+        for bad in (None, '', 'dep-1', f'{sol_addr}-SOL-{sig}', f'{sol_addr}-SOL-{"aB" * 30}-D'):
+            self.assertIsNone(tx_key(bad))
 
     def test_alias_and_neutral(self):
         self.assertEqual(alias_sym('WETH'), 'ETH')

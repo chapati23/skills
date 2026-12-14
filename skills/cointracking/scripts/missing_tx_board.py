@@ -17,11 +17,11 @@ from __future__ import annotations
 import argparse
 import csv
 import html
-import re
 from collections import Counter
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
+from missing_tx_common import HASH_RE, chain_of, tx_key
 from missing_tx_guard import DATE_FORMAT, validate_decision
 
 # Public block explorers, keyed by the chain prefix of the CoinTracking wallet label (alphabetical).
@@ -77,33 +77,17 @@ th,td{border-bottom:1px solid #ddd;padding:4px 8px;text-align:left;vertical-alig
 """
 
 
-def hash_of(tid):
-    m = re.findall(r'0x[0-9a-fA-F]{64}', tid or '')
-    return m[-1] if m else None
-
-
-def chain_of(boerse):
-    return boerse.split()[0].upper() if boerse.split() else ''
-
-
-def sol_sig(tid):
-    # Solana trade ids: <wallet-address>-<CUR>-<base58 signature, 80-90 chars>-<D|W|T>
-    m = re.search(r'-([1-9A-HJ-NP-Za-km-z]{80,90})-[DWT]$', tid or '')
-    return m.group(1) if m else None
-
-
 def _link(url, label):
     return f'<a href="{html.escape(url, quote=True)}" target="_blank" rel="noopener">{label}&nbsp;↗</a>'
 
 
 def tx_link(r):
     """Return the HTML of the transaction-link cell of one row."""
-    h = hash_of(r['Trade ID'])
+    key = tx_key(r['Trade ID'])  # an EVM 0x hash or a Solana signature
     ch = chain_of(r['Börse'])
-    if ch == 'SOL':
-        sig = sol_sig(r['Trade ID'])
-        if sig:
-            return _link(f'https://solscan.io/tx/{sig}', 'tx')
+    if key and not key.startswith('0x'):
+        return _link(f'https://solscan.io/tx/{key}', 'tx') if ch == 'SOL' else '<span class="dim">no&nbsp;tx</span>'
+    h = key if key and HASH_RE.fullmatch(key) else None  # not the whole-ID fallback of tx_key
     if not h:
         return '<span class="dim">no&nbsp;tx</span>'
     if ch == 'HYPE':

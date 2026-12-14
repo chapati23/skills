@@ -32,7 +32,8 @@ leg was imported under a different ID.
 
 The **Börse** column names the import job. The label format is `<chain prefix> <wallet label>`, for
 example `AETH Wallet A`. CoinTracking assigns the prefix, and the prefix names the chain. The wallet
-label tells the account's wallets apart; it does not name a chain.
+label tells the account's wallets apart; it does not name a chain. A label with a chain in square
+brackets, such as `Wallet [base]`, names the chain in the brackets; the scripts read both forms.
 
 | Börse prefix | Chain | Explorer |
 |---|---|---|

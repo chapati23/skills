@@ -27,7 +27,7 @@ from missing_tx_common import (ALIAS_DUP_ACTION, CLASSIFIED_GOOD, TYPE_DIRECTION
                                acquisitions_note, alias_sym, apply_status, close, de_minimis_action, eur_text, ids,
                                keep_best, leg_matches, load_applied, load_ledger, load_missing, load_overrides,
                                native_coins, no_spam_action, pattern_c_actions, print_summary, priced,
-                               same_ticker, seconds, short, tx_hash, variant_action, write_decision)
+                               same_ticker, seconds, short, tx_key, variant_action, write_decision)
 
 DEFAULT_DE_MINIMIS_EUR = 5.0
 FULL_EVIDENCE_EUR = 50.0
@@ -121,7 +121,7 @@ class Classifier:
         # R1: copies of one transaction that are all on the missing list: never delete all of them.
         groups = defaultdict(list)
         for m in self.open_rows():
-            h = tx_hash(m['Trade ID'])
+            h = tx_key(m['Trade ID'])
             if h:
                 groups[(h, m['Börse'], m['Type'], m['_alias'])].append(m)
         for grp in groups.values():
@@ -158,7 +158,7 @@ class Classifier:
         # opposite transfer direction on another wallet. Anything else goes to research.
         self.missing_copies()
         for m in self.open_rows():
-            h = tx_hash(m['Trade ID'])
+            h = tx_key(m['Trade ID'])
             if not h or m['Type'] not in TYPE_DIRECTION:
                 continue
             inward = TYPE_DIRECTION[m['Type']] == 'in'
