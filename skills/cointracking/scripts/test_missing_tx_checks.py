@@ -127,5 +127,122 @@ class MessageTests(unittest.TestCase):
         self.assertIn("'Einzahlung', 'Auszahlung'", msg)
 
 
+HASH_4 = '0x' + 'c1' * 32
+ALIAS_DUP = 'never delete on an alias match'
+NO_SPAM = 'do not mark the ticker as spam'
+
+
+class AliasIdentityTests(unittest.TestCase):
+    """A delete or a plain transfer pair needs the same exact ticker; an alias-only match does not."""
+
+    def copies(self, cur_a, cur_b):
+        tids = (f'{ADDRESS}-{cur_a}-{HASH_4}-D', f'job_{HASH_4}_7')
+        return by_id(run([row(1201, '07.05.2025 13:25:00', 'Deposit', '25', cur_a, '60.00', 'BASE Wallet A', tid=tids[0]),
+                          row(1202, '07.05.2025 13:25:00', 'Deposit', '25', cur_b, '60.00', 'BASE Wallet A',
+                              tid=tids[1])]))
+
+    def test_copies_on_the_list_with_alias_only_tickers_go_to_research(self):
+        d = self.copies('TKO', 'TKO2')
+        for cid, other in (('1201', 'CT 1202 (TKO2)'), ('1202', 'CT 1201 (TKO)')):
+            self.assertTrue(d[cid]['Bucket'].startswith('research-'), d[cid]['Bucket'])
+            self.assertIn(ALIAS_DUP, d[cid]['Proposed action'])
+            self.assertIn(other, d[cid]['Evidence'])
+
+    def test_copies_on_the_list_with_one_ticker_are_still_duplicates(self):
+        d = self.copies('tko', 'TKO')  # the ticker compare ignores letter case
+        self.assertEqual({d['1201']['Bucket'], d['1202']['Bucket']}, {'duplicate-import'})
+        self.assertIn('exactly one of 1201, 1202', d['1201']['Proposed action'])
+
+    def test_same_wallet_ledger_row_with_alias_only_ticker_is_not_deleted(self):
+        # 0.75 WETH received; the ledger holds 0.75 ETH on the same wallet with the same hash.
+        ledger = [ledger_row(f'job_{HASH_4}_1', 'Deposit', 'BASE Wallet A', buy=(0.75, 'ETH'))]
+        rows = [row(1211, '18.02.2025 22:05:00', 'Deposit', '0.75', 'WETH', '1650.00', 'BASE Wallet A',
+                    tid=f'{ADDRESS}-WETH-{HASH_4}-D')]
+        d = by_id(run(rows, ledger))['1211']
+        self.assertTrue(d['Bucket'].startswith('research-'), d['Bucket'])
+        self.assertIn(ALIAS_DUP, d['Proposed action'])
+
+    def test_counterpart_with_alias_only_ticker_gets_the_variant_action(self):
+        # WETH out on another wallet, ETH in: an unwrap, not a plain transfer pair.
+        for out_cur, in_cur, step, conf in (('WETH', 'ETH', 'Swap (steuerfrei)', 'high'),
+                                            ('TKC2', 'TKC', 'verify the contract address first', 'medium')):
+            ledger = [ledger_row(f'{HASH_4}-W', 'Withdrawal', 'ETH Wallet B', sell=(0.75, out_cur))]
+            rows = [row(1221, '18.02.2025 22:05:00', 'Deposit', '0.75', in_cur, '1650.00', 'BASE Wallet A',
+                        tid=f'{ADDRESS}-{in_cur}-{HASH_4}-D')]
+            with self.subTest(out_cur=out_cur):
+                d = by_id(run(rows, ledger))['1221']
+                self.assertEqual(d['Bucket'], 'ticker-variant-pair')
+                self.assertIn(step.lower(), d['Proposed action'].lower())
+                self.assertEqual(d['Confidence'], conf)
+                self.assertEqual(d['Paired with CT ID'], '')
+
+    def treffer(self, w_amt, w_cur, d_amt, d_cur, d_date='26.01.2025 10:25:00'):
+        return by_id(run([row(1231, '26.01.2025 08:10:00', 'Withdrawal', w_amt, w_cur, '45.00', 'ETH Wallet A',
+                              treffer='G9'),
+                          row(1232, d_date, 'Deposit', d_amt, d_cur, '44.95', 'OP Wallet B', treffer='G9')]))
+
+    def test_treffer_pair_with_a_wrap_gets_the_unwrap_step(self):
+        # 1 WETH out, 0.999 ETH in: residual 0.001 (0.1001 %).
+        d = self.treffer('1', 'WETH', '0.999', 'ETH')
+        self.assertEqual(d['1231']['Bucket'], 'ticker-variant-pair')
+        self.assertIn('Swap (steuerfrei)', d['1231']['Proposed action'])
+        self.assertEqual(d['1232']['Paired with CT ID'], '1231')
+
+    def test_treffer_pair_with_a_digit_variant_is_capped(self):
+        # 200 out, 199.6 in: residual 0.4 (0.2004 %), under 0.5 %, but the ticker needs a contract check.
+        d = self.treffer('200', 'TKD', '199.6', 'TKD2')
+        self.assertEqual(d['1231']['Bucket'], 'ticker-variant-pair')
+        self.assertIn('verify the contract address first', d['1231']['Proposed action'].lower())
+        self.assertEqual(d['1231']['Confidence'], 'medium')
+
+    def test_treffer_pair_with_one_ticker_is_still_a_transfer_pair(self):
+        d = self.treffer('200', 'TKG', '199.6', 'TKG', d_date='30.01.2025 19:40:00')
+        self.assertEqual(d['1231']['Bucket'], 'transfer-pair')
+        self.assertEqual(d['1231']['Confidence'], 'high')
+        self.assertIn('Pair legs', d['1231']['Proposed action'])
+
+
+class SpamAcquisitionTests(unittest.TestCase):
+    """Marking a ticker as spam deletes every row of it: never when the book acquired it otherwise."""
+
+    def spam_rows(self, tids=('', '', '')):
+        return [row(n, f'{day}.09.2025 1{day % 10}:05:00', 'Deposit', '333', 'JNKB', '0', 'ETH Wallet A', tid=tid)
+                for (n, day), tid in zip(((1301, 4), (1302, 12), (1303, 27)), tids)]
+
+    def test_other_acquisition_blocks_the_ticker_wide_spam_delete(self):
+        cases = (('Trade', [ledger_row('buy-1', 'Trade', 'ETH Wallet A', buy=(500.0, 'JNKB'), sell=(2000.0, 'EUR'))]),
+                 ('Deposit', [ledger_row('dep-9', 'Deposit', 'OP Wallet B', buy=(40.0, 'JNKB'), buy_val=0.05)]),
+                 ('Trade', [ledger_row('buy-2', 'Trade', 'ETH Wallet A', buy=(500.0, 'JNKB2'), sell=(2000.0, 'EUR'))]))
+        for typ, ledger in cases:
+            with self.subTest(ledger=ledger[0]['tradeid']):
+                d = by_id(run(self.spam_rows(), ledger))
+                self.assertNotIn('spam', {r['Bucket'] for r in d.values()})
+                self.assertIn(NO_SPAM, d['1301']['Proposed action'])
+                self.assertIn(f'{typ} 1', d['1301']['Evidence'])
+
+    def test_group_rows_in_the_ledger_are_not_other_acquisitions(self):
+        # The group's own ledger rows: matched by Trade ID, else by wallet, ticker and amount.
+        tids = ('jnk-1', 'jnk-2', 'jnk-3')
+        for with_tid in (True, False):
+            ledger = [ledger_row(t, 'Deposit', 'ETH Wallet A', buy=(333.0, 'JNKB')) for t in tids]
+            with self.subTest(with_tid=with_tid):
+                d = by_id(run(self.spam_rows(tids if with_tid else ('', '', '')), ledger))
+                self.assertEqual({r['Bucket'] for r in d.values()}, {'spam'})
+                self.assertEqual(d['1301']['Confidence'], 'high')
+
+    def test_de_minimis_offers_no_spam_delete_with_other_acquisitions(self):
+        dust = [row(1311, '21.11.2025 06:50:00', 'Deposit', '12', 'TKZ', '1.00', 'ETH Wallet A')]
+        ledger = [ledger_row('buy-3', 'Trade', 'ETH Wallet A', buy=(300.0, 'TKZ'), sell=(25.0, 'EUR'))]
+        d = by_id(run(dust, ledger))['1311']
+        self.assertEqual(d['Bucket'], 'de-minimis')
+        self.assertIn(NO_SPAM, d['Proposed action'])
+        self.assertNotIn('if clearly junk', d['Proposed action'])
+
+    def test_de_minimis_spam_option_says_it_deletes_every_row(self):
+        d = by_id(run([row(1312, '21.11.2025 06:50:00', 'Deposit', '12', 'TKZ', '1.00', 'ETH Wallet A')]))['1312']
+        self.assertEqual(d['Bucket'], 'de-minimis')
+        self.assertIn('deletes every row of the ticker', d['Proposed action'])
+
+
 if __name__ == '__main__':
     unittest.main()

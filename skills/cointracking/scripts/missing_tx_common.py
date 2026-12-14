@@ -203,6 +203,8 @@ class LedgerIndex:
         self.cur_types = defaultdict(Counter)        # cur -> Counter(type)
         self.cur_disposals = defaultdict(int)        # exact ticker sold or given away
         self.alias_disposals = defaultdict(int)      # the same over the alias symbol (variants, wraps)
+        self.acquisitions = defaultdict(list)        # alias -> rows with the token on the buy side
+        self.tradeids = {t.get('tradeid') for t in ledger if t.get('tradeid')}
         for t in ledger:
             h = tx_hash(t.get('tradeid'))
             if h:
@@ -210,6 +212,7 @@ class LedgerIndex:
             buy, sell = _cur(t.get('buy_cur')), _cur(t.get('sell_cur'))
             if buy:
                 self.cur_types[buy][t.get('type')] += 1
+                self.acquisitions[alias_sym(buy)].append(t)
             # Disposal: the token on the sell side of any row that is not a plain transfer out.
             if sell and t.get('type') not in PLAIN_OUT_TYPES:
                 self.cur_disposals[sell] += 1
@@ -219,6 +222,67 @@ class LedgerIndex:
                 if amt and val and cur and abs(amt) > 1e-9:
                     unit_prices[cur].append(abs(val) / abs(amt))
         self.med_price = {c: sorted(v)[len(v) // 2] for c, v in unit_prices.items() if v}
+
+    def other_acquisitions(self, grp, missing_tids):
+        """Ledger rows that acquire the group's ticker (exact or alias), other than the group's own rows.
+
+        A group row is matched to its ledger copy by Trade ID. A row whose Trade ID is not in the
+        ledger takes one ledger deposit of its exact ticker, wallet and amount that is not on the
+        missing list. Every other acquisition counts, including rows of other missing-list groups.
+        """
+        own = {g['Trade ID'] for g in grp if g['Trade ID']}
+        rows = [t for t in self.acquisitions.get(grp[0]['_alias'], []) if t.get('tradeid') not in own]
+        for g in grp:
+            if g['Trade ID'] and g['Trade ID'] in self.tradeids:
+                continue
+            twin = next((t for t in rows if TYPE_DIRECTION.get(t.get('type')) == 'in'
+                         and t.get('tradeid') not in missing_tids and t.get('exchange') == g['Börse']
+                         and same_ticker(t, 'buy', g) and leg_matches(t, 'buy', g)), None)
+            if twin is not None:
+                rows.remove(twin)
+        return rows
+
+
+def acquisitions_note(cur, others):
+    types = Counter(str(t.get('type')) for t in others)
+    return (f"other acquisitions of {cur} (exact or alias) in the ledger: {len(others)} "
+            f"({', '.join(f'{k} {n}' for k, n in types.most_common())})")
+
+
+VARIANT_ACTION = ('Explorer work (Phase 2): possible ticker variant; verify the contract '
+                  '(references/chains.md), then relabel; never delete')
+ALIAS_DUP_ACTION = ('Explorer work (Phase 2): possible ticker variant or two real receipts: verify the contract '
+                    'address (references/chains.md); never delete on an alias match')
+
+
+def no_spam_action(cur):
+    return (f'the book holds other acquisitions of {cur}: do not mark the ticker as spam (that deletes every '
+            'row of it); delete only individually verified dust rows')
+
+
+def de_minimis_action(m, alias, others):
+    """Action for a row under the de-minimis value; Als Spam markieren only without other acquisitions."""
+    if m['Type'] != 'Deposit':
+        return 'Sonstige Gebühr or leave; value immaterial'
+    if alias:
+        return f'Airdrop (steuerfrei) (has {alias} later disposals — keep, do NOT delete)'
+    act = 'Airdrop (steuerfrei), comment "Airdrop ohne Gegenleistung"; '
+    if others:
+        return act + no_spam_action(m['Cur.'])
+    return act + ('if clearly junk, Als Spam markieren (that deletes every row of the ticker; the book holds no '
+                  'other acquisition of it; backup first)')
+
+
+def pattern_c_actions(w):
+    """Swap-and-bridge actions (Pattern C): the withdrawal's and the arrival deposit's."""
+    w_act = (f"Pattern C (references/transfer-patterns.md): edit this withdrawal into a Trade (sell "
+             f"{w['Amount'].lstrip('+-')} {w['Cur.']}, buy the gross swap output from explorer evidence; keep "
+             f"its timestamp and network fee), not a second row: a kept withdrawal plus a Trade debits "
+             f"{w['Cur.']} twice. Then insert the bridge-out withdrawal of the bridged asset one second "
+             f"later (gross amount, bridge fee in the fee field, trade group Bridge, on {w['Börse']}).")
+    d_act = (f"Keep this arrival deposit: it pairs with the bridge-out inserted for CT {w['CT ID']} "
+             f"(Pattern C, references/transfer-patterns.md)")
+    return w_act, d_act
 
 
 def load_overrides(path):
@@ -248,10 +312,16 @@ def close(a, b, bound=0.005):
 
 
 def leg_matches(t, side, m):
+    """The ledger row's side carries the row's alias ticker and amount (within 0.5 %)."""
     amt, cur = lnum(t.get(f'{side}_amount')), t.get(f'{side}_cur')
     if amt is None or not isinstance(cur, str) or cur in ('', 'null') or alias_sym(cur) != m['_alias']:
         return False
     return close(abs(amt), m['_amt'])
+
+
+def same_ticker(t, side, m):
+    """The ledger row's side carries the row's exact ticker (letter case ignored), not only its alias."""
+    return (_cur(t.get(f'{side}_cur')) or '').upper() == m['Cur.'].upper()
 
 
 def short(t):

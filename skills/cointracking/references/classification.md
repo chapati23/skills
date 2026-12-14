@@ -93,7 +93,7 @@ Spam signs:
 
 Prefer `Tools -> Spam Center` or `Transactions -> Mark as Spam` so the token does not re-import.
 
-Before any delete, search the ticker across all transactions for a later disposal. If the token was ever sold or swapped, keep the receipt (as Airdrop (steuerfrei) in a German account); deleting it leaves the disposal without a cost basis. Marking a token as spam offers to delete every row of that ticker in one step, so create a backup and get confirmation first.
+Before any delete, search the ticker across all transactions for a later disposal. If the token was ever sold or swapped, keep the receipt (as Airdrop (steuerfrei) in a German account); deleting it leaves the disposal without a cost basis. The same holds when the book has a purchase or another real acquisition of the ticker: then delete only the verified spam rows. Marking a token as spam offers to delete every row of that ticker in one step, so create a backup and get confirmation first.
 
 ## CoinTracking UI Search Constraints
 

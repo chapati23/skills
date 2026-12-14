@@ -209,7 +209,7 @@ For the exact on-chain balance or state at a block or date, use the `onchain-rec
 | Lost, stolen or hacked funds | **Gestohlen / Gehackt / Betrug** or **Verlust** | Escalate the treatment to the user. |
 | Real asset arriving as new money, origin untraceable, small | **Einnahme** (income) | Conservative: a little tax rather than an untraceable basis. |
 | Both legs exist | Do not reclassify; fix the labelling | See step 3 and `references/transfer-patterns.md`. |
-| Confirmed spam token or NFT, worthless, **and never sold** | **Als Spam markieren**, then delete | Nothing tax-relevant happened, so the honest record is no record. |
+| Confirmed spam token or NFT, worthless, **never sold, and with no other acquisition in the book** | **Als Spam markieren**, then delete | Nothing tax-relevant happened, so the honest record is no record. |
 | Material amount, origin unknown | Leave it, flag it, add a comment | Say what you tried. A confident wrong answer is worse than an open item. |
 
 **Convert to a Trade only for a verified swap.** A same-wallet withdrawal and deposit in different
@@ -226,8 +226,9 @@ book it as a tax-free airdrop".
 
 **Als Spam markieren is also the bulk-delete path.** After the mark, CoinTracking offers to delete
 every row of the ticker in one click (prompt text in `references/ui-map.md`), so do not edit spam
-rows one by one. Run the disposal check on the ticker first. This is a destructive bulk edit: create
-a backup and get the approval in step 6 before you confirm it.
+rows one by one. Run the disposal check on the ticker first, and do not mark a ticker whose other
+rows include a purchase or another real acquisition: delete only the verified spam rows with
+**Löschen**. This is a destructive bulk edit: create a backup and get the approval in step 6 first.
 
 ### Why the tax-free airdrop type matters
 

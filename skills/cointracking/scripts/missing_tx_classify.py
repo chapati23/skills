@@ -23,18 +23,17 @@ from collections import Counter, defaultdict
 from datetime import timedelta
 
 from missing_tx_common import BUCKET_ORDER  # noqa: F401 (re-exported for callers and tests)
-from missing_tx_common import (CLASSIFIED_GOOD, TYPE_DIRECTION, LedgerIndex, alias_sym, apply_status, close,
-                               eur_text, ids, keep_best, leg_matches, load_applied, load_ledger, load_missing,
-                               load_overrides, native_coins, print_summary, priced, seconds, short,
-                               tx_hash, variant_action, write_decision)
+from missing_tx_common import (ALIAS_DUP_ACTION, CLASSIFIED_GOOD, TYPE_DIRECTION, VARIANT_ACTION, LedgerIndex,
+                               acquisitions_note, alias_sym, apply_status, close, de_minimis_action, eur_text, ids,
+                               keep_best, leg_matches, load_applied, load_ledger, load_missing, load_overrides,
+                               native_coins, no_spam_action, pattern_c_actions, print_summary, priced,
+                               same_ticker, seconds, short, tx_hash, variant_action, write_decision)
 
 DEFAULT_DE_MINIMIS_EUR = 5.0
 FULL_EVIDENCE_EUR = 50.0
 WINDOW = (-24 * 3600, 48 * 3600)   # deposit time minus withdrawal time, in seconds
 NEAR_BOUND = 0.02                  # residual bound of the near-match and Treffer checks
 
-VARIANT_ACTION = ('Explorer work (Phase 2): possible ticker variant; verify the contract '
-                  '(references/chains.md), then relabel; never delete')
 
 
 class Classifier:
@@ -133,13 +132,26 @@ class Classifier:
                     cluster.append(m)
                     continue
                 if len(cluster) > 1:
-                    word = 'exactly one of' if len(cluster) == 2 else 'all but one of'
-                    act = f"Delete {word} {ids(cluster)}; keep the automatic job's row (compare Importiert von)"
-                    for c in cluster:
-                        others = ids(x for x in cluster if x is not c)
-                        self.mark(c, 'duplicate-import', act, f'same tx hash, wallet, ticker and amount as CT {others}, '
-                                  'which is also on the missing list', 'medium')
+                    self.mark_copies(cluster)
                 cluster = [m]
+
+    def mark_copies(self, cluster):
+        # Only copies with the same exact ticker are duplicates; an alias-only match can be a
+        # ticker variant or two real receipts in one transaction.
+        by_cur = defaultdict(list)
+        for c in cluster:
+            by_cur[c['Cur.'].upper()].append(c)
+        for same in (s for s in by_cur.values() if len(s) > 1):
+            word = 'exactly one of' if len(same) == 2 else 'all but one of'
+            act = f"Delete {word} {ids(same)}; keep the automatic job's row (compare Importiert von)"
+            for c in same:
+                others = ids(x for x in same if x is not c)
+                self.mark(c, 'duplicate-import', act, f'same tx hash, wallet, ticker and amount as CT {others}, '
+                          'which is also on the missing list', 'medium')
+        for c in (c for c in cluster if not c['_bucket']):
+            others = ', '.join(f"CT {x['CT ID']} ({x['Cur.']})" for x in cluster if x is not c)
+            self.research(c, f"same tx hash, wallet, type and amount as {others}, alias ticker only",
+                          action=ALIAS_DUP_ACTION)
 
     def duplicates(self):
         # Same on-chain hash. A duplicate is the same type on the same wallet; a counterpart is the
@@ -150,25 +162,29 @@ class Classifier:
             if not h or m['Type'] not in TYPE_DIRECTION:
                 continue
             inward = TYPE_DIRECTION[m['Type']] == 'in'
-            same_type, other_type, other_wallet, counterparts = [], [], [], []
+            own, opp = ('buy', 'sell') if inward else ('sell', 'buy')
+            same_type, variants, other_type, other_wallet, counterparts, variant_cps = [], [], [], [], [], []
             for t in self.ix.by_hash.get(h, []):
                 if t.get('tradeid') in self.missing_tids:
                     continue  # rows on the missing list are matched by the other checks
                 here = t.get('exchange') == m['Börse']
-                if leg_matches(t, 'buy' if inward else 'sell', m):
+                if leg_matches(t, own, m):
                     if not here:
                         other_wallet.append(t)
                     elif TYPE_DIRECTION.get(t.get('type')) == TYPE_DIRECTION[m['Type']]:
-                        same_type.append(t)
+                        (same_type if same_ticker(t, own, m) else variants).append(t)
                     else:
                         other_type.append(t)
                 elif (not here and TYPE_DIRECTION.get(t.get('type')) == ('out' if inward else 'in')
-                      and leg_matches(t, 'sell' if inward else 'buy', m)):
-                    counterparts.append(t)
+                      and leg_matches(t, opp, m)):
+                    (counterparts if same_ticker(t, opp, m) else variant_cps).append(t)
             if same_type:
                 ev = '; '.join(f"dup ledger row {short(t)}" for t in same_type[:2])
                 self.mark(m, 'duplicate-import', 'Delete redundant row (check Importiert von in UI: keep job_*)',
                           f'same tx hash, type, wallet, ticker and amount in the ledger; {ev}', 'high')
+            elif variants:
+                self.research(m, f"same tx hash, type, wallet and amount in the ledger under {variants[0].get(own + '_cur')}, "
+                                 f'alias ticker only: {short(variants[0])}', action=ALIAS_DUP_ACTION)
             elif len(counterparts) == 1:
                 self.mark(m, 'transfer-pair', 'Counterpart exists on the other wallet — pair the legs '
                           '(timestamp/exchange kept them apart)',
@@ -177,6 +193,15 @@ class Classifier:
                 self.mark(m, 'transfer-pair', 'Several possible counterparts on other wallets — pick one on the '
                           'explorer, then pair the legs', 'competing ledger rows: '
                           + '; '.join(short(t) for t in counterparts[:3]), 'medium')
+            elif len(variant_cps) == 1:
+                t = variant_cps[0]
+                other = {'Cur.': t.get(opp + '_cur')}
+                act, capped = variant_action(*((other, m) if inward else (m, other)))
+                self.mark(m, 'ticker-variant-pair', act, f"opposite leg with the same tx hash and amount under "
+                          f"{other['Cur.']}, alias ticker only: {short(t)}", 'medium' if capped else 'high')
+            elif variant_cps:
+                self.research(m, 'several opposite legs with the same tx hash under other tickers: '
+                              + '; '.join(short(t) for t in variant_cps[:3]), action=VARIANT_ACTION)
             elif other_type:
                 self.research(m, f'the same wallet has a {other_type[0].get("type")} row with the same hash and '
                                  f'amount ({short(other_type[0])}): likely the swap itself, not a duplicate to delete')
@@ -293,8 +318,16 @@ class Classifier:
                 for x in (w, d):
                     x['_notes'].append(f'{ev}: not paired (ticker or residual differs)')
             else:
-                self.mark_pair(w, d, 'transfer-pair', 'Pair legs: fix ticker/timestamp so matcher links them (see evidence)',
-                               ev, 'high' if rel < 0.005 else 'medium')
+                self.mark_alias_pair(w, d, 'Pair legs: fix the timestamp so the matcher links them (see evidence)',
+                                     ev, 'high' if rel < 0.005 else 'medium')
+
+    def mark_alias_pair(self, w, d, action, ev, conf):
+        """Pair two legs with one alias ticker: a plain transfer pair only when the tickers are equal."""
+        if d['Cur.'] == w['Cur.']:
+            self.mark_pair(w, d, 'transfer-pair', action, ev, conf)
+            return
+        act, capped = variant_action(w, d)
+        self.mark_pair(w, d, 'ticker-variant-pair', act, ev, 'medium' if capped else conf)
 
     def near_pairs(self):
         # Generic all-pairs fee-difference scan over the alias ticker, window -24 h / +48 h.
@@ -307,11 +340,7 @@ class Classifier:
         for w, d, rel in pairs:
             conf = 'high' if rel < 0.003 else 'medium'
             ev = f"withdrawal-fee vs deposit residual {rel*100:.4f}%; Δt {timedelta(seconds=seconds(w, d))}; {w['Börse']} → {d['Börse']}"
-            if d['Cur.'] == w['Cur.']:
-                self.mark_pair(w, d, 'transfer-pair', 'Pair legs: timestamps/exchanges kept them apart', ev, conf)
-                continue
-            act, capped = variant_action(w, d)
-            self.mark_pair(w, d, 'ticker-variant-pair', act, ev, 'medium' if capped else conf)
+            self.mark_alias_pair(w, d, 'Pair legs: timestamps/exchanges kept them apart', ev, conf)
         self.settle('near match', ties, same_wallet)
 
     def swap_and_bridge(self):
@@ -335,13 +364,7 @@ class Classifier:
             d = ds[0]
             ev = (f"cross-chain orphan pair: {w['Cur.']} out of {w['Börse']}, {d['Cur.']} into {d['Börse']} "
                   f"{timedelta(seconds=seconds(w, d))} later")
-            w_act = (f"Pattern C (references/transfer-patterns.md): edit this withdrawal into a Trade (sell "
-                     f"{w['Amount'].lstrip('+-')} {w['Cur.']}, buy the gross swap output from explorer evidence; keep "
-                     f"its timestamp and network fee), not a second row: a kept withdrawal plus a Trade debits "
-                     f"{w['Cur.']} twice. Then insert the bridge-out withdrawal of the bridged asset one second "
-                     f"later (gross amount, bridge fee in the fee field, trade group Bridge, on {w['Börse']}).")
-            d_act = (f"Keep this arrival deposit: it pairs with the bridge-out inserted for CT {w['CT ID']} "
-                     f"(Pattern C, references/transfer-patterns.md)")
+            w_act, d_act = pattern_c_actions(w)
             self.mark_pair(w, d, 'swap-and-bridge', w_act, ev, 'medium', d_act)
 
     def siblings(self):
@@ -378,9 +401,14 @@ class Classifier:
             would = worthless and (repeated or nft_like or (len(grp) >= 2 and only_deposits))
             ev = (f"{len(grp)} deposits of {cur}, every value known and below EUR 0.01: {worthless}, "
                   f"disposals in ledger: {exact} (alias {alias}), repeated identical: {repeated}")
-            if would and alias == 0:
+            others = self.ix.other_acquisitions(grp, self.missing_tids) if would and alias == 0 else []
+            if others:
                 for g in grp:
-                    self.mark(g, 'spam', 'Als Spam markieren → confirm bulk delete (never sold)', ev, 'high')
+                    self.research(g, ev, acquisitions_note(cur, others), action=no_spam_action(cur))
+            elif would and alias == 0:
+                for g in grp:
+                    self.mark(g, 'spam', 'Als Spam markieren → confirm bulk delete (never sold, no other '
+                              'acquisition of the ticker; backup first)', ev, 'high')
             elif would and exact == 0:
                 for g in grp:
                     self.research(g, ev, f'disposals only under a variant of {cur}', action=VARIANT_ACTION)
@@ -409,13 +437,12 @@ class Classifier:
             if m['Type'] == 'Deposit' and alias and not exact:
                 self.research(m, f'disposals only under a variant of {m["Cur."]}', action=VARIANT_ACTION)
                 continue
-            if m['Type'] == 'Deposit' and alias == 0:
-                act = 'Airdrop (steuerfrei), comment "Airdrop ohne Gegenleistung" — or spam-delete if clearly junk'
-            elif m['Type'] == 'Deposit':
-                act = f'Airdrop (steuerfrei) (has {alias} later disposals — keep, do NOT delete)'
-            else:
-                act = 'Sonstige Gebühr or leave; value immaterial'
-            self.mark(m, 'de-minimis', act, f"EUR {m['_eur']:.2f} at tx date < {limit:g}; disposals: {alias}", 'medium')
+            others = self.ix.other_acquisitions([m], self.missing_tids) if m['Type'] == 'Deposit' and not alias else []
+            if others:
+                m['_notes'].append(acquisitions_note(m['Cur.'], others))
+            self.mark(m, 'de-minimis', de_minimis_action(m, alias, others),
+                      '; '.join([f"EUR {m['_eur']:.2f} at tx date < {limit:g}; disposals: {alias}", *m['_notes']]),
+                      'medium')
 
     def residual(self):
         for m in self.open_rows():

@@ -268,7 +268,7 @@ Search the ticker across all transactions. **If the token was ever sold or swapp
 
 If the search is empty, nothing tax-relevant happened. Use **Als Spam markieren** in the edit dialog, then **Löschen**. The row leaves the report and the token stops cluttering the portfolio.
 
-**Als Spam markieren is also a bulk delete.** After the mark, CoinTracking states how many transactions the token has and offers to delete all of them in one step. So run the disposal check on the *ticker*, not on the one row, because the deletion takes every row of that ticker. Take a backup before you confirm, and name the ticker and each affected row (trade ID, date, amount, Börse, **Importiert von**) in the approval request.
+**Als Spam markieren is also a bulk delete.** After the mark, CoinTracking states how many transactions the token has and offers to delete all of them in one step. So run the disposal check on the *ticker*, not on the one row, because the deletion takes every row of that ticker. If the ticker's other rows include a purchase or another real acquisition, do not mark it as spam: delete only the verified spam rows with **Löschen**. Take a backup before you confirm, and name the ticker and each affected row (trade ID, date, amount, Börse, **Importiert von**) in the approval request.
 
 The spam button is rendered per chain and does not always appear on the first page load. **Reload the page** before you conclude that a chain does not support it. After a delete, CoinTracking recalculates ("Berechne neue Trades / Berechne die Trading Bilanz"). Let it finish before you judge whether the report changed.
 

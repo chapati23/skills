@@ -161,6 +161,8 @@ open a dialog, and do dialog work in the gaps between automatic import runs.
 - **Before you mark or delete, check for a later disposal.** Search the ticker across all
   transactions. If the token was ever sold or swapped, the receipt must stay: a delete leaves the
   disposal with no acquisition and breaks the cost basis. Delete only when the search is empty.
+  If the same search shows a purchase or another real acquisition of the ticker, do not mark the
+  ticker as spam: select the verified spam rows and use **Löschen**.
 - Because the confirmation deletes all rows of the ticker, it is a destructive bulk edit: create a
   backup first and get an explicit confirmation that names the ticker and each affected row by
   trade ID plus import source.
