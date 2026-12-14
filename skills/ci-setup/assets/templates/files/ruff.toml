@@ -1,0 +1,16 @@
+# Seeded by ci-setup __SKILL_VERSION__ on __GENERATED_DATE__. This file now belongs to the repo.
+# ruff reads this file before a [tool.ruff] table in pyproject.toml. `mise run lint` runs
+# `ruff format --check` and `ruff check` with it.
+
+[lint]
+# E and F: pycodestyle errors and pyflakes. I: import order. B: bugbear. UP: pyupgrade.
+# ASYNC: async pitfalls. S: security checks (the bandit rules). RUF: ruff's own rules.
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "RUF"]
+# ruff format wraps long lines where it can. A line that it cannot wrap must not fail lint.
+ignore = ["E501"]
+
+[lint.per-file-ignores]
+# pytest tests use assert.
+"tests/**" = ["S101"]
+"**/test_*.py" = ["S101"]
+"**/conftest.py" = ["S101"]

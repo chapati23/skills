@@ -19,19 +19,23 @@ This file holds the steps of SKILL.md phase 4 ("4. Generate").
    required"). Upgrade mise the way it was installed (for example
    `brew upgrade mise`); `mise self-update` is off in package-manager installs.
 3. When the report has `dormant_stack: true` (an empty repo with a Declared
-   stack: no `package.json` yet), `dev_dependencies` is empty. Install nothing
-   and create no `package.json`: the Classifier keeps the stack jobs off until
-   the user adds the stack files, and a `package.json` made here would turn
-   them on for a repo with no code. Otherwise, when `dev_dependencies` is not
-   empty, add each entry as an exact
+   stack: no `package.json` or `pyproject.toml` yet), `dev_dependencies` is
+   empty. Install nothing and create no `package.json` or `pyproject.toml`:
+   the Classifier keeps the stack jobs off until the user adds the stack files,
+   and a manifest made here would turn them on for a repo with no code.
+   Otherwise, when `dev_dependencies` is not empty, add each entry as an exact
    devDependency with the detected package manager. List the entries with
-   `jq -r '.dev_dependencies[] | "\(.name)@\(.version)"' <report>`.
+   `jq -r '.dev_dependencies[] | "\(.name)@\(.version)"' <report>`
+   (Python: `jq -r '.dev_dependencies[] | "\(.name)==\(.version)"' <report>`).
    ```
    mise exec -- pnpm add --save-dev --save-exact <name>@<version> ...
    mise exec -- npm install --save-dev --save-exact <name>@<version> ...
+   mise exec -- uv add --dev <name>==<version> ...
    ```
-   Use the first line for pnpm and the second for npm. The frozen install in
-   CI needs the updated `package.json` and lockfile.
+   Use the first line for pnpm, the second for npm and the third for a Python
+   repo. `uv add --dev` adds each tool to the `dev` dependency group of
+   `pyproject.toml` and updates `uv.lock`. The frozen or locked install in CI
+   needs the updated manifest and lockfile.
 4. Write `mise.lock` for the CI platform and the local platform (for example
    `macos-arm64`). It pins the exact release and checksum of each tool.
    ```

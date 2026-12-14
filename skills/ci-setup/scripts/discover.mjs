@@ -353,6 +353,44 @@ function llmSignal(root, files, deps) {
   return false;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Python facts (references/python.md)
+
+// The first root lockfile names the manager. This version renders Python CI for uv only.
+const PY_LOCKFILES = [['uv.lock', 'uv'], ['poetry.lock', 'poetry'], ['pdm.lock', 'pdm'], ['Pipfile.lock', 'pipenv']];
+
+// Type checkers that render keeps when the repo configures one, in this order: a root config
+// file, or a [tool.<name>] table in pyproject.toml (mypy also reads [mypy] in setup.cfg).
+const TYPE_CHECKERS = [
+  ['mypy', ['mypy.ini', '.mypy.ini']],
+  ['pyright', ['pyrightconfig.json']],
+  ['pyrefly', ['pyrefly.toml']],
+];
+
+const hasToolTable = (text, name) => new RegExp(`^\\s*\\[\\[?tool\\.${name}[\\].]`, 'm').test(text);
+
+function pythonFacts(root, files, warnings) {
+  const pyproject = files.includes('pyproject.toml') ? readText(root, 'pyproject.toml') || '' : '';
+  const setupCfg = files.includes('setup.cfg') ? readText(root, 'setup.cfg') || '' : '';
+  const locks = PY_LOCKFILES.filter(([f]) => files.includes(f));
+  if (locks.length > 1) {
+    warnings.push(`several Python lockfiles: ${locks.map(([f]) => f).join(', ')}; ask which manager to keep`);
+  }
+  const configured = TYPE_CHECKERS.filter(([name, configs]) => configs.some((c) => files.includes(c))
+    || hasToolTable(pyproject, name) || (name === 'mypy' && /^\s*\[mypy\]/m.test(setupCfg)))
+    .map(([name]) => name);
+  if (configured.length > 1) {
+    warnings.push(`several type checkers are configured: ${configured.join(', ')}; the typecheck task runs ${configured[0]} only`);
+  }
+  return {
+    python_manager: locks.length > 0 ? locks[0][1] : 'uv',
+    python_lockfile: locks.length > 0 ? locks[0][0] : null,
+    typecheck: configured[0] ?? null,
+    // A uv workspace: the install task syncs every member (--all-packages).
+    uv_workspace: hasToolTable(pyproject, 'uv\\.workspace'),
+  };
+}
+
 function languagesOf(files, code) {
   const langs = new Set(code);
   if (files.some(isMarkdown)) langs.add('markdown');
@@ -364,12 +402,18 @@ export function extractFacts(root, tree, detected, warnings, declaredStack = [])
   const { files, packageJson: pkg } = tree;
   const deps = allDeps(pkg);
   const isTs = detected.code.includes('typescript') || declaredStack.includes('typescript');
+  const isPy = detected.code.includes('python') || declaredStack.includes('python');
   const pm = isTs ? packageManager(pkg, files, warnings) : { package_manager: null, lockfile: null };
+  const { uv_workspace: uvWorkspace = false, ...py } = isPy
+    ? pythonFacts(root, files, warnings) : { python_manager: null, python_lockfile: null, typecheck: null };
+  // A Python repo always gets ruff and pytest (pytest also runs unittest test cases).
+  const pyOnly = isPy && !isTs;
   const fw = frameworks(deps, files);
   return {
     ...pm,
-    lint: lintTool(deps, files),
-    tests: testRunner(deps, files),
+    ...py,
+    lint: pyOnly ? 'ruff' : lintTool(deps, files),
+    tests: pyOnly ? 'pytest' : testRunner(deps, files),
     e2e: e2eTool(deps, files),
     ui: hasUi(fw, files),
     languages: languagesOf(files, detected.code),
@@ -380,7 +424,7 @@ export function extractFacts(root, tree, detected, warnings, declaredStack = [])
     frameworks: fw,
     has_shell: files.some(isShell),
     skills: files.filter((f) => baseName(f) === 'SKILL.md'),
-    workspace: files.includes('pnpm-workspace.yaml') || Boolean(pkg && pkg.workspaces),
+    workspace: files.includes('pnpm-workspace.yaml') || Boolean(pkg && pkg.workspaces) || uvWorkspace,
     integration_tests: files.some((f) => f.startsWith('tests/integration/') || /\.int\.test\.[cm]?[jt]sx?$/.test(f)),
     renovate: files.some((f) => /^(renovate\.json5?|\.renovaterc(\.json5?)?|\.github\/renovate\.json5?)$/.test(f)),
   };
@@ -444,7 +488,7 @@ export function classifyWorkflows(root, files, warnings = [], manifest = readMan
 // Declared stack, Agent account, stop rules
 
 const DECLARABLE = ['typescript', 'docs', 'python', 'rust'];
-const DECLARED_UNSUPPORTED = ['python', 'rust'];
+const DECLARED_UNSUPPORTED = ['rust'];
 const DOCS_FALLBACK_HINT = 'To build CI for the docs, shell, skill and workflow files only, run discover again with --declared docs. That CI does not lint, type-check or test the code.';
 
 export function parseDeclared(value) {
@@ -516,11 +560,29 @@ function stopFor({ facts, workflows, supported, reason, tree, docsFallback = fal
 
 const RENDERED_MANAGERS = ['pnpm', 'npm'];
 
-function supportFor(shape, declared, detected, { files = [], packageManager = null } = {}) {
+// Why a Python repo cannot get CI in this version, or null. CI installs with uv sync --locked,
+// so the repo needs a root pyproject.toml and a committed uv.lock, and no other manager.
+function pythonSupport(files, manager) {
+  if (!files.includes('pyproject.toml')) {
+    return 'A Python repo needs a root pyproject.toml. Add one (for example with uv init), then run ci-setup again.';
+  }
+  if (manager && manager !== 'uv') {
+    return `The repo uses the ${manager} package manager. This version builds Python CI for uv only.`;
+  }
+  if (!files.includes('uv.lock')) {
+    return 'A Python repo needs a committed uv.lock, because CI installs with uv sync --locked. Run uv lock, commit uv.lock, then run ci-setup again.';
+  }
+  return null;
+}
+
+function supportFor(shape, declared, detected, { files = [], packageManager = null, pythonManager = null } = {}) {
   if (shape === 'empty') {
     const bad = declared.filter((d) => DECLARED_UNSUPPORTED.includes(d));
     if (bad.length > 0) {
-      return { supported: false, reason: `The Declared stack includes ${bad.join(', ')}. This version builds CI for typescript and docs only; ${bad.join(' and ')} follow in a later change.` };
+      return { supported: false, reason: `The Declared stack includes ${bad.join(', ')}. This version builds CI for typescript, python and docs only; ${bad.join(' and ')} follow in a later change.` };
+    }
+    if (declared.includes('typescript') && declared.includes('python')) {
+      return { supported: false, reason: 'The Declared stack holds typescript and python. This version does not build polyglot CI. Declare one of them.' };
     }
     return { supported: true, reason: null };
   }
@@ -532,14 +594,18 @@ function supportFor(shape, declared, detected, { files = [], packageManager = nu
   if (shape === 'typescript' && packageManager && !RENDERED_MANAGERS.includes(packageManager)) {
     return { supported: false, reason: `The repo uses the ${packageManager} package manager. This version builds TypeScript CI for ${RENDERED_MANAGERS.join(' and ')} only.` };
   }
+  if (shape === 'python') {
+    const python = pythonSupport(files, pythonManager);
+    if (python) return { supported: false, reason: python };
+  }
   if (SUPPORTED_SHAPES.includes(shape)) return { supported: true, reason: null };
   if (shape === 'polyglot') {
     return { supported: false, reason: `The repo holds several code stacks (${detected.code.join(', ')}). This version does not build polyglot CI.` };
   }
   if (shape === 'other') {
-    return { supported: false, reason: 'The repo holds no stack that this version covers (typescript, docs-repo).' };
+    return { supported: false, reason: 'The repo holds no stack that this version covers (typescript, python, docs-repo).' };
   }
-  return { supported: false, reason: `The ${shape} shape is in the v1 scope but ships in a later change. This version builds CI for typescript and docs-repo only.` };
+  return { supported: false, reason: `The ${shape} shape is in the v1 scope but ships in a later change. This version builds CI for typescript, python and docs-repo only.` };
 }
 
 // `scan` passes options to scanTree (tests lower maxFiles and maxGitFiles). When the scan is
@@ -581,7 +647,7 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
   let extracted = extractFacts(root, tree, found, foundWarnings, declaredStack);
   let { supported, reason } = tree.truncated
     ? { supported: false, reason: truncatedStop(tree).message }
-    : supportFor(shape, declaredStack, found, { files: tree.files, packageManager: extracted.package_manager });
+    : supportFor(shape, declaredStack, found, { files: tree.files, packageManager: extracted.package_manager, pythonManager: extracted.python_manager });
   // A repo that is not empty, with code that this version cannot build CI for. Not for a
   // repo that an earlier run set up with another stack: nothing migrates its seeded mise.toml
   // or retires the owned workflows that docs-repo lacks (nightly.yml).
@@ -655,7 +721,7 @@ Reads the repo tree and the GitHub API facts and writes discovery.json.
 --facts FILE      offline API facts (facts.json)
 --online          read the facts through gh; needs --repo
 --facts-out FILE  also write the facts that --online read
---declared LIST   Declared stack for an empty repo: typescript, docs, python, rust.
+--declared LIST   Declared stack for an empty repo: typescript, docs, python, rust (rust stops).
                   For a repo with code that this version cannot build CI for, only
                   "docs": it builds the docs-repo stack, and no job checks the code.
 Exit: 0 ok, 1 failed, 2 bad usage, 3 a stop rule matched.`;

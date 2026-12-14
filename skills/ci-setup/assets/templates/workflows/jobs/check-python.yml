@@ -1,0 +1,30 @@
+check:
+  name: check
+  runs-on: __RUNNER_HEAVY__
+  timeout-minutes: __TIMEOUT_CHECK__
+  permissions:
+    contents: read
+  __JOB_ENV__
+  outputs:
+    code: ${{ steps.flags.outputs.code }}
+    e2e: ${{ steps.flags.outputs.e2e }}
+    docs: ${{ steps.flags.outputs.docs }}
+    workflows: ${{ steps.flags.outputs.workflows }}
+    deps: ${{ steps.flags.outputs.deps }}
+  steps:
+    __STEP_CHECKOUT_FULL__
+    __STEP_FLAGS__
+    __STEP_CACHE_RESTORE__
+    __STEP_MISE__
+    __STEP_LOCK_EXTENSION__
+    - name: check:base (secrets, docs lint, workflow lint)
+      env:
+        SCAN_BASE: ${{ steps.flags.outputs.base }}
+      run: mise run check:base
+    - name: check:stack (install, ruff, typecheck, unit, integration, test baseline)
+      if: ${{ !cancelled() && steps.flags.outputs.code == 'true' }}
+      run: mise run check:stack
+    - name: dependency audit
+      if: ${{ !cancelled() && steps.flags.outputs.deps == 'true' }}
+      run: mise run audit
+    __STEP_CACHE_SAVE__

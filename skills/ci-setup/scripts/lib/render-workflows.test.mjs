@@ -39,6 +39,8 @@ const CASES = [
   ['typescript', 'private-compact'],
   ['docs-repo', 'public-parallel'],
   ['docs-repo', 'private-compact'],
+  ['python', 'public-parallel'],
+  ['python', 'private-compact'],
 ];
 
 function render(d, pinning = 'lockfile') {
@@ -64,7 +66,7 @@ for (const [shape, layout] of CASES) {
         const want = id === 'classify' ? 'ubuntu-slim' : id === 'ci-ok' ? 'ubuntu-latest' : 'ubuntu-24.04';
         assert.equal(job['runs-on'], want, id);
       }
-      assert.equal(r.files.has(NIGHTLY_PATH), shape === 'typescript');
+      assert.equal(r.files.has(NIGHTLY_PATH), shape !== 'docs-repo');
       const { errors } = checkInvariants({ files: r.files, discovery: d, options: { pinning } });
       assert.deepEqual(errors, []);
       const listed = r.jobs.list.filter((j) => j.workflow === CI_PATH);
@@ -85,6 +87,8 @@ test('ci-ok flag map is built from the job list', () => {
     'typescript private-compact': '{"e2e": "e2e"}',
     'docs-repo public-parallel': '{"workflows": "workflows"}',
     'docs-repo private-compact': '{}',
+    'python public-parallel': '{"test": "code", "workflows": "workflows"}',
+    'python private-compact': '{}',
   });
 });
 
@@ -95,6 +99,8 @@ test('per-event job counts follow report section 2.6', () => {
     'typescript private-compact': { docs_only: 2, source: 3, push: 3, nightly: 3 },
     'docs-repo public-parallel': { docs_only: 3, source: 3, push: 4, nightly: 0 },
     'docs-repo private-compact': { docs_only: 2, source: 2, push: 2, nightly: 0 },
+    'python public-parallel': { docs_only: 3, source: 4, push: 5, nightly: 2 },
+    'python private-compact': { docs_only: 2, source: 2, push: 2, nightly: 2 },
   });
 });
 
@@ -150,7 +156,41 @@ test('options.declared_stack overrides discovery and an empty repo without one t
   assert.throws(() => render(d), /needs a Declared stack/);
   const r = renderWorkflows({ discovery: d, versions: VERSIONS, options: { declared_stack: ['docs'] } });
   assert.equal(r.jobs.stack, 'docs-repo');
-  assert.throws(() => render({ ...d, declared_stack: ['python'] }), /not supported/);
+  assert.throws(() => render({ ...d, declared_stack: ['rust'] }), /not supported/);
+  assert.throws(() => render({ ...d, declared_stack: ['typescript', 'python'] }), /not supported/);
+  const py = renderWorkflows({ discovery: d, versions: VERSIONS, options: { declared_stack: ['python'] } });
+  assert.equal(py.jobs.stack, 'python');
+  assert.deepEqual(py.jobs.forced_off_flags, ['code', 'e2e', 'deps']);
+  assert.deepEqual(py.jobs.unproven, ['test']);
+});
+
+test('python: the uv cache is restored everywhere, pruned and saved only by lint on a default-branch push', () => {
+  for (const layout of ['public-parallel', 'private-compact']) {
+    const r = render(discovery('python', layout));
+    const saveJob = layout === 'public-parallel' ? 'lint' : 'check';
+    for (const path of [CI_PATH, NIGHTLY_PATH]) {
+      const wf = readWorkflow(r.files.get(path), { file: path });
+      for (const [id, job] of Object.entries(wf.jobs)) {
+        const steps = job.steps ?? [];
+        const restore = steps.find((s) => String(s.uses).startsWith('actions/cache/restore@'));
+        if (id !== 'classify' && id !== 'ci-ok') {
+          assert.match(restore?.with?.path ?? '', /~\/\.cache\/uv/, `${path} ${id}`);
+          assert.match(restore.with.key, /hashFiles\('mise\.toml', 'mise\.lock', 'uv\.lock'\)/);
+        }
+        const prune = steps.findIndex((s) => /uv cache prune --ci/.test(s.run ?? ''));
+        const save = steps.findIndex((s) => String(s.uses).startsWith('actions/cache/save@'));
+        if (path === CI_PATH && id === saveJob) {
+          assert.ok(prune >= 0 && save === prune + 1, `${layout}: the prune step comes right before the save`);
+          assert.equal(steps[prune].if, steps[save].if);
+        } else {
+          assert.equal(prune, -1, `${path} ${id} must not prune`);
+          assert.equal(save, -1, `${path} ${id} must not save`);
+        }
+      }
+    }
+  }
+  // The TypeScript cache has no uv step.
+  assert.doesNotMatch(render(discovery('typescript', 'public-parallel')).files.get(CI_PATH), /uv cache prune/);
 });
 
 test('lockfile mode: semver tags and the pinned extension in workflows and nightly', () => {
@@ -294,7 +334,7 @@ test('missing or malformed versions, unsupported shapes and bad inputs throw', (
   const nosha = structuredClone(VERSIONS);
   nosha.entries['action:jdx/mise-action'].sha = 'abc';
   assert.throws(() => renderWorkflows({ discovery: d, versions: nosha, options: { pinning: 'sha' } }), /40-hex sha/);
-  assert.throws(() => render({ ...d, shape: 'python', supported: false, unsupported_reason: 'later' }), /not supported/);
+  assert.throws(() => render({ ...d, shape: 'rust', supported: false, unsupported_reason: 'later' }), /not supported/);
   assert.throws(() => render({ ...d, layout: 'x' }), /unknown layout/);
   assert.throws(() => render({ ...d, repo: { default_branch: 'a b' } }), /default_branch/);
   assert.throws(() => render(d, 'tags'), /pinning mode/);

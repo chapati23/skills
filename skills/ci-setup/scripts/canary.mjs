@@ -3,7 +3,7 @@
 // "10.3 Deterministic scripts versus agent judgment").
 //
 //   canary.mjs start   --repo o/r --base BRANCH --case ID [--state FILE] [--repo-dir DIR]
-//                      [--discovery FILE | --shape S --layout L] [--tests vitest|jest]
+//                      [--discovery FILE | --shape S --layout L] [--tests vitest|jest|pytest]
 //                      [--render-report FILE] [--jobs a,b] [--branch NAME] [--remote NAME]
 //                      [--owner-session]
 //   canary.mjs wait    [--timeout 540] [--interval 15] [--pr N] [--state FILE]
@@ -14,7 +14,7 @@
 // checkout does not change), records it in the state file, pushes it, and opens the Canary PR
 // on the first case. The first case of a canary needs --render-report: the enabled checks come
 // from its `jobs.forced_off_flags` and `jobs.unproven`. A case that cannot prove anything
-// there (b, d and f while the `code` flag is forced off; d without a Vitest or Jest runner)
+// there (b, d and f while the `code` flag is forced off; d without a Vitest, Jest or pytest runner)
 // pushes nothing and returns `not_run` with the reason. A start that was stopped during its
 // push, or whose push failed or stopped at its deadline, reads the remote branch: a branch at
 // the case head marks the case pushed, any other head drops the case.
@@ -96,6 +96,7 @@ function shapeFromDiscovery(d) {
   if (d.shape !== 'empty') return d.shape;
   const stack = d.declared_stack || [];
   if (stack.includes('typescript')) return 'typescript';
+  if (stack.includes('python')) return 'python';
   if (stack.includes('docs')) return 'docs-repo';
   throw new PreconditionError('empty repo without a supported Declared stack: no Canary PR');
 }
@@ -640,8 +641,9 @@ function startOptions(opts) {
     const d = JSON.parse(fs.readFileSync(opts.discovery, 'utf8'));
     shape = shape || shapeFromDiscovery(d);
     layout = layout || d.layout;
-    // render seeds Vitest when discovery found no runner.
+    // render seeds Vitest when discovery found no runner; a Python repo always runs pytest.
     if (testRunner === undefined && shape === 'typescript') testRunner = d.facts?.tests ?? 'vitest';
+    if (testRunner === undefined && shape === 'python') testRunner = 'pytest';
   }
   if (layout && !Object.values(LAYOUTS).includes(layout)) throw new UsageError(`unknown layout: ${layout}`);
   return { shape, layout, testRunner };

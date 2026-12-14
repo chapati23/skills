@@ -24,6 +24,9 @@ const NIGHTLY_CONCURRENCY = { group: '${{ github.workflow }}-${{ github.run_id }
 const UNTRUSTED_IN_RUN = [/\$\{\{\s*github\.event\b/, /github\.head_ref/, /workflow_run\.head_branch/];
 const DEFAULT_PUSH_COND = /github\.event_name == 'push' && github\.ref == format\('refs\/heads\/\{0\}', github\.event\.repository\.default_branch\)/;
 const NODE_TOOLS = ['biome', 'tsc', 'vitest', 'playwright', 'knip', 'publint', 'attw', 'eslint', 'prettier', 'jest'];
+// Python tools that run inside the project environment: uv run --locked runs them from uv.lock
+// and fails when uv.lock is out of date, so CI never runs a tool version the lock does not pin.
+const PYTHON_TOOLS = ['ruff', 'mypy', 'pytest', 'pyright', 'pyrefly'];
 const SEMVER_TAG = /^v\d+\.\d+\.\d+$/;
 const TRUSTED_IF = "github.event_name == 'pull_request'";
 
@@ -190,6 +193,11 @@ function checkSteps(file, id, job, ctx, err) {
       if (id !== ctx.saveJob) err('cache', file, `${label} saves a cache, but only job "${ctx.saveJob}" may save`);
       ctx.saves.push(`${file}#${id}`);
     }
+    if (/\buv cache prune\b/.test(run)) {
+      // The prune shapes the cache that the save step writes, so it follows the save rules.
+      if (!DEFAULT_PUSH_COND.test(String(step.if ?? ''))) err('cache', file, `${label} prunes the uv cache without the default-branch push condition`);
+      if (id !== ctx.saveJob) err('cache', file, `${label} prunes the uv cache, but only job "${ctx.saveJob}" saves it`);
+    }
     if (uses.startsWith('jdx/mise-action@')) {
       if (step.with?.cache !== false) err('cache', file, `${label} must set cache: false`);
       if (!step.with?.version) err('mise', file, `${label} must set an explicit version:`);
@@ -266,6 +274,25 @@ function checkMiseToml(text, err, packageManager) {
           err('pnpm-exec', file, `${file}:${n + 1}: Node tool "${tool}" must run through ${prefix}`);
         }
       }
+    }
+  });
+}
+
+// Each Python tool in a run line must follow "uv run --locked", and uv sync must pass --locked.
+function checkPythonMise(text, err) {
+  const file = 'mise.toml';
+  text.split('\n').forEach((line, n) => {
+    if (!/^\s*run\s*=/.test(line)) return;
+    for (const tool of PYTHON_TOOLS) {
+      const re = new RegExp(`(^|[\\s"'\\[,;&|])${tool}(\\s|$|["'])`, 'g');
+      for (const m of line.matchAll(re)) {
+        if (!/uv run --locked\s+$/.test(line.slice(0, m.index + m[1].length))) {
+          err('uv-locked', file, `${file}:${n + 1}: Python tool "${tool}" must run through uv run --locked`);
+        }
+      }
+    }
+    for (const m of line.matchAll(/\buv sync\b[^"';&|]*/g)) {
+      if (!/\s--locked\b/.test(m[0])) err('uv-locked', file, `${file}:${n + 1}: uv sync must pass --locked`);
     }
   });
 }
@@ -351,5 +378,6 @@ export function checkInvariants({ files, discovery, options = {} }) {
   }
   if (stack && files.has(CI_PATH)) checkGateParity(stack, ctx, err);
   if (files.has('mise.toml')) checkMiseToml(files.get('mise.toml'), err, discovery?.facts?.package_manager);
+  if (stack === 'python' && files.has('mise.toml')) checkPythonMise(files.get('mise.toml'), err);
   return { errors, warnings };
 }

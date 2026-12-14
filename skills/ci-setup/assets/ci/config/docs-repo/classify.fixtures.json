@@ -20,7 +20,8 @@
     "biome.json*", "tsconfig*.json", "vitest.config.*", "playwright.config.*",
     "eslint.config.*", ".eslintrc*", "jest.config.*", "vite.config.*",
     ".markdownlint*", ".markdownlint-cli2.*", ".shellcheckrc", ".editorconfig",
-    "ruff.toml", "pytest.ini", "mypy.ini", "clippy.toml", "rustfmt.toml", "deny.toml",
+    "ruff.toml", "pytest.ini", "mypy.ini", ".ruff.toml", ".mypy.ini", "pytest.toml", ".pytest.toml",
+    ".pytest.ini", "pyrightconfig.json", "pyrefly.toml", "clippy.toml", "rustfmt.toml", "deny.toml",
     "rust-toolchain.toml"
   ],
   "rows": [

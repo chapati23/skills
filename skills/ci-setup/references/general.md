@@ -60,7 +60,7 @@ concurrency:
 - The Gate is `mise run check`. It runs `node .github/ci/gate.mjs`.
 - `gate.mjs` runs `classify.mjs --local` against `merge-base(origin/HEAD, HEAD)` and runs the same mise tasks that the CI jobs run. It skips a task whose flag is false. It reads the Classifier's github-output format (flag lines and `base=`).
 - `gate.mjs` sets `SCAN_BASE` in each task to the Classifier's merge-base, so the `secrets` task scans the same commits as CI. It removes `SCAN_BASE` when there is no base.
-- The `secrets` task of both shapes passes `--remerge-diff` to `git log` (`--log-opts="--remerge-diff ${SCAN_BASE}..HEAD"`). Without it, `git log -p` prints no patch for a merge commit, and gitleaks misses a secret that only a conflict resolution adds. `--remerge-diff` adds only the changes beyond the automatic merge, so the commits of a merged-in branch are not scanned twice. The task first runs `git log -n 0 --remerge-diff "${SCAN_BASE}..HEAD"` and stops when it fails: with a git older than 2.36, or with a `SCAN_BASE` that does not exist, gitleaks reports "0 commits scanned" and exits 0. gitleaks reports such a finding in a conflicted file with the path `b/<path>`, because of the `remerge CONFLICT` line in the patch header; a path allowlist in `.gitleaks.toml` that names `<path>` does not match it (gitleaks 8.30.1).
+- The `secrets` task of every shape passes `--remerge-diff` to `git log` (`--log-opts="--remerge-diff ${SCAN_BASE}..HEAD"`). Without it, `git log -p` prints no patch for a merge commit, and gitleaks misses a secret that only a conflict resolution adds. `--remerge-diff` adds only the changes beyond the automatic merge, so the commits of a merged-in branch are not scanned twice. The task first runs `git log -n 0 --remerge-diff "${SCAN_BASE}..HEAD"` and stops when it fails: with a git older than 2.36, or with a `SCAN_BASE` that does not exist, gitleaks reports "0 commits scanned" and exits 0. gitleaks reports such a finding in a conflicted file with the path `b/<path>`, because of the `remerge CONFLICT` line in the patch header; a path allowlist in `.gitleaks.toml` that names `<path>` does not match it (gitleaks 8.30.1).
 - The Classifier call has a 120 s deadline; a timeout fails open with a note on stderr. The `mise run <task>` calls have no deadline in this version: in CI the job `timeout-minutes` bounds them, locally nothing does.
 - `gate.mjs --all` takes the flags from `classify.mjs --all`, so `requires` still applies: a repo without `playwright.config.*` skips `e2e`. `--dry-run` prints the task list. `--json` output has a `base` key, and each entry of `results[]` has a `signal` field. A task killed by a signal counts as failed (exit 1).
 - CI jobs call the mise tasks one by one. `GATE_MAP` in `scripts/lib/constants.mjs` is the single source for which task runs under which flag.
@@ -76,16 +76,22 @@ concurrency:
 
 ## Layouts
 
-| Layout | When | Jobs (typescript) | Jobs (docs-repo) |
-|---|---|---|---|
-| `public-parallel` | Public repo | `classify`, `lint`, `test`, `e2e`, `workflows`, `ci-ok` | `classify`, `lint`, `workflows`, `ci-ok` |
-| `private-compact` | Private repo on Free | `check`, `e2e`, `ci-ok` | `check`, `ci-ok` |
+| Layout | When | Jobs (typescript) | Jobs (python) | Jobs (docs-repo) |
+|---|---|---|---|---|
+| `public-parallel` | Public repo | `classify`, `lint`, `test`, `e2e`, `workflows`, `ci-ok` | `classify`, `lint`, `test`, `workflows`, `ci-ok` | `classify`, `lint`, `workflows`, `ci-ok` |
+| `private-compact` | Private repo on Free | `check`, `e2e`, `ci-ok` | `check`, `ci-ok` | `check`, `ci-ok` |
 
 Public `typescript` tasks per job:
 
 - `lint`: `secrets`, `lint-docs`; with flag `code`: `install`, `lint`, `typecheck`; with flag `deps`: `audit`.
 - `test` (flag `code`): `install`, `test`, `test-integration`, `test-baseline`, `build`.
 - `e2e` (flag `e2e`, not a draft PR): `install`, `e2e`.
+- `workflows` (flag `workflows`): `lint-workflows`.
+
+Public `python` tasks per job:
+
+- `lint`: `secrets`, `lint-docs`; with flag `code`: `install`, `lint` (ruff), `typecheck`; with flag `deps`: `audit`.
+- `test` (flag `code`): `install`, `test`, `test-integration`, `test-baseline`. Python has no `build` task.
 - `workflows` (flag `workflows`): `lint-workflows`.
 
 Public `docs-repo`: `lint` runs `secrets`, `lint-docs`, then with flag `code` `lint-shell` and `lint-skills`.
@@ -99,7 +105,7 @@ Why two layouts: hosted minutes are free on public repos, so parallel jobs cost 
 - Top-level `permissions: {}`. Each job grants only what it needs, usually `contents: read`.
 - `timeout-minutes` on every job: classify 5, lint 15, test 20, e2e 30, workflows 10, check 20, ci-ok 5.
 - `persist-credentials: false` on every checkout.
-- Caches: restore in every job, save only from `lint` (private: `check`) on a push to the default branch. The TypeScript cache paths and key follow the package manager (`ts.md`, "Toolchain").
+- Caches: restore in every job, save only from `lint` (private: `check`) on a push to the default branch. The TypeScript cache paths and key follow the package manager (`ts.md`, "Toolchain"). A Python repo also caches the uv cache, keyed by `uv.lock`, and the saving job runs `uv cache prune --ci` right before the save (`python.md`, "Cache").
 - Untracked test output and agent worktrees must not count as changes: the Classifier ignores the test output paths, and the bootstrap `.gitignore` lists `reports/`, `test-results/`, `playwright-report/` and `.claude/worktrees/` (`security.md`, settings step 12).
 - Protected paths include every tool config that a task reads (`security.md`, "Protected paths"), and the `ci-ok` trusted-author step has invariants that render checks (`security.md`, "Fork PRs").
 - Seeded configs: `.markdownlint-cli2.yaml` (`gitignore: true`, MD013 and MD041 off) for the `lint-docs` task, `markdownlint-cli2 '**/*.md' '#**/node_modules'`. A repo with a Renovate config gets no `.github/dependabot.yml` (`security.md`, "Protected paths").

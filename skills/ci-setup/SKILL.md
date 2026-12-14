@@ -1,7 +1,7 @@
 ---
 name: ci-setup
 disable-model-invocation: true
-description: Build GitHub Actions CI and repository settings for a newly created GitHub repository, then prove that the CI works with a Setup PR and a Canary PR. It detects the repo shape (TypeScript; a skill, prompt, docs or shell repo; or an empty repo after one question), renders workflows with one required check (ci-ok), applies the settings after one approval, and activates the branch ruleset after the user merges. Use when the user runs /ci-setup or asks to set up CI for a new repository. Excludes repos that already have CI, release and deploy workflows, AI code review, merge queues, and code checks for Python and Rust repos until their follow-up change (such a repo can get docs-only CI).
+description: Build GitHub Actions CI and repository settings for a newly created GitHub repository, then prove that the CI works with a Setup PR and a Canary PR. It detects the repo shape (TypeScript; Python with uv; a skill, prompt, docs or shell repo; or an empty repo after one question), renders workflows with one required check (ci-ok), applies the settings after one approval, and activates the branch ruleset after the user merges. Use when the user runs /ci-setup or asks to set up CI for a new repository. Excludes repos that already have CI, release and deploy workflows, AI code review, merge queues, CI for agent and LLM code beyond the core Python checks, and code checks for Rust and polyglot repos (such a repo can get docs-only CI).
 metadata:
   short-description: Build and prove GitHub Actions CI for a new repository
   version: "0.1.0"
@@ -23,7 +23,8 @@ as `docs-repo` from a Declared stack of `docs` over code (phases 1 to 11), and
 a README-only repo with a Declared stack of `docs` (phases 1 to 11).
 `references/validation.md` ("Live proof") lists what is proven and what is
 not. Still unproven live: the `private-compact` layout, a repo with no
-commits, and the Agent account. Report every defect a run shows, and never
+commits, the Agent account, and the `python` shape (built 2026-12-14; its
+tasks ran locally, no live run yet). Report every defect a run shows, and never
 present a result that the report marks as unproven as proven.
 
 ## Terms
@@ -71,21 +72,26 @@ a new Setup PR with the diff.
 ## What this version supports
 
 - Shapes: `typescript` (with a root `package.json`, on pnpm or npm),
+  `python` (with a root `pyproject.toml` and a committed `uv.lock`),
   `docs-repo` (skill, prompt, docs and shell repos) and `empty` (only README,
   LICENSE or `.gitignore`; the user declares the stack).
+- A Python repo with agent or LLM code gets the core Python CI only; render
+  adds the `needs_review` decision `llm_code`. `references/python.md` lists
+  what it does not get.
 - Layouts: `public-parallel` (one job per layer) and `private-compact` (a
   private repo on GitHub Free).
 - Discover reports every other repo as `supported: false` and exits 3, with
-  the reason in `unsupported_reason`: Python, Rust and polyglot repos (in the
-  v1 scope, shipped in a follow-up change), a TypeScript repo without a root
-  `package.json`, and a TypeScript repo on another package manager (yarn,
-  bun). Stop and print this message:
+  the reason in `unsupported_reason`: Rust repos (in the v1 scope, shipped in
+  a follow-up change), polyglot repos, a TypeScript repo without a root
+  `package.json`, a TypeScript repo on another package manager (yarn, bun),
+  and a Python repo without a root `pyproject.toml` or a committed `uv.lock`,
+  or on another manager (Poetry, PDM, Pipenv). Stop and print this message:
 
   > ci-setup cannot build CI for this repository yet. `<unsupported_reason>`
   > No file or setting changed.
 
-  For Python and Rust, add: "Python and Rust support ships in a later change
-  of the ci-setup skill."
+  For Rust, add: "Rust support ships in a later change of the ci-setup
+  skill."
 
   When discover reports `docs_fallback: true` (a repo that is not empty, with
   code that this version cannot check), also add: "To get CI for the docs,
@@ -175,11 +181,11 @@ branch: skip them after a stop on the dirty tree or a failed `git switch`
    Skip this step when `<report>` does not exist (a stop in phase 1 or 2
    before `render`).
 2. Run `git status --porcelain --untracked-files=no`. When it prints lines,
-   the run changed tracked files (for example `AGENTS.md`, `.gitignore` or
-   `package.json`). Do not restore them and do not switch. Report each path;
+   the run changed tracked files (for example `AGENTS.md`, `.gitignore`,
+   `package.json` or `pyproject.toml`). Do not restore them and do not switch. Report each path;
    the user decides. Leave untracked outputs of the install and test tasks
-   (`node_modules/`, `reports/`, `.mise/locks/`, a lockfile that `install`
-   wrote) in place and list them in the report.
+   (`node_modules/`, `.venv/`, `reports/`, `.mise/locks/`, a lockfile that
+   `install` wrote) in place and list them in the report.
 3. When no tracked file changed, run `git switch -` to go back to the original
    branch. A repo with no commits has no original branch (phase 1 created
    `ci-setup/setup` as an orphan branch, and `git switch -` fails there):
@@ -227,8 +233,9 @@ node <skill>/scripts/discover.mjs --repo-dir . --online --repo <o/r> --facts-out
     chosen from the partial list. `shape` is `unknown`. Report the stop with
     its `details`; do not guess a stack.
 - `needs_question: true` (an empty repo): ask once, "What is this repo for,
-  and which languages will it use?" Map the answer to `typescript` or `docs`
-  (also `python` or `rust`, which stop) and run discover again with
+  and which languages will it use?" Map the answer to `typescript`, `python`
+  or `docs` (also `rust`, which stops; `typescript` with `python` is
+  polyglot and stops too) and run discover again with
   `--declared <list>`.
 - `repo.admin: false`: plan the files and the Setup PR only. The settings plan
   then lists every setting as a manual step.
@@ -247,7 +254,8 @@ node <skill>/scripts/settings.mjs plan --facts <state>/facts.json --discovery <s
   under `too_new` and exits 1 when a key has no eligible version.
 - Behind an HTTP proxy, Node's `fetch` ignores `HTTPS_PROXY` and
   `HTTP_PROXY`. When `versions.mjs` reports `cannot reach
-  https://registry.npmjs.org/...: fetch failed`, run the same command again
+  https://registry.npmjs.org/...: fetch failed` (or the same for
+  `https://pypi.org/simple/...`), run the same command again
   with `NODE_USE_ENV_PROXY=1` (Node 24 or later). Node never reads
   `ALL_PROXY`: set `HTTPS_PROXY` to the proxy URL as well.
 - `render` empties `<state>/render` first. It refuses (exit 2) an `--out`
@@ -368,8 +376,8 @@ proves it after the merge.
 
 ### 9. Canary PR
 
-Run each case of the shape in order. Typescript: `a`, `b`, `d`, `e`, `f`.
-Docs-repo: `a`, `b`, `e`.
+Run each case of the shape in order. Typescript and Python: `a`, `b`, `d`,
+`e`, `f`. Docs-repo: `a`, `b`, `e`.
 
 Start, wait for and assert each case with `canary.mjs`, then clean up on every
 exit path. Before you run the first case, read `references/canary-pr.md` in
@@ -457,12 +465,13 @@ into a template.
 ## References
 
 `references/general.md` (decision model), `references/ts.md` (TypeScript),
+`references/python.md` (Python),
 `references/docs-repos.md` (skill, prompt, docs and shell repos),
 `references/security.md` (plan gates, settings, fork PRs, protected paths,
 pinning), `references/validation.md` (Canary PR, manual checklist and known limits),
 `references/agents.md` (AGENTS.md section, Agent account),
 `references/hosted-runners.md` (limits and costs),
-`references/later-stacks.md` (Python, Rust, later ecosystems),
+`references/later-stacks.md` (Rust, agent and LLM code, later ecosystems),
 `references/generate.md` (phase 4 steps), `references/baseline-gate.md`
 (phase 6 steps), `references/settings-apply.md` (phase 7 steps),
 `references/canary-pr.md` (phase 9 commands and rules),

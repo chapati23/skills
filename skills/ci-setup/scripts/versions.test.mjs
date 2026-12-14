@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   resolveKey, resolveAll, compareVersions, makeRegistrySource, makeNetworkSource, tagCommit, main,
-  proxyHint,
+  proxyHint, parseKey, pypiFileVersion,
 } from './versions.mjs';
 import { makeGh } from './lib/gh.mjs';
 import { EXIT } from './lib/constants.mjs';
@@ -208,6 +208,53 @@ test('npm uses the time map and skips hyphen and deprecated versions', async () 
   assert.deepEqual(r.entry, { version: '2.6.6', published: '2026-11-01T00:00:00.000Z' });
   assert.deepEqual(r.too_new.versions, ['2.6.9', '2.6.8']);
   assert.deepEqual(urls, ['https://registry.npmjs.org/@biomejs%2Fbiome']);
+});
+
+test('pypi: the Simple API JSON gives each version the upload time of its first file', async () => {
+  const calls = [];
+  const file = (filename, time, yanked = false) => ({ filename, 'upload-time': time, yanked });
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, accept: init?.headers?.accept });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        versions: ['2.9.0', '2.10.0', '2.10.1', '2.11.0rc1', '2.11.0'],
+        files: [
+          file('pip_audit-2.9.0.tar.gz', '2026-09-01T00:00:02Z'),
+          file('pip_audit-2.9.0-py3-none-any.whl', '2026-09-01T00:00:01Z'),
+          // Every file of 2.10.1 is yanked: the version counts as deprecated.
+          file('pip_audit-2.10.1-py3-none-any.whl', '2026-10-20T00:00:00Z', 'broken metadata'),
+          file('pip_audit-2.10.1.tar.gz', '2026-10-20T00:00:01Z', true),
+          // One file of 2.10.0 is yanked; the version stays eligible.
+          file('pip_audit-2.10.0-py3-none-any.whl', '2026-10-01T00:00:00Z', true),
+          file('pip_audit-2.10.0.tar.gz', '2026-10-01T00:00:05Z'),
+          file('pip_audit-2.11.0rc1-py3-none-any.whl', '2026-10-15T00:00:00Z'),
+          file('pip_audit-2.11.0-py3-none-any.whl', '2026-11-20T00:00:00Z'),
+        ],
+      }),
+    };
+  };
+  const source = makeNetworkSource({ gh: fakeGh({}), fetchImpl });
+  const r = await resolveKey({ key: 'pypi:Pip-Audit', now: NOW, source });
+  assert.deepEqual(r.entry, { version: '2.10.0', published: '2026-10-01T00:00:00Z' });
+  assert.deepEqual(r.too_new.versions, ['2.11.0']);
+  assert.deepEqual(calls, [{ url: 'https://pypi.org/simple/pip-audit/', accept: 'application/vnd.pypi.simple.v1+json' }]);
+});
+
+test('pypi: the version comes from a wheel or sdist file name; keys need a plain project name', () => {
+  assert.equal(pypiFileVersion('ruff-0.17.5-py3-none-macosx_11_0_arm64.whl'), '0.17.5');
+  assert.equal(pypiFileVersion('ruff-0.17.5.tar.gz'), '0.17.5');
+  assert.equal(pypiFileVersion('pip-audit-1.0.0.tar.gz'), '1.0.0');
+  assert.equal(pypiFileVersion('mypy-2.4.1.zip'), '2.4.1');
+  assert.equal(pypiFileVersion('notes.txt'), null);
+  assert.deepEqual(parseKey('pypi:pip-audit'), { kind: 'pypi', name: 'pip-audit' });
+  assert.equal(parseKey('pypi:../x'), null);
+});
+
+test('an unreachable PyPI is incomplete, not a per-key failure', async () => {
+  const source = makeNetworkSource({ gh: fakeGh({}), fetchImpl: async () => { throw new Error('offline'); } });
+  await assert.rejects(resolveKey({ key: 'pypi:ruff', now: NOW, source }), (e) => e.incomplete === true && /pypi\.org\/simple\/ruff\//.test(e.message));
 });
 
 test('an unreachable npm registry is incomplete, not a per-key failure', async (t) => {

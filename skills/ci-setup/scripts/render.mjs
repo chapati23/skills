@@ -15,9 +15,10 @@
 // commands" section between its markers; CLAUDE.md gets `@AGENTS.md` when it lacks it. An
 // existing CODEOWNERS (the first of .github/, the root and docs/, as GitHub reads them) gets the
 // protected-path rules as a `# ci-setup:start` / `# ci-setup:end` block at its end; the report
-// lists it under merged_existing. `dev_dependencies` lists the tools the tasks call that package.json lacks.
-// `dormant_stack` is true for an empty repo with a Declared TypeScript stack and no root
-// package.json; `dev_dependencies` is then empty, so setup creates no package.json.
+// lists it under merged_existing. `dev_dependencies` lists the tools the tasks call that package.json
+// (Python: pyproject.toml) lacks.
+// `dormant_stack` is true for an empty repo with a Declared TypeScript or Python stack and no root
+// package.json or pyproject.toml; `dev_dependencies` is then empty, so setup creates neither.
 // Exit codes: 0 ok, 1 failed (invariant errors), 2 incomplete (bad usage or input, or an
 // organization-owned repo without --owner), 3 precondition not met (discovery stopped,
 // unsupported shape, or no Declared stack).
@@ -104,11 +105,17 @@ function readPackageJson(repoDir) {
   return readJson(path, 'package.json');
 }
 
+// The repo's pyproject.toml text, null when it has none.
+function readPyproject(repoDir) {
+  return readIfExists(join(repoDir, 'pyproject.toml'));
+}
+
 function buildOptions(args, discovery, declared, repoDir) {
   let existing = [];
   try { existing = readdirSync(repoDir); } catch { existing = []; }
   return {
     package_json: readPackageJson(repoDir),
+    pyproject_toml: readPyproject(repoDir),
     now: args.now ?? new Date().toISOString(),
     pinning: args.pinning ?? 'lockfile',
     owner_login: args.owner ?? discovery.repo?.owner ?? null,
@@ -147,6 +154,7 @@ function readIfExists(path) {
 // planCodeowners merges the protected-path rules into the file GitHub uses.
 export const ALTERNATIVE_NAMES = {
   'biome.json': ['biome.jsonc'],
+  'ruff.toml': ['.ruff.toml'],
   '.github/dependabot.yml': ['.github/dependabot.yaml'],
   '.markdownlint-cli2.yaml': ['.markdownlint-cli2.jsonc', '.markdownlint-cli2.cjs', '.markdownlint-cli2.mjs',
     '.markdownlint.json', '.markdownlint.jsonc', '.markdownlint.yaml', '.markdownlint.yml',

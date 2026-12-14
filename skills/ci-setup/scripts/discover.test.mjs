@@ -46,7 +46,7 @@ test('shape: every fixture repo', () => {
     'docs-repo': ['docs-repo', true],
     'empty-readme': ['empty', true],
     'empty-repo': ['empty', true],
-    'python-uv': ['python', false],
+    'python-uv': ['python', true],
     'rust-cli': ['rust', false],
     'polyglot-ts-python': ['polyglot', false],
     'existing-ci': ['typescript', true],
@@ -253,12 +253,79 @@ test('stop: none when the owned workflow hash matches', () => {
   assert.deepEqual(d.workflows.unowned, []);
 });
 
-test('stop: unsupported for python, rust and polyglot', () => {
-  for (const repo of ['python-uv', 'rust-cli', 'polyglot-ts-python']) {
+test('stop: unsupported for rust and polyglot', () => {
+  for (const repo of ['rust-cli', 'polyglot-ts-python']) {
     const d = run(repo);
     assert.equal(d.stop.code, 'unsupported', repo);
     assert.ok(d.unsupported_reason, repo);
   }
+});
+
+test('python: a uv repo is supported, and its facts name uv, ruff, pytest and no configured type checker', () => {
+  const d = run('python-uv');
+  assert.equal(d.shape, 'python');
+  assert.equal(d.supported, true);
+  assert.equal(d.stop, null);
+  assert.equal(d.facts.python_manager, 'uv');
+  assert.equal(d.facts.python_lockfile, 'uv.lock');
+  assert.equal(d.facts.lint, 'ruff');
+  assert.equal(d.facts.tests, 'pytest');
+  assert.equal(d.facts.typecheck, null);
+  assert.equal(d.facts.package_manager, null);
+  assert.equal(d.facts.workspace, false);
+  assert.deepEqual(d.facts.languages, ['markdown', 'python']);
+});
+
+test('python: stops without a root pyproject.toml, without uv.lock, or on another manager', (t) => {
+  const cases = [
+    [{ 'tools/gen.py': '', 'README.md': '# x\n' }, /root pyproject\.toml/],
+    [{ 'requirements.txt': 'requests\n', 'app.py': '' }, /root pyproject\.toml/],
+    [{ 'pyproject.toml': '[project]\nname = "x"\n', 'app.py': '' }, /committed uv\.lock/],
+    [{ 'pyproject.toml': '[tool.poetry]\nname = "x"\n', 'poetry.lock': '', 'app.py': '' }, /poetry package manager/],
+    [{ 'pyproject.toml': '[project]\nname = "x"\n', 'Pipfile.lock': '{}', 'app.py': '' }, /pipenv package manager/],
+  ];
+  for (const [files, reason] of cases) {
+    const d = discover({ repoDir: tree(t, files), facts: facts('public-free'), now: NOW });
+    assert.equal(d.shape, 'python', JSON.stringify(files));
+    assert.equal(d.stop?.code, 'unsupported', JSON.stringify(files));
+    assert.match(d.unsupported_reason, reason);
+    assert.equal(d.docs_fallback, true);
+  }
+});
+
+test('python: a configured type checker is kept, mypy first when several are configured', (t) => {
+  const base = { 'pyproject.toml': '[project]\nname = "x"\n', 'uv.lock': '', 'app.py': '' };
+  const run1 = (extra) => discover({ repoDir: tree(t, { ...base, ...extra }), facts: facts('public-free'), now: NOW });
+  assert.equal(run1({}).facts.typecheck, null);
+  assert.equal(run1({ 'pyrightconfig.json': '{}' }).facts.typecheck, 'pyright');
+  assert.equal(run1({ 'pyproject.toml': '[project]\nname = "x"\n\n[tool.pyrefly]\n' }).facts.typecheck, 'pyrefly');
+  assert.equal(run1({ 'setup.cfg': '[mypy]\nstrict = True\n' }).facts.typecheck, 'mypy');
+  assert.equal(run1({ 'pyproject.toml': '[project]\nname = "x"\n\n[[tool.mypy.overrides]]\nmodule = "a"\n' }).facts.typecheck, 'mypy');
+  // A dependency whose name starts with mypy is not a mypy config.
+  assert.equal(run1({ 'pyproject.toml': '[project]\nname = "x"\ndependencies = ["mypy-extensions"]\n' }).facts.typecheck, null);
+  const both = run1({ 'mypy.ini': '[mypy]\n', 'pyrightconfig.json': '{}' });
+  assert.equal(both.facts.typecheck, 'mypy');
+  assert.ok(both.warnings.some((w) => /several type checkers are configured: mypy, pyright/.test(w)));
+});
+
+test('python: a uv workspace sets facts.workspace', (t) => {
+  const dir = tree(t, { 'pyproject.toml': '[project]\nname = "x"\n\n[tool.uv.workspace]\nmembers = ["packages/*"]\n', 'uv.lock': '', 'app.py': '' });
+  assert.equal(discover({ repoDir: dir, facts: facts('public-free'), now: NOW }).facts.workspace, true);
+});
+
+test('declared stack: python on an empty repo is supported; docs is ignored on a python repo', () => {
+  const d = run('empty-repo', 'no-commits', 'python');
+  assert.equal(d.shape, 'empty');
+  assert.equal(d.supported, true);
+  assert.equal(d.stop, null);
+  assert.deepEqual(d.declared_stack, ['python']);
+  assert.equal(d.facts.python_manager, 'uv');
+  assert.equal(d.facts.python_lockfile, null);
+  const py = run('python-uv', 'public-free', 'docs');
+  assert.equal(py.shape, 'python');
+  assert.deepEqual(py.declared_stack, []);
+  assert.equal(py.stop, null);
+  assert.ok(py.warnings.some((w) => /--declared is ignored/.test(w)));
 });
 
 test('stop: archived wins over every other stop', () => {
@@ -373,8 +440,8 @@ test('declared stack: typescript,docs keeps shape empty and supported', () => {
   assert.equal(d.facts.package_manager, 'pnpm');
 });
 
-test('declared stack: python or rust makes the repo unsupported', () => {
-  for (const lang of ['python', 'rust', 'typescript,rust']) {
+test('declared stack: rust, or typescript with python, makes the repo unsupported', () => {
+  for (const lang of ['rust', 'typescript,rust', 'typescript,python']) {
     const d = run('empty-repo', 'no-commits', lang);
     assert.equal(d.supported, false, lang);
     assert.equal(d.stop.code, 'unsupported', lang);
@@ -444,14 +511,14 @@ test('declared docs: a Declared stack of docs from the empty-repo question does 
   assert.equal(discover({ repoDir: dir, facts: facts('public-free'), declared: 'docs', now: NOW }).shape, 'docs-repo');
 });
 
-test('declared docs: applies to a python repo, and no other value does', () => {
-  const d = run('python-uv', 'public-free', 'docs');
+test('declared docs: applies to a rust repo, and no other value does', () => {
+  const d = run('rust-cli', 'public-free', 'docs');
   assert.equal(d.shape, 'docs-repo');
-  assert.equal(d.detected_shape, 'python');
-  assert.deepEqual(d.facts.weak_languages, ['python']);
+  assert.equal(d.detected_shape, 'rust');
+  assert.deepEqual(d.facts.weak_languages, ['rust']);
   for (const declared of ['typescript', 'typescript,docs']) {
-    const kept = run('python-uv', 'public-free', declared);
-    assert.equal(kept.shape, 'python');
+    const kept = run('rust-cli', 'public-free', declared);
+    assert.equal(kept.shape, 'rust');
     assert.equal(kept.stop.code, 'unsupported');
     assert.equal(kept.docs_fallback, true);
     assert.deepEqual(kept.declared_stack, []);

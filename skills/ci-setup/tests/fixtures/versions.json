@@ -24,6 +24,10 @@
       "published": "2026-11-06T08:00:00Z",
       "sha": "a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6"
     },
+    "ghrelease:astral-sh/uv": {
+      "version": "0.13.9",
+      "published": "2026-11-04T00:00:00Z"
+    },
     "ghrelease:gitleaks/gitleaks": {
       "version": "v8.30.0",
       "published": "2026-10-05T00:00:00Z"
@@ -71,6 +75,22 @@
     "npm:vitest": {
       "version": "4.2.0",
       "published": "2026-10-30T00:00:00Z"
+    },
+    "pypi:mypy": {
+      "version": "2.4.1",
+      "published": "2026-10-28T00:00:00Z"
+    },
+    "pypi:pip-audit": {
+      "version": "2.10.1",
+      "published": "2026-06-10T00:00:00Z"
+    },
+    "pypi:pytest": {
+      "version": "9.2.0",
+      "published": "2026-10-27T00:00:00Z"
+    },
+    "pypi:ruff": {
+      "version": "0.17.5",
+      "published": "2026-11-06T00:00:00Z"
     }
   },
   "too_new": {
@@ -80,6 +100,13 @@
       "versions": [
         "v5.3.0",
         "v5.2.8"
+      ]
+    },
+    "ghrelease:astral-sh/uv": {
+      "latest": "0.13.10",
+      "published": "2026-11-20T00:00:00Z",
+      "versions": [
+        "0.13.10"
       ]
     },
     "ghrelease:zizmorcore/zizmor": {
@@ -110,6 +137,13 @@
       "published": "2026-11-18T00:00:00Z",
       "versions": [
         "4.2.1"
+      ]
+    },
+    "pypi:ruff": {
+      "latest": "0.17.6",
+      "published": "2026-11-19T00:00:00Z",
+      "versions": [
+        "0.17.6"
       ]
     }
   },

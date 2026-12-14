@@ -27,7 +27,9 @@ export const NIGHTLY_TIMEOUTS = { e2e: 30, audit: 10, 'lint-workflows': 10 };
 export const CI_PATH = '.github/workflows/ci.yml';
 export const NIGHTLY_PATH = '.github/workflows/nightly.yml';
 
-// Shape registry. A new shape (python, rust) adds one entry here plus its job fragments.
+// Shape registry. A new shape (rust) adds one entry here plus its job fragments. `ownJobs` lists
+// the job ids whose template is per stack (jobs/<id>-<stack>.yml); every other job shares one.
+// `cachePrune` names a step template that runs before the cache save.
 const SHAPE_REGISTRY = {
   typescript: {
     // Per package manager: the dependency store to cache and the lockfile that keys it.
@@ -41,6 +43,17 @@ const SHAPE_REGISTRY = {
     cacheFiles: ['mise.toml', 'mise.lock'],
     actions: ['actions/checkout', 'actions/cache', 'jdx/mise-action'],
     nightly: [],
+  },
+  // mise installs uv like every other tool. The uv cache (~/.cache/uv on Linux) follows the
+  // rules of every cache here: restore in each job, save only from one job on a push to the
+  // default branch, keyed by uv.lock, and pruned with uv cache prune --ci before the save.
+  python: {
+    cachePaths: ['~/.local/share/mise', '~/.cache/uv'],
+    cacheFiles: ['mise.toml', 'mise.lock', 'uv.lock'],
+    actions: ['actions/checkout', 'actions/cache', 'jdx/mise-action'],
+    nightly: ['audit', 'lint-workflows'],
+    ownJobs: ['test'],
+    cachePrune: 'cache-prune-uv',
   },
 };
 
@@ -113,10 +126,14 @@ export function effectiveShape(discovery, options = {}) {
     return { stack: shape, declared: false };
   }
   const declared = (options.declared_stack?.length ? options.declared_stack : discovery.declared_stack) ?? [];
-  if (!declared.length) throw new Error('renderWorkflows: an empty repo needs a Declared stack (typescript or docs)');
-  const bad = declared.filter((d) => !['typescript', 'docs', 'docs-repo'].includes(d));
+  if (!declared.length) throw new Error('renderWorkflows: an empty repo needs a Declared stack (typescript, python or docs)');
+  const bad = declared.filter((d) => !['typescript', 'python', 'docs', 'docs-repo'].includes(d));
   if (bad.length) throw new Error(`renderWorkflows: Declared stack "${bad.join(',')}" is not supported`);
-  return { stack: declared.includes('typescript') ? 'typescript' : 'docs-repo', declared: true };
+  if (declared.includes('typescript') && declared.includes('python')) {
+    throw new Error('renderWorkflows: Declared stack "typescript,python" is not supported (polyglot)');
+  }
+  const stack = ['typescript', 'python'].find((s) => declared.includes(s)) ?? 'docs-repo';
+  return { stack, declared: true };
 }
 
 function layoutOf(discovery) {
@@ -195,7 +212,7 @@ function buildValues({ stack, layout, versions, pinning, discovery }) {
   v.STEP_CHECKOUT = step('checkout');
   v.STEP_CHECKOUT_FULL = step('checkout-full');
   v.STEP_CACHE_RESTORE = step('cache-restore');
-  v.STEP_CACHE_SAVE = step('cache-save');
+  v.STEP_CACHE_SAVE = [...(reg.cachePrune ? step(reg.cachePrune) : []), ...step('cache-save')];
   v.STEP_MISE = step('mise');
   v.STEP_FLAGS = step('classify-flags');
   v.STEP_FLAGS_ALL = step('flags-all');
@@ -205,7 +222,7 @@ function buildValues({ stack, layout, versions, pinning, discovery }) {
 }
 
 function jobTemplateName(stack, id) {
-  if (id === 'lint' || id === 'check') return `jobs/${id}-${stack}`;
+  if (id === 'lint' || id === 'check' || SHAPE_REGISTRY[stack].ownJobs?.includes(id)) return `jobs/${id}-${stack}`;
   return `jobs/${id}`;
 }
 

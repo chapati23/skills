@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "flags": {
+    "code": ["src/**", "tests/**", "**/*.py", "**/*.pyi", "**/*.ipynb", "pyproject.toml", "uv.lock", ".python-version",
+             "ruff.toml", ".ruff.toml", "mypy.ini", ".mypy.ini", "pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml",
+             "pyrightconfig.json", "pyrefly.toml", "setup.cfg", "setup.py", "requirements*.txt"],
+    "docs": ["**/*.md", "**/*.mdx"],
+    "workflows": [".github/**"],
+    "deps": ["pyproject.toml", "uv.lock"]
+  },
+  "always_all": [".github/**", "mise.toml", "mise.lock", "uv.lock"],
+  "requires": {
+    "code": ["pyproject.toml"],
+    "deps": ["uv.lock"]
+  },
+  "ignore": ["LICENSE", "LICENSE.*", ".gitignore", "reports/**", "test-results/**", "playwright-report/**", "coverage/**",
+             "**/__pycache__/**", "**/*.pyc"],
+  "warn_languages": {
+    "typescript": ["package.json", "tsconfig*.json", "**/*.{ts,tsx}"],
+    "rust": ["Cargo.toml", "**/*.rs"],
+    "solidity": {"patterns": ["foundry.toml", "hardhat.config.*", "**/*.sol"], "v1": false},
+    "go": {"patterns": ["go.mod"], "v1": false},
+    "jvm": {"patterns": ["pom.xml", "build.gradle*"], "v1": false},
+    "dotnet": {"patterns": ["**/*.csproj"], "v1": false},
+    "ruby": {"patterns": ["Gemfile"], "v1": false},
+    "php": {"patterns": ["composer.json"], "v1": false},
+    "terraform": {"patterns": ["**/*.tf"], "v1": false}
+  },
+  "gate": {
+    "always": ["secrets", "lint-docs"],
+    "workflows": ["lint-workflows"],
+    "code": ["install", "lint", "typecheck", "test", "test-integration", "test-baseline"],
+    "deps": ["audit"]
+  }
+}

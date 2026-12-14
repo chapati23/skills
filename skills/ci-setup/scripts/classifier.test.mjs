@@ -14,12 +14,12 @@ import {
   workflowCommand,
 } from '../assets/ci/classify.mjs';
 import { lintSkill, main as lintMain, parseFrontmatter } from '../assets/ci/lint-skills.mjs';
-import { adaptClassifierConfig } from './lib/render-files.mjs';
+import { adaptClassifierConfig, protectedPaths } from './lib/render-files.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ASSETS = join(HERE, '..', 'assets', 'ci');
 const CLASSIFY = join(ASSETS, 'classify.mjs');
-const SHAPES = ['typescript', 'docs-repo'];
+const SHAPES = ['typescript', 'docs-repo', 'python'];
 const cfgPath = (shape) => join(ASSETS, 'config', shape, 'classify.json');
 const fixPath = (shape) => join(ASSETS, 'config', shape, 'classify.fixtures.json');
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
@@ -184,6 +184,17 @@ for (const shape of SHAPES) {
     assert.equal(JSON.parse(r.stdout).failed, 0);
   });
 }
+
+test('python stack: each config that ruff, mypy, pytest, pyright or pyrefly reads before pyproject.toml is protected', () => {
+  const paths = protectedPaths('python');
+  const configs = ['ruff.toml', '.ruff.toml', 'src/pkg/ruff.toml', 'mypy.ini', '.mypy.ini', 'pytest.toml', '.pytest.toml',
+    'pytest.ini', '.pytest.ini', 'pyrightconfig.json', 'pyrefly.toml', '.markdownlint-cli2.yaml', 'mise.toml'];
+  for (const file of configs) assert.ok(paths.some((p) => codeownersMatcher(p)(file)), `${file} is not protected`);
+  // Dependency manifests and lockfiles stay unprotected (security.md), and so do other stacks' configs.
+  for (const file of ['pyproject.toml', 'uv.lock', 'biome.json', 'tsconfig.json', '.shellcheckrc']) {
+    assert.ok(!paths.some((p) => codeownersMatcher(p)(file)), `${file} is protected`);
+  }
+});
 
 test('npm config: package-lock.json drives deps, and the adapted fixtures pass', () => {
   const cfgText = readFileSync(cfgPath('typescript'), 'utf8');

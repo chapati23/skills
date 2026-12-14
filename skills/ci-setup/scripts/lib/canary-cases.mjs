@@ -7,11 +7,12 @@
 // Slice 1 builds these cases:
 //   a  clean            every job passes (skippable jobs may skip)
 //   b  lint error       typescript: a file with a `debugger` statement and bad formatting;
+//                       python: a file with an unused import (F401) and bad formatting;
 //                       docs-repo: a shell script with a shellcheck error (SC2045)
-//   d  failing test     typescript only: a test that expects 1 to be 2 (Vitest import, or Jest
-//                       globals in a Jest repo)
+//   d  failing test     typescript and python: a test that expects 1 to be 2 (Vitest import,
+//                       Jest globals in a Jest repo, or a pytest test function)
 //   e  docs-only        only a Markdown file changes
-//   f  workflow touch   typescript only: a comment line appended to .github/workflows/ci.yml.
+//   f  workflow touch   typescript and python: a comment line appended to .github/workflows/ci.yml.
 //                       Only an owner session can push it, because the Agent account has no
 //                       `workflow` scope.
 // Cases c and g to m are out of slice 1. Their checks run offline in this slice (fixtures and
@@ -26,9 +27,11 @@
 //
 // Assumptions that other generated files must meet:
 // - The seeded Vitest `unit` project includes `src/**/*.test.ts` (case d).
+// - pytest collects `tests/test_*.py` (its default when the repo sets no `testpaths`), and the
+//   seeded ruff.toml allows assert in `tests/**` (case d).
 // - The seeded Biome config keeps the defaults for quotes (double) and semicolons (always), so
 //   the case files of a, d and e pass `biome ci`.
-// - The Classifier marks `*.ts` and `*.sh` as `code`, and `docs/**` Markdown as `docs`.
+// - The Classifier marks `*.ts`, `*.py` and `*.sh` as `code`, and `docs/**` Markdown as `docs`.
 // - The job templates name the steps that `expectSteps` lists (assets/templates/workflows/jobs).
 
 import { JOBS, LAYOUTS, CI_OK_JOB } from './constants.mjs';
@@ -43,7 +46,7 @@ export const BUCKETS = ['pass', 'fail', 'pending', 'skipping', 'cancel'];
 export const JOB_FLAGS = { test: 'code', e2e: 'e2e', workflows: 'workflows' };
 
 // The test runners that case d can plant a test for.
-export const TEST_RUNNERS = ['vitest', 'jest'];
+export const TEST_RUNNERS = ['vitest', 'jest', 'pytest'];
 
 // Cases that prove a code job. They need the `code` flag.
 const NEEDS_CODE = ['b', 'd', 'f'];
@@ -71,6 +74,22 @@ const TS_FAILING_TEST = {
   // Jest provides `test` and `expect` as globals; an import of vitest would fail first.
   jest: 'test("ci-setup canary fails on purpose", () => expect(1).toBe(2));\n',
 };
+// A module docstring that ends with a period, so the files also pass a repo's pydocstyle rules.
+const PY_CLEAN = '"""ci-setup canary file."""\n\nCI_SETUP_CANARY = True\n';
+// ruff check reports F401 (unused import) and ruff format --check a format difference. The type
+// checker and the tests still pass: the function has a return annotation.
+const PY_LINT_FAULT = 'import os\ndef ci_setup_canary_lint( ) -> int:\n    return 1\n';
+const PY_FAILING_TEST = {
+  pytest: [
+    '"""ci-setup canary test."""',
+    '',
+    '',
+    'def test_ci_setup_canary_fails_on_purpose() -> None:',
+    '    """Fail on purpose."""',
+    '    assert 1 == 2',
+    '',
+  ].join('\n'),
+};
 const SH_CLEAN = '#!/usr/bin/env bash\nset -euo pipefail\necho "ci-setup canary"\n';
 // SC2045 (error level): iterating over ls output.
 const SH_LINT_FAULT = '#!/usr/bin/env bash\nfor f in $(ls ./*.md); do echo "$f"; done\n';
@@ -89,6 +108,7 @@ const CASES = {
     name: 'clean',
     shapes: {
       typescript: [{ path: 'src/ci-setup-canary.ts', content: TS_CLEAN }],
+      python: [{ path: 'src/ci_setup_canary.py', content: PY_CLEAN }],
       'docs-repo': [{ path: 'scripts/ci-setup-canary.sh', content: SH_CLEAN }],
     },
     expect: {
@@ -101,6 +121,7 @@ const CASES = {
     name: 'lint error',
     shapes: {
       typescript: [{ path: 'src/ci-setup-canary-lint.ts', content: TS_LINT_FAULT }],
+      python: [{ path: 'src/ci_setup_canary_lint.py', content: PY_LINT_FAULT }],
       'docs-repo': [{ path: 'scripts/ci-setup-canary-lint.sh', content: SH_LINT_FAULT }],
     },
     expect: {
@@ -110,6 +131,10 @@ const CASES = {
     expectSteps: {
       typescript: {
         [LAYOUTS.PUBLIC]: [step('lint', 'install', 'success'), step('lint', 'biome', 'failure')],
+        [LAYOUTS.PRIVATE]: PRIVATE_STACK_FAILS,
+      },
+      python: {
+        [LAYOUTS.PUBLIC]: [step('lint', 'install', 'success'), step('lint', 'ruff', 'failure')],
         [LAYOUTS.PRIVATE]: PRIVATE_STACK_FAILS,
       },
       'docs-repo': {
@@ -123,6 +148,7 @@ const CASES = {
     name: 'failing test',
     shapes: {
       typescript: [{ path: 'src/ci-setup-canary.test.ts', content: TS_FAILING_TEST }],
+      python: [{ path: 'tests/test_ci_setup_canary.py', content: PY_FAILING_TEST }],
     },
     expect: {
       [LAYOUTS.PUBLIC]: { classify: 'pass', lint: 'pass', test: 'fail', e2e: 'pass', workflows: 'skipping', [CI_OK_JOB]: 'fail' },
@@ -133,6 +159,10 @@ const CASES = {
         [LAYOUTS.PUBLIC]: [step('test', 'install', 'success'), step('test', 'unit', 'failure')],
         [LAYOUTS.PRIVATE]: PRIVATE_STACK_FAILS,
       },
+      python: {
+        [LAYOUTS.PUBLIC]: [step('test', 'install', 'success'), step('test', 'unit', 'failure')],
+        [LAYOUTS.PRIVATE]: PRIVATE_STACK_FAILS,
+      },
     },
     mustRun: [],
   },
@@ -140,6 +170,7 @@ const CASES = {
     name: 'docs-only',
     shapes: {
       typescript: [{ path: 'docs/ci-setup-canary.md', content: DOC_PAGE }],
+      python: [{ path: 'docs/ci-setup-canary.md', content: DOC_PAGE }],
       'docs-repo': [{ path: 'docs/ci-setup-canary.md', content: DOC_PAGE }],
     },
     expect: {
@@ -153,6 +184,7 @@ const CASES = {
     ownerOnly: true,
     shapes: {
       typescript: [{ path: '.github/workflows/ci.yml', append: WORKFLOW_COMMENT }],
+      python: [{ path: '.github/workflows/ci.yml', append: WORKFLOW_COMMENT }],
     },
     // A workflow file turns every Change flag on (minus the forced-off flags), so every
     // enabled job runs.
@@ -162,6 +194,10 @@ const CASES = {
     },
     expectSteps: {
       typescript: {
+        [LAYOUTS.PUBLIC]: [step('workflows', 'workflow lint', 'success'), step('test', 'unit', 'success')],
+        [LAYOUTS.PRIVATE]: [step('check', 'check:base', 'success'), step('check', 'check:stack', 'success')],
+      },
+      python: {
         [LAYOUTS.PUBLIC]: [step('workflows', 'workflow lint', 'success'), step('test', 'unit', 'success')],
         [LAYOUTS.PRIVATE]: [step('check', 'check:base', 'success'), step('check', 'check:stack', 'success')],
       },
@@ -184,12 +220,15 @@ export function stepMatches(actualName, expectedName) {
   return actualName === expectedName || String(actualName).startsWith(`${expectedName} `);
 }
 
-function notRunReason(id, { forcedOffFlags, testRunner }) {
+function notRunReason(id, { forcedOffFlags, testRunner, shape, shapeChanges = [] }) {
   if (NEEDS_CODE.includes(id) && forcedOffFlags.includes('code')) {
     return 'the Classifier forces the code flag off (no stack files yet), so no code job runs';
   }
   if (id === 'd' && !TEST_RUNNERS.includes(testRunner)) {
-    return `no known test runner (${testRunner ?? 'none'}); the case plants a Vitest or Jest test`;
+    return `no known test runner (${testRunner ?? 'none'}); the case plants a Vitest, Jest or pytest test`;
+  }
+  if (shapeChanges.some((ch) => typeof ch.content === 'object' && !Object.hasOwn(ch.content, testRunner))) {
+    return `the case plants no ${testRunner} test in a ${shape} repo`;
   }
   return null;
 }
@@ -218,7 +257,7 @@ export function buildCase(id, { shape, layout, jobs, offJobs = [], forcedOffFlag
     if (!bucket) throw new Error(`case ${id} has no expectation for job ${job} (${layout})`);
     expect[job] = off.includes(job) ? 'skipping' : bucket;
   }
-  const notRun = notRunReason(id, { forcedOffFlags, testRunner });
+  const notRun = notRunReason(id, { forcedOffFlags, testRunner, shape, shapeChanges });
   const changes = notRun ? [] : shapeChanges.map((ch) => (
     typeof ch.content === 'object' ? { ...ch, content: ch.content[testRunner] } : { ...ch }));
   const expectSteps = (c.expectSteps?.[shape]?.[layout] || [])
