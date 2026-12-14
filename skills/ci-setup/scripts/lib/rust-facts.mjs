@@ -9,6 +9,10 @@ import { parseToml } from './toml-lite.mjs';
 export const RUST_HOST_TARGET = 'x86_64-unknown-linux-gnu';
 // crates.io as Cargo.lock records it (the git index, or the sparse index of Cargo 1.68+).
 const CRATES_IO = ['registry+https://github.com/rust-lang/crates.io-index', 'sparse+https://index.crates.io/'];
+// The registry name of crates.io itself. [registries.crates-io] (for example protocol =
+// "sparse"), registry.default = "crates-io" and registry = "crates-io" on a dependency
+// configure crates.io, not another registry.
+const CRATES_IO_NAME = 'crates-io';
 // The first stable Rust release that knows each edition.
 export const EDITION_FLOOR = { 2015: '1.0.0', 2018: '1.31.0', 2021: '1.56.0', 2024: '1.85.0' };
 // cargo-deny finds a config at each of these paths without --config.
@@ -47,8 +51,33 @@ const maxVersion = (list) => list.filter((v) => rustVersionParts(v)).sort(compar
 // A member path from a members or exclude entry: no leading ./ and no trailing /.
 const normEntry = (p) => posix.normalize(String(p)).replace(/^\.\/+/, '').replace(/\/+$/, '') || '.';
 
-// Cargo expands members with the glob crate, one path component at a time: * and ? stay
-// inside one component.
+const escapeRe = (c) => c.replace(/[.+^$()|{}[\]\\/-]/g, '\\$&');
+
+// One [...] class of the glob crate, from the [ at k: [!...] negates, a ] right after [ or [!
+// is literal, a-b is a range. Returns [regex, index after the class], or null when the class
+// has no closing ] (cargo then stops: "invalid range pattern").
+function globClass(pattern, k) {
+  let j = k + 1;
+  const negate = pattern[j] === '!';
+  if (negate) j += 1;
+  let body = '';
+  for (let first = true; j < pattern.length; first = false) {
+    if (pattern[j] === ']' && !first) return [`[${negate ? '^/' : ''}${body}]`, j + 1];
+    if (pattern[j + 1] === '-' && pattern[j + 2] !== undefined && pattern[j + 2] !== ']') {
+      body += `${escapeRe(pattern[j])}-${escapeRe(pattern[j + 2])}`;
+      j += 3;
+    } else {
+      body += escapeRe(pattern[j]);
+      j += 1;
+    }
+  }
+  return null;
+}
+
+// Cargo expands members with the glob crate, one path component at a time: *, ? and a [...]
+// class stay inside one component. Runs of cargo 1.100.1: crates/[ab] selects a and b,
+// crates/[!a] all but a, crates/[a-b] a and b; ^ is literal in a class. Throws on a pattern
+// that cargo rejects too.
 function memberGlob(pattern) {
   let re = '';
   for (let k = 0; k < pattern.length; k += 1) {
@@ -56,19 +85,25 @@ function memberGlob(pattern) {
     if (c === '*' && pattern[k + 1] === '*') { re += '.*'; k += 1; }
     else if (c === '*') re += '[^/]*';
     else if (c === '?') re += '[^/]';
-    else re += c.replace(/[.+^$()|{}[\]\\]/g, '\\$&');
+    else if (c === '[') {
+      const cls = globClass(pattern, k);
+      if (!cls) throw new Error(`the workspace member pattern "${pattern}" has a [ without a closing ]`);
+      re += cls[0];
+      k = cls[1] - 1;
+    } else re += escapeRe(c);
   }
   return new RegExp(`^${re}$`);
 }
 
-// The directories of the workspace members that [workspace] lists, without the root.
+// The directories of the workspace members that [workspace] lists, without the root. Throws
+// on a member pattern that cargo cannot read either.
 export function expandMembers(files, members = [], exclude = []) {
   const manifestDirs = files.filter((f) => baseName(f) === 'Cargo.toml').map(dirOf);
   const out = new Set();
   for (const raw of members) {
     if (typeof raw !== 'string') continue;
     const p = normEntry(raw);
-    const re = /[*?]/.test(p) ? memberGlob(p) : null;
+    const re = /[*?[]/.test(p) ? memberGlob(p) : null;
     for (const d of manifestDirs) if (re ? re.test(d) : d === p) out.add(d);
   }
   const ex = exclude.filter((e) => typeof e === 'string').map(normEntry);
@@ -98,6 +133,13 @@ function dependencyTables(toml) {
   return tables.filter(isTable);
 }
 
+// A path relative to dir as a repo path, or null when it points outside the repository.
+function repoPath(dir, path) {
+  if (path.startsWith('/')) return null;
+  const target = posix.normalize(posix.join(dir, path)).replace(/\/+$/, '') || '.';
+  return target === '..' || target.startsWith('../') ? null : target;
+}
+
 // Registry and path facts of one manifest. A path resolves against the manifest's directory.
 function dependencyFacts(dir, toml) {
   const registries = [];
@@ -106,17 +148,70 @@ function dependencyFacts(dir, toml) {
     for (const [name, spec] of Object.entries(table)) {
       if (!isTable(spec)) continue;
       for (const k of ['registry', 'registry-index']) {
-        if (typeof spec[k] === 'string') registries.push({ manifest: under(dir, 'Cargo.toml'), dependency: name, [k]: spec[k] });
-      }
-      if (typeof spec.path === 'string') {
-        const target = spec.path.startsWith('/') ? spec.path : posix.normalize(posix.join(dir, spec.path));
-        if (target.startsWith('/') || target === '..' || target.startsWith('../')) {
-          outside.push({ manifest: under(dir, 'Cargo.toml'), dependency: name, path: spec.path });
+        if (typeof spec[k] === 'string' && !(k === 'registry' && spec[k] === CRATES_IO_NAME)) {
+          registries.push({ manifest: under(dir, 'Cargo.toml'), dependency: name, [k]: spec[k] });
         }
+      }
+      if (typeof spec.path === 'string' && repoPath(dir, spec.path) === null) {
+        outside.push({ manifest: under(dir, 'Cargo.toml'), dependency: name, path: spec.path });
       }
     }
   }
   return { registries, outside };
+}
+
+// The repo paths of the path dependencies of one manifest that Cargo follows for workspace
+// membership: the three kinds, also per target. An inherited { workspace = true } takes the
+// path of [workspace.dependencies] in the root manifest, which resolves against the root.
+function pathDependencies(dir, toml, wsDeps) {
+  const tables = DEP_TABLES.map((t) => toml[t]);
+  if (isTable(toml.target)) {
+    for (const spec of Object.values(toml.target)) if (isTable(spec)) tables.push(...DEP_TABLES.map((t) => spec[t]));
+  }
+  const out = [];
+  for (const table of tables.filter(isTable)) {
+    for (const [name, spec] of Object.entries(table)) {
+      if (!isTable(spec)) continue;
+      if (typeof spec.path === 'string') out.push(repoPath(dir, spec.path));
+      else if (spec.workspace === true && isTable(wsDeps?.[name]) && typeof wsDeps[name].path === 'string') out.push(repoPath('.', wsDeps[name].path));
+    }
+  }
+  return out.filter((p) => p !== null && p !== '.');
+}
+
+// Every manifest that the build reads: the root, the members that [workspace] lists, and the
+// path dependencies inside the repo, followed from each of them. Cargo adds a path dependency
+// of a member to the workspace unless exclude covers it (runs of cargo 1.100.1 with cargo
+// metadata: also a dev-dependency, a target-specific one, one inherited from
+// [workspace.dependencies], and one of an implicit member; not one reached only through an
+// excluded crate). Returns [dir, toml, member] rows, the root first.
+function collectManifests(files, read, rootToml, ws, memberDirs) {
+  const exclude = (Array.isArray(ws?.exclude) ? ws.exclude : []).filter((e) => typeof e === 'string').map(normEntry);
+  const excluded = (d) => exclude.some((e) => d === e || d.startsWith(`${e}/`));
+  const wsDeps = isTable(ws?.dependencies) ? ws.dependencies : null;
+  const rows = new Map();
+  const queue = [];
+  const visit = (dir, toml, member) => {
+    const row = rows.get(dir);
+    if (row && (row[2] || !member)) return;
+    if (row) row[2] = true;
+    else rows.set(dir, [dir, toml, member]);
+    queue.push([dir, toml, member]);
+  };
+  if (rootToml) visit('.', rootToml, true);
+  for (const dir of memberDirs) {
+    const toml = read(under(dir, 'Cargo.toml'));
+    if (toml) visit(dir, toml, true);
+  }
+  while (queue.length > 0) {
+    const [dir, toml, member] = queue.shift();
+    for (const dep of pathDependencies(dir, toml, wsDeps)) {
+      if (!files.includes(under(dep, 'Cargo.toml'))) continue;
+      const depToml = rows.get(dep)?.[1] ?? read(under(dep, 'Cargo.toml'));
+      if (depToml) visit(dep, depToml, Boolean(ws) && member && !excluded(dep));
+    }
+  }
+  return [...rows.values()].sort(([a], [b]) => (a === '.' ? -1 : b === '.' ? 1 : a < b ? -1 : a > b ? 1 : 0));
 }
 
 // Does the package have a lib target that cargo test --doc can test? A [lib] table (its path
@@ -168,6 +263,8 @@ function lockSources(lock) {
   const src = (p) => (typeof p.source === 'string' ? p.source : '');
   return {
     git: names(packages.filter((p) => src(p).startsWith('git+'))),
+    // Git sources that Cargo fetches over SSH: git+ssh://, or the scp form user@host:path.
+    git_ssh: names(packages.filter((p) => /^git\+(ssh:\/\/|[^/:@]+@[^/:]+:)/.test(src(p)))),
     registries: [...new Set(packages.map(src).filter((s) => /^(registry|sparse)\+/.test(s) && !CRATES_IO.includes(s)))].sort(),
     sys: names(packages.filter((p) => /-sys$/.test(String(p.name)))),
   };
@@ -187,9 +284,30 @@ function cargoConfigFacts(files, read) {
     rustflags: 'rustflags' in build || 'rustdocflags' in build || targetFlags,
     warnings: typeof build.warnings === 'string' ? build.warnings : null,
     sources: isTable(c.source) ? Object.keys(c.source).sort() : [],
-    registries: isTable(c.registries) ? Object.keys(c.registries).sort() : [],
-    default_registry: isTable(c.registry) && typeof c.registry.default === 'string' ? c.registry.default : null,
+    // Registries other than crates.io (CRATES_IO_NAME).
+    registries: isTable(c.registries) ? Object.keys(c.registries).filter((n) => n !== CRATES_IO_NAME).sort() : [],
+    default_registry: isTable(c.registry) && typeof c.registry.default === 'string' && c.registry.default !== CRATES_IO_NAME ? c.registry.default : null,
   };
+}
+
+// The paths of the root .cargo config that point outside the repository: path overrides
+// (paths = [...]) and path dependencies in [patch.<source>]. Cargo resolves both against the
+// parent directory of .cargo, here the repo root (the Cargo configuration reference,
+// "Config-relative paths"; runs of cargo 1.100.1).
+function cargoConfigOutside(files, read) {
+  const file = ['.cargo/config', '.cargo/config.toml'].find((f) => files.includes(f)) ?? null;
+  const c = file ? read(file) ?? {} : {};
+  const out = [];
+  (Array.isArray(c.paths) ? c.paths : []).forEach((p, k) => {
+    if (typeof p === 'string' && repoPath('.', p) === null) out.push({ manifest: file, dependency: `paths[${k}]`, path: p });
+  });
+  for (const table of Object.values(isTable(c.patch) ? c.patch : {})) {
+    if (!isTable(table)) continue;
+    for (const [name, spec] of Object.entries(table)) {
+      if (isTable(spec) && typeof spec.path === 'string' && repoPath('.', spec.path) === null) out.push({ manifest: file, dependency: name, path: spec.path });
+    }
+  }
+  return out;
 }
 
 // The channel of rust-toolchain.toml: exact (X.Y or X.Y.Z), stable, beta or nightly (dated or
@@ -223,16 +341,72 @@ function toolchainFacts(files, read) {
   };
 }
 
-function denyFacts(files, read) {
-  return DENY_CONFIGS.filter((f) => files.includes(f)).map((f) => {
+// The repo's own cargo-deny configs. A config that an earlier run seeded (the manifest's
+// seeded_files) is not the repo's own.
+function denyFacts(files, read, seeded) {
+  return DENY_CONFIGS.filter((f) => files.includes(f) && !seeded.has(f)).map((f) => {
     const c = read(f, { optional: true });
     const ignore = isTable(c?.advisories) && Array.isArray(c.advisories.ignore) ? c.advisories.ignore.length : 0;
     return { path: f, sections: c ? Object.keys(c).filter((k) => isTable(c[k])).sort() : [], ignore };
   });
 }
 
+// A cfg or cfg_attr attribute that names a platform: target_os, target_family, target_arch,
+// unix or windows (also inside all, any or not).
+const CFG_ATTR = /#!?\[\s*cfg(?:_attr)?\s*\(([^\]]*)\]/g;
+const PLATFORM_WORD = /\b(?:target_os|target_family|target_arch|unix|windows)\b/;
+// A test attribute: #[test], or a path that ends in test, such as #[tokio::test].
+const TEST_ATTR = /#\[\s*(?:[A-Za-z_][\w]*::)*test\b/;
+// A crate-level feature attribute: #![feature(...)], or #![cfg_attr(<a condition that names a
+// Cargo feature>, feature(...))], which --all-features turns on.
+const FEATURE_ATTR = /#!\[\s*(?:feature\s*\(|cfg_attr\s*\([^\]]*?\bfeature\s*=[^\]]*?\bfeature\s*\()/;
+// doc = include_str!("path") (also a raw string, r"path"), relative to the file, or
+// doc = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/path")), relative to the crate.
+const DOC_INCLUDE = /\bdoc\s*=\s*include_str!\s*\(\s*(?:(?:r#*)?"([^"\\]+)"#*|concat!\s*\(\s*env!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,\s*"([^"\\]+)"\s*\))\s*\)/g;
+
+// A string literal on one line, or a line comment. The string comes first, so that a // inside a
+// string (a URL) does not cut the line.
+const LINE_COMMENT = /"(?:[^"\\\n]|\\.)*"|\/\/.*$/gm;
+
+// Facts that discover reads from the text of every *.rs file in the tree, with line comments
+// removed. It searches text and parses no Rust:
+// - platform_tests: files that hold a test attribute and a cfg attribute that names a
+//   platform (CFG_ATTR, PLATFORM_WORD), anywhere in the same file;
+// - nightly_features: files with a crate-level feature attribute (FEATURE_ATTR);
+// - doc_markdown: the files that rustdoc reads as docs: the doc = include_str!(...) targets
+//   that exist in the tree, and the *.md files under src/ of a workspace member other than
+//   the root (the root's src/ is code already).
+function sourceFacts(root, files, members) {
+  const platform = [];
+  const nightly = [];
+  const docs = new Set();
+  const manifestDirs = new Set(files.filter((f) => baseName(f) === 'Cargo.toml').map(dirOf));
+  const crateOf = (f) => {
+    for (let d = dirOf(f); ; d = dirOf(d)) {
+      if (manifestDirs.has(d)) return d;
+      if (d === '.') return null;
+    }
+  };
+  for (const f of files.filter((x) => x.endsWith('.rs'))) {
+    const text = (readText(root, f) ?? '').replace(LINE_COMMENT, (m) => (m.startsWith('"') ? m : ''));
+    if (TEST_ATTR.test(text) && [...text.matchAll(CFG_ATTR)].some((m) => PLATFORM_WORD.test(m[1]))) platform.push(f);
+    if (FEATURE_ATTR.test(text)) nightly.push(f);
+    for (const m of text.matchAll(DOC_INCLUDE)) {
+      const crate = m[2] === undefined ? null : crateOf(f);
+      const target = m[1] !== undefined ? repoPath(dirOf(f), m[1]) : crate === null ? null : repoPath(crate, m[2].replace(/^\/+/, ''));
+      if (target && files.includes(target)) docs.add(target);
+    }
+  }
+  for (const m of members) {
+    if (m.path === '.') continue;
+    for (const f of files) if (f.startsWith(`${m.path}/src/`) && f.endsWith('.md')) docs.add(f);
+  }
+  return { platform_tests: platform, nightly_features: nightly, doc_markdown: [...docs].sort() };
+}
+
 // Everything discover records about a Rust repo. git: the tree came from git ls-files.
-export function rustFacts(root, files, warnings, { git = false } = {}) {
+// seeded: the files that an earlier run seeded (the manifest's seeded_files).
+export function rustFacts(root, files, warnings, { git = false, seeded = new Set() } = {}) {
   const unreadable = [];
   const cache = new Map();
   // Parse one TOML file. A file that the reader cannot parse is recorded (a stop for the files
@@ -258,15 +432,18 @@ export function rustFacts(root, files, warnings, { git = false } = {}) {
   const wsPackage = isTable(ws?.package) ? ws.package : null;
   const kind = !rootToml ? null : isTable(rootToml.package) ? (ws ? 'package-workspace' : 'package') : (ws ? 'virtual' : 'none');
 
-  const memberDirs = ws ? expandMembers(files, Array.isArray(ws.members) ? ws.members : [], Array.isArray(ws.exclude) ? ws.exclude : []) : [];
-  const manifests = [];
-  if (rootToml) manifests.push(['.', rootToml]);
-  for (const dir of memberDirs) {
-    const toml = read(under(dir, 'Cargo.toml'));
-    if (toml) manifests.push([dir, toml]);
+  const memberErrors = [];
+  let memberDirs = [];
+  try {
+    memberDirs = ws ? expandMembers(files, Array.isArray(ws.members) ? ws.members : [], Array.isArray(ws.exclude) ? ws.exclude : []) : [];
+  } catch (err) {
+    memberErrors.push(err.message);
   }
+  const all = collectManifests(files, read, rootToml, ws, memberDirs);
+  // The root and the workspace members; the other rows are path dependencies that are not members.
+  const manifests = all.filter(([, , member]) => member);
   const members = manifests.filter(([, t]) => isTable(t.package)).map(([dir, t]) => memberFacts(files, dir, t, wsPackage));
-  const deps = manifests.map(([dir, t]) => dependencyFacts(dir, t));
+  const deps = all.map(([dir, t]) => dependencyFacts(dir, t));
   const lock = files.includes('Cargo.lock') ? read('Cargo.lock') : null;
   const editions = members.map((m) => m.edition).filter((e) => e in EDITION_FLOOR);
   const edition = editions.length ? String(Math.max(...editions.map(Number))) : null;
@@ -286,10 +463,13 @@ export function rustFacts(root, files, warnings, { git = false } = {}) {
     cargo_config: cargoConfigFacts(files, read),
     lock_sources: lockSources(lock),
     dependency_registries: deps.flatMap((d) => d.registries),
-    path_outside: deps.flatMap((d) => d.outside),
+    path_outside: [...deps.flatMap((d) => d.outside), ...cargoConfigOutside(files, read)],
+    // Workspace member patterns that cargo cannot expand either.
+    member_errors: memberErrors,
+    ...sourceFacts(root, files, members),
     lints: manifests.filter(([, t]) => isTable(t.lints) || isTable(t.workspace?.lints))
       .map(([dir, t]) => `${isTable(t.lints) ? '[lints]' : '[workspace.lints]'} in ${under(dir, 'Cargo.toml')}`),
-    deny_configs: denyFacts(files, read),
+    deny_configs: denyFacts(files, read, seeded instanceof Set ? seeded : new Set(seeded)),
     audit_configs: AUDIT_CONFIGS.filter((f) => files.includes(f)),
     supply_chain: files.some((f) => f.startsWith('supply-chain/')),
     nextest_config: files.includes('.config/nextest.toml'),
@@ -313,8 +493,12 @@ export function rustSupport(r) {
   if (r.root_manifest === null || r.root_manifest === 'none') {
     return 'A Rust repo needs a root Cargo.toml with a [package] or a [workspace] table. Add one (for example a virtual workspace that lists the crates), then run ci-setup again.';
   }
+  if ((r.member_errors ?? []).length > 0) {
+    return `Cargo.toml: ${r.member_errors.join('; ')}. cargo cannot expand it either. Fix [workspace] members, then run ci-setup again.`;
+  }
   const lock = r.lockfile;
-  if (lock.ignored) {
+  // A tracked Cargo.lock is checked out in CI even when an ignore rule matches it.
+  if (lock.ignored && lock.tracked !== true) {
     return 'Cargo.lock is ignored by .gitignore. Every cargo command in CI passes --locked, which needs the committed Cargo.lock. Remove the rule, commit Cargo.lock, then run ci-setup again.';
   }
   if (!lock.present) {
@@ -363,6 +547,10 @@ export function rustSupport(r) {
   }
   if (cfg && cfg.sources.length > 0) {
     return `${cfg.file} replaces sources (${quoteList(cfg.sources.map((s) => `[source.${s}]`))}), for example to vendor them. This version does not support source replacement or vendored sources.`;
+  }
+  const ssh = r.lock_sources.git_ssh ?? [];
+  if (ssh.length > 0) {
+    return `Cargo.lock fetches git dependencies over SSH (${quoteList(ssh)}). The CI runner has no SSH key, so it cannot fetch them. Use an https URL for a public repository, then run ci-setup again.`;
   }
   if (r.path_outside.length > 0) {
     const list = r.path_outside.map((d) => `${d.dependency} in ${d.manifest} (path = "${d.path}")`);

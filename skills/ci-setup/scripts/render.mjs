@@ -22,7 +22,8 @@
 // creates none of them.
 // Exit codes: 0 ok, 1 failed (invariant errors), 2 incomplete (bad usage or input, or an
 // organization-owned repo without --owner), 3 precondition not met (discovery stopped,
-// unsupported shape, or no Declared stack).
+// unsupported shape, no Declared stack, or a Rust repo whose rust-version or edition needs a
+// newer Rust than the 14-day rule admits).
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -33,7 +34,7 @@ import { checkInvariants } from './lib/invariants.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import {
   buildManifest, CODEOWNERS_END, CODEOWNERS_LOCATIONS, CODEOWNERS_START, findTokens, isCopiedAsset,
-  MARKDOWNLINT_MIN_VERSION,
+  MARKDOWNLINT_MIN_VERSION, PreconditionError,
   mergeAgentsMd, mergeClaudeMd, mergeCodeowners, renderRepoFiles, requiredKeys as fileKeys,
   resolveStack, stackTasks, stripCodeownersBlock, unavailableFeatures,
 } from './lib/render-files.mjs';
@@ -467,6 +468,7 @@ export async function main(argv, { deps, out = (s) => process.stdout.write(`${s}
     return args.command === 'spec' ? await runSpec(args, loaded, io) : await runRender(args, loaded, io);
   } catch (e) {
     if (e instanceof UsageError) { err(`render: ${e.message}\n${USAGE}`); return EXIT.INCOMPLETE; }
+    if (e instanceof PreconditionError) { err(`render: precondition not met: ${e.message}`); return EXIT.PRECONDITION; }
     err(`render: ${e.message}`);
     return EXIT.FAIL;
   }

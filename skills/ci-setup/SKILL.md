@@ -282,7 +282,7 @@ node <skill>/scripts/settings.mjs plan --facts <state>/facts.json --discovery <s
   `--owner <login>` with the owner session's login
   (`gh api user --jq .login`), because CODEOWNERS needs a person.
 - `render` runs the generator invariants. Exit 1 lists each violation. Do not
-  edit generated files to hide one; report it.
+  edit generated files to hide one; report it. Exit 3: `references/generate.md`.
 - `settings.mjs plan` takes the Agent account from
   `discovery.agent_account.login`. When discover found no single candidate,
   the plan has no Agent account. The user can name one at the confirmation

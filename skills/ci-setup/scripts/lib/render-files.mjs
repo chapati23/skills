@@ -15,6 +15,7 @@ import {
 import { PM_EXEC } from './render-workflows.mjs';
 import { compareVersions } from '../versions.mjs';
 import { compareRust } from './rust-facts.mjs';
+import { compileGlobs } from '../../assets/ci/classify.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const SKILL_ROOT = join(HERE, '..', '..');
@@ -60,6 +61,15 @@ export const TOOL_KEYS = {
 export const RUST_SELECTION = '--workspace --all-features';
 // nextest writes skipped tests to the JUnit report (junit.report-skipped) from 0.9.143 on.
 export const NEXTEST_MIN_VERSION = '0.9.143';
+// The Rust cache restores ~/.local/share/mise but not the rustup toolchains (references/rust.md,
+// "Cache"). From 2026.10.13 on, mise install treats Rust as installed only when rustup lists
+// the toolchain with every requested component and the components of its profile
+// (is_install_satisfied of the core rust plugin, read in the mise source); else it installs it.
+export const MISE_RUST_MIN_VERSION = '2026.10.13';
+
+// A condition of the repository that blocks the render, such as a Rust floor above every
+// admitted release. render.mjs exits 3 (precondition not met) on it.
+export class PreconditionError extends Error {}
 
 // Package managers the TypeScript stack supports. pnpm is the default for new repos (Q14);
 // an existing repo keeps its detected manager (report section 4.1).
@@ -511,6 +521,10 @@ function checkVersions(ctx) {
     throw new Error(`markdownlint-cli2 ${md} is older than ${MARKDOWNLINT_MIN_VERSION}: it ignores the "overrides" key of the seeded .markdownlint-cli2.yaml, so prompt files would fail MD033 and MD040. Pin ${MARKDOWNLINT_MIN_VERSION} or later`);
   }
   if (ctx.stack === 'rust') {
+    const mise = versionOf(ctx, TOOL_KEYS.mise);
+    if (compareVersions(mise, MISE_RUST_MIN_VERSION) < 0) {
+      throw new Error(`mise ${mise} is older than ${MISE_RUST_MIN_VERSION}: after a cache restore it can treat Rust as installed while rustup lacks the toolchain or clippy and rustfmt. Pin ${MISE_RUST_MIN_VERSION} or later`);
+    }
     const nextest = versionOf(ctx, TOOL_KEYS.nextest);
     if (compareVersions(nextest, NEXTEST_MIN_VERSION) < 0) {
       throw new Error(`cargo-nextest ${nextest} is older than ${NEXTEST_MIN_VERSION}: it has no junit.report-skipped setting, so the seeded .github/ci/nextest.toml fails. Pin ${NEXTEST_MIN_VERSION} or later`);
@@ -717,6 +731,22 @@ function rustDecisions(r) {
   if (harness.length) {
     out.push({ key: 'custom_harness', value: `[[test]] targets with harness = false: ${listNames(harness)}. nextest lists the tests of each test binary with libtest's --list --format terse; a binary that does not answer it fails test-integration with exit 104 ("creating test list failed"). A harness that implements the list protocol, such as libtest-mimic, can work (not tested)`, source: 'detected', needs_review: true });
   }
+  const git = rust.lock_sources?.git ?? [];
+  if (git.length) {
+    out.push({ key: 'git_dependencies', value: `Cargo.lock holds the git dependencies ${listNames(git)}. CI fetches them without credentials: a private repository fails at the install task (cargo fetch --locked). The audit prints each one as not audited`, source: 'detected', needs_review: true });
+  }
+  const platform = rust.platform_tests ?? [];
+  if (platform.length) {
+    out.push({ key: 'platform_tests', value: `${listNames(platform)} hold tests and a cfg attribute that names a platform (target_os, target_family, target_arch, unix or windows). CI runs on x86_64-unknown-linux-gnu only. Phase 6 seeds min_tests and max_skipped from a run on this machine; on another platform it can count tests that CI does not build, or run tests that CI skips (cfg_attr(..., ignore)), and the Setup PR then fails test-baseline. Seed the baseline on Linux, or set min_tests and max_skipped in .github/ci/test-baseline.json by hand to the executed and skipped counts of a Linux run`, source: 'detected', needs_review: true });
+  }
+  const nightly = rust.nightly_features ?? [];
+  if (nightly.length) {
+    out.push({ key: 'nightly_features', value: `${listNames(nightly)} have a crate-level feature attribute (#![feature(...)], or a cfg_attr that a Cargo feature turns on, which --all-features does). The pinned stable Rust rejects it (E0554), so lint and the test tasks fail. Remove it (for benches, use a harness that builds on stable), or gate it behind a cfg that CI does not set`, source: 'detected', needs_review: true });
+  }
+  const docMd = rust.doc_markdown ?? [];
+  if (docMd.length) {
+    out.push({ key: 'doc_markdown', value: `rustdoc compiles ${listNames(docMd)} (a doc = include_str!(...) target, or Markdown under src/ of a member); their code blocks are doc tests. .github/ci/classify.json lists them as code, so a change to one of them runs the code jobs. A file that a crate includes later is docs only: run ci-setup again or add it to the code patterns of .github/ci/classify.json`, source: 'detected' });
+  }
   const sys = rust.lock_sources?.sys ?? [];
   if (sys.length) {
     out.push({ key: 'native_deps', value: `Cargo.lock holds the -sys crates ${listNames(sys)}; they build or link native libraries, which the runner image may lack`, source: 'detected', needs_review: true });
@@ -741,7 +771,7 @@ function renderRustMise(ctx, common) {
     const version = versionOf(ctx, TOOL_KEYS.rust);
     if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Rust version ${version} is not X.Y.Z`);
     if (rust.floor && compareRust(version, rust.floor) < 0) {
-      throw new Error(`Rust ${version}, the newest release that the 14-day rule admits, is older than ${rust.floor}, the lowest version that the rust-version and the edition of the crates allow; run ci-setup again when a newer Rust release is 14 days old`);
+      throw new PreconditionError(`Rust ${version}, the newest release that the 14-day rule admits, is older than ${rust.floor}, the lowest version that the rust-version and the edition of the crates allow; run ci-setup again when a newer Rust release is 14 days old`);
     }
     rustTool = `# rustup installs this release with the minimal profile plus clippy and rustfmt.\nrust = { version = "${version}", profile = "minimal", components = ["clippy", "rustfmt"] }`;
     ctx.decisions.push(tc.file === 'rust-toolchain.toml'
@@ -882,8 +912,34 @@ function copyClassifierAssets(ctx, files) {
   if (ctx.stack === 'rust') scripts.push('cargo-unaudited.mjs');
   for (const s of scripts) files.set(`.github/ci/${s}`, read(s));
   const pm = ctx.stack === 'typescript' ? ctx.pmName : null;
-  files.set('.github/ci/classify.json', adaptClassifierConfig(read(`config/${ctx.stack}/classify.json`), pm));
-  files.set('.github/ci/classify.fixtures.json', adaptClassifierConfig(read(`config/${ctx.stack}/classify.fixtures.json`), pm));
+  let config = adaptClassifierConfig(read(`config/${ctx.stack}/classify.json`), pm);
+  let fixtures = adaptClassifierConfig(read(`config/${ctx.stack}/classify.fixtures.json`), pm);
+  const docMd = ctx.stack === 'rust' ? ctx.facts.rust?.doc_markdown ?? [] : [];
+  if (docMd.length) [config, fixtures] = withCodePaths(config, fixtures, docMd);
+  files.set('.github/ci/classify.json', config);
+  files.set('.github/ci/classify.fixtures.json', fixtures);
+}
+
+// A repo path as a Classifier glob that matches it: the glob tokens * ? { } , become ?.
+const literalGlob = (path) => path.replace(/[*?{},]/g, '?');
+
+// Adds repo paths to the code patterns of a Classifier config, such as the Markdown files that
+// rustdoc compiles (doc_markdown). The config keeps its layout. A fixture row that expects no
+// code flag for such a path loses that path, and a row with no path left is dropped, so the
+// seeded fixtures still pass; the fixtures are then written again as JSON.
+export function withCodePaths(configText, fixturesText, paths) {
+  const globs = paths.map(literalGlob);
+  const config = configText.replace(/("code": \[[^\]]*?)\]/, (m, head) => `${head},\n             ${globs.map((g) => JSON.stringify(g)).join(', ')}]`);
+  const isCode = compileGlobs(globs);
+  const fx = JSON.parse(fixturesText);
+  let changed = false;
+  fx.rows = fx.rows.flatMap((row) => {
+    if ((row.mode ?? 'diff') !== 'diff' || row.expect?.code !== false || !(row.paths ?? []).some(isCode)) return [row];
+    changed = true;
+    const kept = row.paths.filter((p) => !isCode(p));
+    return kept.length ? [{ ...row, paths: kept }] : [];
+  });
+  return [config, changed ? `${JSON.stringify(fx, null, 2)}\n` : fixturesText];
 }
 
 // The TypeScript Classifier config names the pnpm lockfile. An npm repo gets the same config

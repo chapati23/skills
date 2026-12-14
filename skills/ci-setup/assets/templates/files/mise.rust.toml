@@ -55,17 +55,19 @@ run = '''git rev-parse --is-inside-work-tree >/dev/null && git ls-files -z --cac
 # nextest reads only .github/ci/nextest.toml (--config-file), not .config/nextest.toml. Its
 # ci-setup profile writes JUnit XML to target/nextest/ci-setup/junit.xml under the workspace
 # root, and the task copies that file to reports/ for test-baseline. Each task first removes
-# both files, so a failed build or test listing leaves no old report behind. --no-tests=pass:
-# a repo with no tests yet passes; test-baseline catches deleted tests once it is seeded.
+# both files, so a failed build or test listing leaves no old report behind. A failed copy
+# fails the task (exit 1 when nextest passed), so test-baseline never counts a partial suite.
+# --no-tests=pass: a repo with no tests yet passes; test-baseline catches deleted tests once it
+# is seeded.
 # The tasks run from the repo root, because nextest resolves --config-file against the
 # current directory.
 [tasks.test]
 description = "__TEST_DESCRIPTION__"
-run = '''j=target/nextest/ci-setup/junit.xml; r=reports/junit-unit.xml; rm -f "$j" "$r"; s=0; cargo nextest run --locked __RUST_SELECTION__ --config-file .github/ci/nextest.toml --profile ci-setup --no-fail-fast --no-tests=pass -E 'not kind(test)' || s=$?; if [ -f "$j" ]; then mkdir -p reports && cp "$j" "$r"; fi; __DOCTEST__exit "$s"'''
+run = '''j=target/nextest/ci-setup/junit.xml; r=reports/junit-unit.xml; rm -f "$j" "$r"; s=0; cargo nextest run --locked __RUST_SELECTION__ --config-file .github/ci/nextest.toml --profile ci-setup --no-fail-fast --no-tests=pass -E 'not kind(test)' || s=$?; if [ -f "$j" ]; then mkdir -p reports && cp "$j" "$r" || { echo "cannot copy $j to $r" >&2; [ "$s" -ne 0 ] || s=1; }; fi; __DOCTEST__exit "$s"'''
 
 [tasks.test-integration]
 description = "Integration tests: the test targets (tests/*.rs and [[test]]) with nextest"
-run = '''j=target/nextest/ci-setup/junit.xml; r=reports/junit-integration.xml; rm -f "$j" "$r"; s=0; cargo nextest run --locked __RUST_SELECTION__ --config-file .github/ci/nextest.toml --profile ci-setup --no-fail-fast --no-tests=pass -E 'kind(test)' || s=$?; if [ -f "$j" ]; then mkdir -p reports && cp "$j" "$r"; fi; exit "$s"'''
+run = '''j=target/nextest/ci-setup/junit.xml; r=reports/junit-integration.xml; rm -f "$j" "$r"; s=0; cargo nextest run --locked __RUST_SELECTION__ --config-file .github/ci/nextest.toml --profile ci-setup --no-fail-fast --no-tests=pass -E 'kind(test)' || s=$?; if [ -f "$j" ]; then mkdir -p reports && cp "$j" "$r" || { echo "cannot copy $j to $r" >&2; [ "$s" -ne 0 ] || s=1; }; fi; exit "$s"'''
 
 [tasks.test-baseline]
 description = "Compare the JUnit reports with .github/ci/test-baseline.json"
@@ -76,7 +78,9 @@ description = "Dependency audit: cargo-deny checks the runtime and build depende
 # cargo-unaudited.mjs prints a warning for each git dependency and each path dependency outside
 # the repo: no advisory covers them. cargo deny then checks the crates of Cargo.lock against the
 # RustSec advisory database, which it downloads on each run. --exclude-dev leaves out the
-# dev-dependencies. Only the advisories check runs. Every vulnerability advisory fails the task.
+# dev-dependencies. Only the advisories check runs. With the cargo-deny defaults, every
+# vulnerability and notice advisory fails the task, and so does an unmaintained or unsound
+# advisory on a direct dependency of a workspace crate.
 # To accept one advisory, add { id = "RUSTSEC-...", reason = "..." } to the ignore list of the
 # [advisories] table in the cargo-deny config (deny.toml).
 run = ["node .github/ci/cargo-unaudited.mjs --locked --all-features", "cargo deny --locked __RUST_SELECTION__ --exclude-dev check advisories"]

@@ -66,6 +66,35 @@ test('strings: escapes, literal strings and both multi-line forms', () => {
   assert.equal(t.quotes, 'a ""quoted"" end""');
 });
 
+test('a multi-line string may end with one or two quotes before its delimiter', () => {
+  // TOML 1.0; Python's tomllib reads the same values.
+  const t = parseToml("a = '''x''''\nb = '''x'''''\nc = \"\"\"x\"\"\"\"\nd = \"\"\"x\"\"\"\"\"\ne = '''x'''\n");
+  assert.deepEqual({ ...t }, { a: "x'", b: "x''", c: 'x"', d: 'x""', e: 'x' });
+});
+
+test('a table defined twice and an extended inline table or array throw, as in TOML 1.0', () => {
+  const bad = [
+    ['[a]\nx = 1\n[a]\ny = 2\n', /table a is defined twice/],
+    ['a.b = 1\n[a]\nc = 2\n', /table a is defined twice/],
+    ['[fruit]\napple.color = "red"\n[fruit.apple]\nx = 1\n', /table fruit\.apple is defined twice/],
+    ['[[a]]\nx = 1\n[a]\n', /table a is defined twice/],
+    ['[a.b]\nc = 1\n[a]\nb.d = 2\n', /adds to the table b/],
+    ['a = { x = 1 }\n[a.y]\n', /extends an inline table/],
+    ['a = { x = 1 }\na.y = 2\n', /extends an inline table/],
+    ['a = [1]\n[[a]]\n', /not an array of tables/],
+  ];
+  for (const [text, re] of bad) {
+    assert.throws(() => parseToml(text, { file: 'Cargo.toml' }), (e) => e instanceof TomlLiteError && re.test(e.message), text);
+  }
+  // Valid: a super-table defined after its sub-table, sub-tables below dotted keys, more
+  // dotted keys in one section, and a table below an element of an array of tables.
+  assert.deepEqual(parseToml('[x.y.z]\nw = 1\n[x]\nv = 2\n'), { x: { y: { z: { w: 1 } }, v: 2 } });
+  assert.deepEqual(parseToml('[fruit]\napple.color = "red"\napple.taste = "sweet"\n[fruit.apple.texture]\nsmooth = true\n'),
+    { fruit: { apple: { color: 'red', taste: 'sweet', texture: { smooth: true } } } });
+  assert.deepEqual(parseToml('[[a]]\nx = 1\n[a.b]\ny = 2\n[[a]]\nx = 2\n'), { a: [{ x: 1, b: { y: 2 } }, { x: 2 }] });
+  assert.deepEqual(parseToml('a = { b.c = 1, b.d = 2 }\n'), { a: { b: { c: 1, d: 2 } } });
+});
+
 test('numbers, booleans and dates', () => {
   const t = parseToml('a = 1_000\nb = -0x1F\nc = 0o17\nd = 0b101\ne = 3.5e2\nf = +inf\ng = true\nh = 1979-05-27T07:32:00Z\ni = 1979-05-27 07:32:00\nj = 07:32:00\n');
   assert.deepEqual({ ...t, f: String(t.f) }, { a: 1000, b: -31, c: 15, d: 5, e: 350, f: 'Infinity', g: true, h: '1979-05-27T07:32:00Z', i: '1979-05-27 07:32:00', j: '07:32:00' });

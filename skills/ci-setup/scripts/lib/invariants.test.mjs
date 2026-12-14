@@ -221,7 +221,7 @@ const RUST_MUTATIONS = [
   ['nextest-report', "--no-tests=pass -E 'kind(test)'", "-E 'kind(test)'"],
   ['nextest-report', 'r=reports/junit-integration.xml; rm -f "$j" "$r";', 'r=reports/junit-integration.xml; rm -f "$j";'],
   ['nextest-report', "-E 'kind(test)' || s=$?;", "-E 'kind(test)' || true;"],
-  ['nextest-report', 'cp "$j" "$r"; fi; exit "$s"', 'cp "$j" "$r"; fi'],
+  ['nextest-report', 's=1; }; fi; exit "$s"', 's=1; }; fi'],
   ['rust-toolchain-source', /^rust = .*$/m, 'rust = "1.99.1"'],
   ['rust-toolchain-source', 'version = "1.99.1", profile', 'version = "stable", profile'],
   ['rust-toolchain-source', 'profile = "minimal"', 'profile = "default"'],

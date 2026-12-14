@@ -1117,6 +1117,8 @@ test('rustCaseCrate picks the root package or the first member with autotests on
   assert.equal(rustCaseCrate({ root_manifest: 'virtual', members: [] }), null);
   // No Cargo.toml yet (a Declared rust stack): the root, while the code flag stays off.
   assert.equal(rustCaseCrate(null), '.');
+  // What discover records for such a repo (discover.test.mjs checks the real output).
+  assert.equal(rustCaseCrate({ root_manifest: null, members: [] }), '.');
   for (const bad of ['', '/abs', '../x', 'a/../b', 'a/', 'a\\b']) assert.throws(() => checkCrateDir(bad), /bad crate directory/, bad);
   assert.equal(checkCrateDir('./crates/core'), 'crates/core');
 });

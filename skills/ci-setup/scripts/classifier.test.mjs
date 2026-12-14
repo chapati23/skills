@@ -158,7 +158,15 @@ for (const shape of SHAPES) {
     const results = runFixtures(readJson(cfgPath(shape)), readJson(fixPath(shape)));
     const failed = results.filter((r) => !r.ok);
     assert.deepEqual(failed, []);
-    assert.deepEqual(readJson(fixPath(shape)).protected_paths, PROTECTED_PATHS);
+    // The fixtures list paths of PROTECTED_PATHS in its order: every path that the shape's
+    // manifest protects, and no anchored path that only another stack gets.
+    const listed = readJson(fixPath(shape)).protected_paths;
+    assert.deepEqual(listed, PROTECTED_PATHS.filter((p) => listed.includes(p)));
+    const own = protectedPaths(shape);
+    for (const p of own) assert.ok(listed.includes(p), `${p} is protected but not in the fixtures`);
+    for (const p of PROTECTED_PATHS.filter((x) => x.startsWith('/') && !own.includes(x))) {
+      assert.ok(!listed.includes(p), `${p} is protected only in another stack`);
+    }
   });
 
   test(`fixtures ${shape}: every config file that a CI tool reads is a protected path`, () => {

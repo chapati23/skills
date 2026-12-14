@@ -4,11 +4,11 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, matchesGlob } from 'node:path';
 import { after, describe, test } from 'node:test';
-import { codeownersMatcher } from '../assets/ci/classify.mjs';
+import { classifyPaths, codeownersMatcher, runFixtures } from '../assets/ci/classify.mjs';
 import { GATE_MAP, LAYOUTS, MANAGED_HEADER, MANIFEST_SCHEMA, PROTECTED_PATHS } from './lib/constants.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import {
@@ -107,7 +107,8 @@ function rustFacts(over = {}) {
     members: [{ path: '.', name: 'demo', lib: false, autotests: true, features: false, custom_harness: [], edition: '2024', rust_version: null }],
     lockfile: { present: true, tracked: true, ignored: false }, edition: '2024', rust_version: null, floor: '1.85.0',
     toolchain: { file: null, legacy: false, channel: null, kind: 'none', path: null, profile: null, components: [], targets: [] },
-    cargo_config: null, lock_sources: { git: [], registries: [], sys: [] }, dependency_registries: [], path_outside: [],
+    cargo_config: null, lock_sources: { git: [], git_ssh: [], registries: [], sys: [] }, dependency_registries: [], path_outside: [],
+    member_errors: [], platform_tests: [], nightly_features: [], doc_markdown: [],
     lints: [], deny_configs: [], audit_configs: [], supply_chain: false, nextest_config: false, clippy_configs: [],
     rustfmt_configs: [], makefile_toml: false, unreadable: [],
     ...over,
@@ -625,7 +626,7 @@ describe('render: rust', async () => {
     assert.deepEqual(miseTaskRun(mise, 'audit'), ['node .github/ci/cargo-unaudited.mjs --locked --all-features', 'cargo deny --locked --workspace --all-features --exclude-dev check advisories']);
     const [unit] = miseTaskRun(mise, 'test');
     assert.match(unit, /cargo nextest run --locked --workspace --all-features --config-file \.github\/ci\/nextest\.toml --profile ci-setup --no-fail-fast --no-tests=pass -E 'not kind\(test\)' \|\| s=\$\?;/);
-    assert.match(miseTaskRun(mise, 'test-integration')[0], / -E 'kind\(test\)' \|\| s=\$\?; .*cp "\$j" "\$r"; fi; exit "\$s"$/);
+    assert.match(miseTaskRun(mise, 'test-integration')[0], / -E 'kind\(test\)' \|\| s=\$\?; .*cp "\$j" "\$r" \|\| \{ .* \}; fi; exit "\$s"$/);
     assert.doesNotMatch(mise, /uv |pnpm|npm exec|biome|vitest|typecheck/);
     assert.deepEqual(missingMiseTasks(mise, [...new Set(Object.values(GATE_MAP.rust).flat())]), []);
     assert.deepEqual(r.report.dev_dependencies, []);
@@ -682,10 +683,10 @@ describe('render: rust', async () => {
     assert.ok(!r.report.decisions.some((x) => x.key === 'toolchain_file'));
     assert.equal(r.report.decisions.find((x) => x.key === 'toolchain').source, 'default');
   });
-  test('a pinned Rust below the floor of rust-version or the edition fails the render', async () => {
+  test('a pinned Rust below the floor of rust-version or the edition is a precondition of the repo: exit 3', async () => {
     const p = await rust({ floor: '1.100.0', rust_version: '1.100' });
-    assert.equal(p.code, 1);
-    assert.match(p.stderr, /Rust 1\.99\.1, the newest release that the 14-day rule admits, is older than 1\.100\.0/);
+    assert.equal(p.code, 3);
+    assert.match(p.stderr, /^render: precondition not met: Rust 1\.99\.1, the newest release that the 14-day rule admits, is older than 1\.100\.0/);
     assert.equal((await rust({ floor: '1.99.1' })).code, 0, 'the floor itself is enough');
   });
   test('a cargo-nextest older than 0.9.143 fails the render: the seeded junit.report-skipped needs it', async () => {
@@ -694,6 +695,33 @@ describe('render: rust', async () => {
     const p = await rust({}, [], { versions });
     assert.equal(p.code, 1);
     assert.match(p.stderr, /cargo-nextest 0\.9\.142 is older than 0\.9\.143/);
+  });
+  test('a mise older than 2026.10.13 fails the render: after a cache restore it does not check the rustup toolchain', async () => {
+    const versions = structuredClone(VERSIONS);
+    versions.entries['mise:mise'].version = '2026.10.12';
+    const p = await rust({}, [], { versions });
+    assert.equal(p.code, 1);
+    assert.match(p.stderr, /mise 2026\.10\.12 is older than 2026\.10\.13/);
+    versions.entries['mise:mise'].version = '2026.10.13';
+    assert.equal((await rust({}, [], { versions })).code, 0);
+  });
+  test('Markdown that rustdoc compiles is code in the seeded classify.json, and the seeded fixtures still pass', async () => {
+    const realAssets = { ...stubDeps(), assetsDir: undefined };
+    const plain = await rust({}, [], { deps: realAssets });
+    assert.equal(plain.code, 0, plain.stderr);
+    const config = (p) => JSON.parse(p.read('.github/ci/classify.json'));
+    assert.equal(classifyPaths(['README.md'], config(plain), null).flags.code, false);
+    assert.ok(!plain.report.decisions.some((x) => x.key === 'doc_markdown'));
+    for (const docs of [['README.md', 'crates/core/src/notes.md'], ['CHANGELOG.md', 'docs/guide.md']]) {
+      const p = await rust({ doc_markdown: docs }, [], { deps: { ...stubDeps(), assetsDir: undefined } });
+      assert.equal(p.code, 0, p.stderr);
+      for (const f of docs) assert.deepEqual(classifyPaths([f], config(p), null).flags, { code: true, e2e: false, docs: true, workflows: false, deps: false }, f);
+      assert.equal(classifyPaths(['docs/other.md'], config(p), null).flags.code, false);
+      // The second list collides with the docs-only fixture row; render drops that row.
+      const results = runFixtures(config(p), JSON.parse(p.read('.github/ci/classify.fixtures.json')));
+      assert.deepEqual(results.filter((x) => !x.ok), [], docs.join());
+      assert.match(p.report.decisions.find((x) => x.key === 'doc_markdown').value, new RegExp(docs.join(', ').replace(/\./g, '\\.')));
+    }
   });
   test('a cargo-deny config of the repo is kept: no deny.toml, and the decision says what the audit skips', async () => {
     const p = await rust({ deny_configs: [{ path: '.config/deny.toml', sections: ['advisories', 'licenses'], ignore: 1 }] }, [], { repoFiles: { ...repoFiles, '.config/deny.toml': '[advisories]\n' } });
@@ -711,14 +739,16 @@ describe('render: rust', async () => {
     }
   });
   test('each repo fact that CI does not honour gets its needs_review decision', async () => {
-    const keys = ['rust_version', 'all_features', 'other_audit_configs', 'nextest_config', 'cargo_config', 'lints_table', 'custom_harness', 'native_deps', 'other_task_runners'];
+    const keys = ['rust_version', 'all_features', 'other_audit_configs', 'nextest_config', 'cargo_config', 'lints_table', 'custom_harness', 'native_deps', 'other_task_runners',
+      'git_dependencies', 'platform_tests', 'nightly_features'];
     for (const k of keys) assert.ok(!r.report.decisions.some((x) => x.key === k), `no ${k} without its fact`);
     const p = await rust({
       rust_version: '1.85',
       members: [{ path: '.', name: 'demo', lib: false, autotests: true, features: true, custom_harness: ['bench-like'] }],
       audit_configs: ['.cargo/audit.toml'], supply_chain: true, nextest_config: true,
       cargo_config: { file: '.cargo/config.toml', build_target: null, target_dir: 'out', rustflags: true, warnings: 'allow', sources: [], registries: [], default_registry: null },
-      lints: ['[lints] in Cargo.toml'], lock_sources: { git: [], registries: [], sys: ['openssl-sys'] }, makefile_toml: true,
+      lints: ['[lints] in Cargo.toml'], lock_sources: { git: ['helper'], git_ssh: [], registries: [], sys: ['openssl-sys'] }, makefile_toml: true,
+      platform_tests: ['tests/mac.rs'], nightly_features: ['benches/b.rs'],
     });
     assert.equal(p.code, 0, p.stderr);
     const got = Object.fromEntries(p.report.decisions.filter((x) => keys.includes(x.key)).map((x) => [x.key, x]));
@@ -728,6 +758,9 @@ describe('render: rust', async () => {
     assert.match(got.other_audit_configs.value, /\.cargo\/audit\.toml, supply-chain\//);
     assert.match(got.native_deps.value, /openssl-sys/);
     assert.match(got.cargo_config.value, /does not weaken clippy's -D warnings/);
+    assert.match(got.git_dependencies.value, /helper.*without credentials/);
+    assert.match(got.platform_tests.value, /tests\/mac\.rs .*Seed the baseline on Linux, or set min_tests and max_skipped .* by hand/);
+    assert.match(got.nightly_features.value, /benches\/b\.rs .*E0554/);
   });
   test('an existing .gitignore that lacks target/ needs review; /target counts', async () => {
     assert.deepEqual(gitignoreEntries('rust'), [...GITIGNORE_ENTRIES, 'target/']);
@@ -780,6 +813,22 @@ describe('render: the Rust test tasks keep the nextest exit status and never lea
       const failed = runTask(commands, dir, { ...env, NEXTEST_EXIT: '100' });
       assert.equal(failed.status, 100, failed.output);
       assert.match(report(dir, name), /--profile ci-setup/, 'a failing run still writes its report');
+    });
+    test(`${task}: a report that cannot be copied fails the task; a failing run keeps its own status`, (t) => {
+      if (process.getuid?.() === 0) { t.skip('root ignores the directory mode'); return; }
+      const { dir, env } = setup();
+      // A read-only repo root: nextest writes its report below target/, and mkdir -p reports fails.
+      mkdirSync(join(dir, 'target', 'nextest', 'ci-setup'), { recursive: true });
+      chmodSync(dir, 0o555);
+      try {
+        const commands = miseTaskRun(r.read('mise.toml'), task);
+        const passed = runTask(commands, dir, env);
+        assert.equal(passed.status, 1, passed.output);
+        assert.match(passed.output, /cannot copy target\/nextest\/ci-setup\/junit\.xml/);
+        assert.equal(runTask(commands, dir, { ...env, NEXTEST_EXIT: '100' }).status, 100);
+      } finally {
+        chmodSync(dir, 0o755);
+      }
     });
     test(`${task}: a run that writes no report removes the old one and fails`, () => {
       const { dir, env } = setup();

@@ -33,6 +33,19 @@ stderr line to tell them apart:
     `node .github/ci/test-baseline.mjs reports --seed` without the flag. The
     seed then sets `min_tests` to 0. Say that in the Setup PR body.
 
+Rust repo with the `needs_review` decision `platform_tests`: some tests sit
+behind a platform `cfg` (`target_os`, `target_family`, `target_arch`,
+`unix` or `windows`), and CI runs on Linux only. A seed on macOS or Windows
+can count tests that the Linux runner does not build. It can also run
+tests that the Linux runner skips (`cfg_attr(target_os = ..., ignore)`).
+The Setup PR then fails `test-baseline`: `min_tests` is above the Linux
+executed count, or `max_skipped` is below the Linux skipped count. Seed on
+Linux when you can. Otherwise, after the seed, set `min_tests` and
+`max_skipped` in `.github/ci/test-baseline.json` by hand to the executed
+and skipped counts of a Linux run. The `test-baseline` step of the Setup PR
+prints both counts (`N executed, M skipped`). Say that in the Setup PR body. Discover finds such tests by a text search of each `*.rs` file
+(references/rust.md, "Tests"); a gate in another file is not found.
+
 Never seed a baseline of 0 for a repo that has tests. A seed with the flag
 that fails is the signal to ask, not a reason to remove the flag. Playwright
 specs do not count as unit tests: the e2e task runs them, and the seeded

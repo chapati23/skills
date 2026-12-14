@@ -2,6 +2,16 @@
 
 This file holds the steps of SKILL.md phase 4 ("4. Generate").
 
+Before this phase: `render` in phase 2 exits 3 for a Rust repo with
+`render: precondition not met: Rust X, the newest release that the 14-day
+rule admits, is older than Y`. The newest `rust-version` of the crates, or
+the floor of their newest edition, needs a newer Rust than the 14-day rule
+admits. Render wrote no repo file. Stop and report the message; change no
+file. The owner chooses: run ci-setup again when a Rust release at or above
+Y is 14 days old, or lower `rust-version` when the code builds with an
+older Rust. For any other exit 3 message of `render`, stop and report the
+message (SKILL.md, "Stop report").
+
 1. Copy only the paths that render wrote (`written` in the report):
    ```
    jq -r '.written[]' <report> | rsync -a --files-from=- <state>/render/ ./

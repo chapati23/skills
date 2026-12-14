@@ -485,7 +485,8 @@ function languagesOf(files, code) {
   return [...langs].sort();
 }
 
-export function extractFacts(root, tree, detected, warnings, declaredStack = []) {
+// seeded: the files that an earlier run seeded (the manifest's seeded_files).
+export function extractFacts(root, tree, detected, warnings, declaredStack = [], seeded = new Set()) {
   const { files, packageJson: pkg } = tree;
   const deps = allDeps(pkg);
   const isTs = detected.code.includes('typescript') || declaredStack.includes('typescript');
@@ -494,7 +495,7 @@ export function extractFacts(root, tree, detected, warnings, declaredStack = [])
   const pm = isTs ? packageManager(pkg, files, warnings) : { package_manager: null, lockfile: null };
   const { uv_workspace: uvWorkspace = false, ...py } = isPy
     ? pythonFacts(root, files, warnings) : { python_manager: null, python_lockfile: null, typecheck: null };
-  const rust = isRust ? rustFacts(root, files, warnings, { git: tree.source === 'git' }) : null;
+  const rust = isRust ? rustFacts(root, files, warnings, { git: tree.source === 'git', seeded }) : null;
   // A Python repo always gets ruff and pytest (pytest also runs unittest test cases), and a
   // Rust repo clippy and cargo-nextest.
   const pyOnly = isPy && !isTs;
@@ -751,7 +752,7 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
   const foundWarnings = [];
   let detected = found;
   let shape = detectedShape;
-  let extracted = extractFacts(root, tree, found, foundWarnings, declaredStack);
+  let extracted = extractFacts(root, tree, found, foundWarnings, declaredStack, seeded);
   let { supported, reason } = tree.truncated
     ? { supported: false, reason: truncatedStop(tree).message }
     : supportFor(shape, declaredStack, found, { files: tree.files, packageManager: extracted.package_manager, pythonManager: extracted.python_manager, uvConflicts: extracted.uv_conflicts === true, rust: extracted.rust });
@@ -795,7 +796,7 @@ export function discover({ repoDir, facts, declared = [], now, scan = {} } = {})
     detected = { shape: 'docs-repo', code: [], weakOnly: unchecked };
     shape = 'docs-repo';
     declaredStack = ['docs'];
-    extracted = extractFacts(root, tree, detected, warnings, declaredStack);
+    extracted = extractFacts(root, tree, detected, warnings, declaredStack, seeded);
     ({ supported, reason } = supportFor(shape, declaredStack, detected, { files: tree.files, packageManager: null }));
   } else {
     warnings.push(...foundWarnings);

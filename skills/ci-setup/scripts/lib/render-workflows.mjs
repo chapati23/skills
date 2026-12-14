@@ -58,7 +58,9 @@ const SHAPE_REGISTRY = {
   // mise installs Rust with rustup, and cargo-nextest and cargo-deny with the aqua backend. The
   // cache holds the mise data and the cargo registry and git database (the Cargo book's CI cache
   // list, without registry/src, which cargo unpacks again from registry/cache). It holds neither
-  // target/ nor ~/.rustup. The key hashes rust-toolchain.toml too: option B of the toolchain
+  // target/ nor ~/.rustup: after a restore, mise install checks that rustup has the toolchain
+  // and its components and installs it when not (MISE_RUST_MIN_VERSION in render-files.mjs).
+  // The key hashes rust-toolchain.toml too: option B of the toolchain
   // reads the Rust version from that file. A Rust cache action such as Swatinem/rust-cache is not
   // used: by default its post step saves the cache in each job that uses it, which breaks the rule of
   // one saving job.

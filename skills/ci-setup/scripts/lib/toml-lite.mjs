@@ -7,10 +7,11 @@
 // octal, binary and with _), floats, inf and nan; booleans; arrays over several lines with
 // comments and a trailing comma; inline tables; comments. A date or time value stays a string.
 //
-// The reader throws TomlLiteError on a syntax error, on a key defined twice and on a table
-// header that names a key that already holds a value. It does not check every rule of the
-// specification (for example, it accepts a newline inside an inline table and a table that a
-// dotted key defined and a later header extends).
+// The reader throws TomlLiteError on a syntax error, on a key defined twice, on a table
+// header that names a key that already holds a value, on a table that a header or dotted keys
+// define twice, and on a header or a dotted key that extends an inline table or an array
+// value. It does not check every rule of the specification (for example, it accepts a newline
+// inside an inline table).
 // Every key is set as an own property, so a key such as __proto__ changes no prototype.
 
 export class TomlLiteError extends Error {}
@@ -103,8 +104,9 @@ export function parseToml(text, { file = '<toml>' } = {}) {
     const close = multi ? "'''" : "'";
     const end = s.indexOf(close, i);
     if (end < 0) fail('unterminated string');
+    // A multi-line literal string may end with one or two apostrophes before the delimiter.
     let stop = end;
-    if (multi) while (s[stop + 3] === "'" && stop + 3 - end < 2) stop += 1;
+    if (multi) while (s[stop + 3] === "'" && stop - end < 2) stop += 1;
     const out = s.slice(i, stop);
     if (!multi && out.includes('\n')) fail('newline in a string');
     i = stop + close.length;
@@ -184,12 +186,12 @@ export function parseToml(text, { file = '<toml>' } = {}) {
     i += 1;
     const out = {};
     skipAll();
-    if (s[i] === '}') { i += 1; return out; }
+    if (s[i] === '}') { i += 1; return frozen(out); }
     for (;;) {
       assign(out, key());
       skipAll();
       if (s[i] === ',') { i += 1; skipAll(); continue; }
-      if (s[i] === '}') { i += 1; return out; }
+      if (s[i] === '}') { i += 1; return frozen(out); }
       fail('expected , or } in an inline table');
     }
   }
@@ -198,12 +200,13 @@ export function parseToml(text, { file = '<toml>' } = {}) {
     skipSpace();
     const c = s[i];
     if (c === '"' || c === "'") return string();
-    if (c === '[') return array();
+    if (c === '[') return frozen(array());
     if (c === '{') return inlineTable();
     return bareValue();
   }
 
-  // key = value into table: dotted keys create the tables between.
+  // key = value into table: dotted keys create the tables between. A table that a header
+  // defined cannot get more keys through a dotted key, and an inline table cannot be extended.
   function assign(table, parts) {
     skipSpace();
     if (s[i] !== '=') fail('expected = after a key');
@@ -212,25 +215,39 @@ export function parseToml(text, { file = '<toml>' } = {}) {
     for (const p of parts.slice(0, -1)) {
       if (!own(t, p)) setOwn(t, p, {});
       else if (!isTable(t[p])) fail(`key ${p} already holds a value`);
+      else if (FROZEN.has(t[p])) fail(`key ${parts.join('.')} extends an inline table`);
+      else if (DEFINED.has(t[p])) fail(`key ${parts.join('.')} adds to the table ${p}, which is defined already`);
       t = t[p];
+      dotted.add(t);
     }
     const last = parts[parts.length - 1];
     if (own(t, last)) fail(`key ${parts.join('.')} is defined twice`);
     setOwn(t, last, value());
   }
 
-  // The table that a header names. Below an array of tables it is the last element.
+  // The table that a header names. Below an array of tables it is the last element. An inline
+  // table or an array value cannot be extended.
   function descend(parts) {
     let t = root;
     for (const p of parts) {
       if (!own(t, p)) setOwn(t, p, {});
       let next = t[p];
+      if (FROZEN.has(next)) fail(`table ${parts.join('.')} extends an inline table or an array`);
       if (Array.isArray(next)) next = next[next.length - 1];
-      if (!isTable(next)) fail(`key ${p} already holds a value`);
+      if (!isTable(next) || FROZEN.has(next)) fail(`key ${p} already holds a value`);
       t = next;
     }
     return t;
   }
+
+  // Tables that a header or dotted keys defined, and values that cannot be extended (inline
+  // tables and arrays). The tables that dotted keys create in the current section join
+  // DEFINED at the next header, so more dotted keys of the same section can add to them.
+  const DEFINED = new WeakSet();
+  const FROZEN = new WeakSet();
+  const dotted = new Set();
+  function frozen(v) { FROZEN.add(v); return v; }
+  const endSection = () => { for (const t of dotted) DEFINED.add(t); dotted.clear(); };
 
   const root = {};
   let current = root;
@@ -238,6 +255,7 @@ export function parseToml(text, { file = '<toml>' } = {}) {
     skipAll();
     if (i >= s.length) return root;
     if (s.startsWith('[[', i)) {
+      endSection();
       i += 2;
       const parts = key();
       if (!s.startsWith(']]', i)) fail('expected ]] after an array-of-tables header');
@@ -245,15 +263,19 @@ export function parseToml(text, { file = '<toml>' } = {}) {
       const parent = descend(parts.slice(0, -1));
       const last = parts[parts.length - 1];
       if (!own(parent, last)) setOwn(parent, last, []);
-      if (!Array.isArray(parent[last])) fail(`key ${parts.join('.')} is not an array of tables`);
+      if (!Array.isArray(parent[last]) || FROZEN.has(parent[last])) fail(`key ${parts.join('.')} is not an array of tables`);
       current = {};
+      DEFINED.add(current);
       parent[last].push(current);
     } else if (s[i] === '[') {
+      endSection();
       i += 1;
       const parts = key();
       if (s[i] !== ']') fail('expected ] after a table header');
       i += 1;
       current = descend(parts);
+      if (DEFINED.has(current)) fail(`table ${parts.join('.')} is defined twice`);
+      DEFINED.add(current);
     } else {
       assign(current, key());
     }

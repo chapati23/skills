@@ -298,7 +298,8 @@ export function stepMatches(actualName, expectedName) {
 // relative to the repo root ('.' for the root), '.' when the repo has no Cargo.toml yet (a
 // Declared rust stack: the code flag stays off), or null when no member has autotests on.
 export function rustCaseCrate(rustFacts) {
-  if (!rustFacts || !Array.isArray(rustFacts.members)) return '.';
+  // discover records root_manifest null and no member for a repo without a root Cargo.toml.
+  if (!rustFacts || !Array.isArray(rustFacts.members) || rustFacts.root_manifest == null) return '.';
   const member = rustFacts.members.find((m) => m && m.autotests !== false);
   return member ? member.path : null;
 }
