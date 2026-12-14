@@ -22,10 +22,10 @@ Uniswap v2 style and v3 style getters:
 
 ```bash
 cast call "$V2_FACTORY" "getPair(address,address)(address)" "$TOKEN" "$QUOTE" \
-  --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  --block "$PIN_BLOCK"
 
 cast call "$V3_FACTORY" "getPool(address,address,uint24)(address)" "$TOKEN" "$QUOTE" 3000 \
-  --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  --block "$PIN_BLOCK"
 ```
 
 Repeat `getPool` for every fee tier the factory enables. Common tiers are 100, 500, 3000, and 10000. Read `feeAmountTickSpacing(uint24)` to confirm which tiers the factory enables on this chain.
@@ -36,10 +36,10 @@ Log-based discovery finds pools you did not guess:
 
 ```bash
 cast logs --address "$V2_FACTORY" "PairCreated(address,address,address,uint256)" \
-  --from-block "$FROM" --to-block "$PIN_BLOCK" --rpc-url "$RPC_URL"
+  --from-block "$FROM" --to-block "$PIN_BLOCK"
 
 cast logs --address "$V3_FACTORY" "PoolCreated(address,address,uint24,int24,address)" \
-  --from-block "$FROM" --to-block "$PIN_BLOCK" --rpc-url "$RPC_URL"
+  --from-block "$FROM" --to-block "$PIN_BLOCK"
 ```
 
 For Uniswap v4, search `Initialize` on the PoolManager. See `uniswap-v4.md` for the event shape and for PoolId derivation.
@@ -61,11 +61,11 @@ Side pools matter for two reasons. A side pool can hold liquidity that the proje
 The pool contract is an ERC-20. Whoever holds LP tokens can call `burn` on the pair and take the principal.
 
 ```bash
-cast call "$PAIR" "getReserves()(uint112,uint112,uint32)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$PAIR" "token0()(address)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$PAIR" "token1()(address)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$PAIR" "totalSupply()(uint256)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$PAIR" "balanceOf(address)(uint256)" "$HOLDER" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$PAIR" "getReserves()(uint112,uint112,uint32)" --block "$PIN_BLOCK"
+cast call "$PAIR" "token0()(address)" --block "$PIN_BLOCK"
+cast call "$PAIR" "token1()(address)" --block "$PIN_BLOCK"
+cast call "$PAIR" "totalSupply()(uint256)" --block "$PIN_BLOCK"
+cast call "$PAIR" "balanceOf(address)(uint256)" "$HOLDER" --block "$PIN_BLOCK"
 ```
 
 Enumerate LP holders from `Transfer(address,address,uint256)` logs on the pair over a declared range, then confirm each surviving balance with `balanceOf` at the pin.
@@ -89,7 +89,7 @@ Decode each position:
 
 ```bash
 cast call "$NPM" "positions(uint256)(uint96,address,address,address,uint24,int24,int24,uint128,uint256,uint256,uint128,uint128)" \
-  "$TOKEN_ID" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  "$TOKEN_ID" --block "$PIN_BLOCK"
 ```
 
 The returned tuple is nonce, operator, token0, token1, fee, tickLower, tickUpper, liquidity, feeGrowthInside0LastX128, feeGrowthInside1LastX128, tokensOwed0, tokensOwed1.
@@ -97,9 +97,9 @@ The returned tuple is nonce, operator, token0, token1, fee, tickLower, tickUpper
 Resolve custody:
 
 ```bash
-cast call "$NPM" "ownerOf(uint256)(address)" "$TOKEN_ID" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$NPM" "getApproved(uint256)(address)" "$TOKEN_ID" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$NPM" "isApprovedForAll(address,address)(bool)" "$OWNER" "$SPENDER" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$NPM" "ownerOf(uint256)(address)" "$TOKEN_ID" --block "$PIN_BLOCK"
+cast call "$NPM" "getApproved(uint256)(address)" "$TOKEN_ID" --block "$PIN_BLOCK"
+cast call "$NPM" "isApprovedForAll(address,address)(bool)" "$OWNER" "$SPENDER" --block "$PIN_BLOCK"
 ```
 
 The `operator` field in `positions` and the `getApproved` result both grant removal power. An `isApprovedForAll` grant to an operator address grants power over every position that owner holds.

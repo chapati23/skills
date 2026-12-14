@@ -6,7 +6,7 @@ Every result from this reference is a counterfactual. Label it with the fork pin
 
 ## Minimum evidence
 
-- F-L1 fork verification: chain ID, pinned block number, pinned block hash from the fork, RPC endpoint, and the `anvil_nodeInfo` response.
+- F-L1 fork verification: chain ID, pinned block number, pinned block hash from the fork, fork endpoint, and the `anvil_nodeInfo` response.
 - F-L2 account provenance: every account used, labeled synthetic (anvil dev account) or impersonated (real-chain address via `anvil_impersonateAccount`), with the impersonated list copied into `simulation.impersonated_accounts`.
 - F-L3 the exact commands run, in order.
 - F-L4 the receipt for every simulated transaction: hash, status, gas used.
@@ -28,17 +28,60 @@ Every result from this reference is a counterfactual. Label it with the fork pin
 
 ## 2. Start the fork
 
+Start anvil from a scratch directory that holds a two-line `foundry.toml`.
+anvil resolves the alias `live` in `[rpc_endpoints]` and reads the URL from
+`ETH_RPC_URL`. The process arguments show only `live`.
+
 ```bash
-anvil --fork-url "$RPC_URL" --fork-block-number "$PIN_BLOCK" --port 8545
+FORK_DIR=$(mktemp -d)
+cat > "$FORK_DIR/foundry.toml" <<'EOF'
+[rpc_endpoints]
+live = "${ETH_RPC_URL}"
+EOF
+(cd "$FORK_DIR" && anvil --fork-url live --fork-block-number "$PIN_BLOCK" --port 18545)
 ```
 
-Set `FORK_RPC=http://127.0.0.1:8545` for every later command.
+The quoted `'EOF'` stops the shell from expanding the variable. anvil expands
+it when it reads the file. anvil 1.9.0 reads `foundry.toml` only from the
+directory where it starts. It does not search parent directories, even inside a
+git repository. The subshell starts anvil in `$FORK_DIR` and leaves your
+working directory unchanged, so later relative paths stay where they were.
+Delete `$FORK_DIR` when you discard the fork.
+
+An anvil that does not resolve the alias fails at start. anvil 1.9.0 started
+from another directory reports `failed to fetch network chain ID` and reads
+`live` as a file path. Start it from `$FORK_DIR`. anvil gives the same error
+when `ETH_RPC_URL` is unset, and `the RPC URL is empty` when it is empty.
+Confirm that the variable is exported and not empty (`chains.md`, section 1). If it
+still fails, upgrade Foundry. Pass the URL as an argument only when the URL
+holds no key or the machine has no other users.
+
+Set `FORK_RPC=http://127.0.0.1:18545` for every later command.
+
+Do not run the fork on port 8545. When `ETH_RPC_URL` is unset, `cast` reports
+nothing. It reads `eth_rpc_url` from a `foundry.toml` in the working directory
+or a parent directory, and otherwise `http://localhost:8545` (`chains.md`,
+section 1). A live-chain command in a shell without the variable could then
+read the fork.
+
+Two forks cannot share a port. Start a second fork at the same time on another
+free port, such as 18546, with `ETH_RPC_URL` set to that chain's endpoint. Set
+its own `FORK_RPC` to the matching URL for the commands against that fork.
+
+An agent runtime can start each command in a new shell. Then `FORK_DIR`,
+`FORK_RPC` and `ETH_RPC_URL` do not carry over. Set them, or source the file
+that sets them, in each command.
+
+Every command against the fork passes `--rpc-url "$FORK_RPC"`. The flag
+overrides `ETH_RPC_URL`. A fork command without it reads the live chain.
+A local fork URL holds no key, so it can stay on the command line.
 
 Notes:
 
 - `--fork-block-number` must equal the pin in the target packet. A fork at head is not pinned and produces results you cannot reproduce.
 - Each chain gets its own pin and its own fork. Do not mix chains in one fork.
 - Run anvil in the background and capture its output. The startup banner lists the development accounts and the fork block.
+- The startup banner prints the fork endpoint. anvil 1.9.0 printed only the scheme, host and port in a test. Redact the banner like other command output before you record it.
 
 ## 3. Verify the fork
 
@@ -165,7 +208,7 @@ Raw alternative: `debug_traceTransaction`, when the node exposes it. Many public
 For every simulation, write these into the evidence ledger.
 
 - The fork pin: chain ID, block number, block hash, and UTC timestamp.
-- The full command list, in order, with placeholders for the RPC URL.
+- The full command list, in order. Commands name the fork endpoint as `$FORK_RPC`. Record the live endpoint by its host only.
 - Every receipt: hash, status, gas used, and the block number on the fork.
 - Every balance reading, before and after, with the asset and the decimals.
 - Every decoded event from every receipt.

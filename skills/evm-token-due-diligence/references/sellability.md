@@ -35,14 +35,14 @@ A quote is a prediction. A settled transaction is a proven fact for its block.
 3. Fetch the receipt and confirm `status` is 1.
 
 ```bash
-cast receipt "$TX" --rpc-url "$RPC_URL"
-cast tx "$TX" --rpc-url "$RPC_URL"
+cast receipt "$TX"
+cast tx "$TX"
 ```
 
-4. Decode every `Transfer` log in that receipt. Sum the quote-asset `Transfer` logs to and from the seller inside this receipt; that transaction-level delta is the proceeds. For native-asset proceeds, use a trace of this transaction (`cast run "$TX" --rpc-url "$RPC_URL"` or `debug_traceTransaction`) and read the value transfers to the seller.
+4. Decode every `Transfer` log in that receipt. Sum the quote-asset `Transfer` logs to and from the seller inside this receipt; that transaction-level delta is the proceeds. For native-asset proceeds, use a trace of this transaction (`cast run "$TX"` or `debug_traceTransaction`) and read the value transfers to the seller.
 
 ```bash
-cast receipt "$TX" --rpc-url "$RPC_URL" --json | jq '.logs[] | select(.address == ($quote | ascii_downcase))' --arg quote "$QUOTE"
+cast receipt "$TX" --json | jq '.logs[] | select(.address == ($quote | ascii_downcase))' --arg quote "$QUOTE"
 ```
 
    A block-level comparison of `balanceOf` at `TXBLOCK-1` and `TXBLOCK` measures the seller's net change across every transaction in that block. Use it only as corroboration, and only after you have listed the seller's other transactions in that block and shown that none of them moved the quote asset.
@@ -61,7 +61,7 @@ Quote read-only at the pinned block. Never send a transaction.
 
 ```bash
 cast call "$V2_ROUTER" "getAmountsOut(uint256,address[])(uint256[])" \
-  "$AMOUNT_IN" "[$TOKEN,$QUOTE]" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  "$AMOUNT_IN" "[$TOKEN,$QUOTE]" --block "$PIN_BLOCK"
 ```
 
 ### Uniswap v3 style
@@ -69,7 +69,7 @@ cast call "$V2_ROUTER" "getAmountsOut(uint256,address[])(uint256[])" \
 ```bash
 cast call "$QUOTER_V2" \
   "quoteExactInputSingle((address,address,uint256,uint24,uint160))(uint256,uint160,uint32,uint256)" \
-  "($TOKEN,$QUOTE,$AMOUNT_IN,$FEE,0)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  "($TOKEN,$QUOTE,$AMOUNT_IN,$FEE,0)" --block "$PIN_BLOCK"
 ```
 
 The tuple is tokenIn, tokenOut, amountIn, fee, sqrtPriceLimitX96. A `sqrtPriceLimitX96` of 0 means no limit. The return is amountOut, sqrtPriceX96After, initializedTicksCrossed, gasEstimate.

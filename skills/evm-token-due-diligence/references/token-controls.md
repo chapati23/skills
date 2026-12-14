@@ -22,9 +22,9 @@ Produce these evidence rows before you rate this surface. Each row binds to the 
 Run these before any interpretation. Bind every result to the pin.
 
 ```bash
-cast code   "$TOKEN" --rpc-url "$RPC_URL" --block "$PIN_BLOCK" > runtime.hex
+cast code   "$TOKEN" --block "$PIN_BLOCK" > runtime.hex
 cast keccak "$(cat runtime.hex)"
-cast codesize "$TOKEN" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast codesize "$TOKEN" --block "$PIN_BLOCK"
 ```
 
 Raw JSON-RPC alternative: `eth_getCode` with the pinned block number.
@@ -40,9 +40,9 @@ Read the three EIP-1967 slots. Each slot is `keccak256(<label>) - 1`. The preima
 - beacon `0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50`
 
 ```bash
-cast storage "$TOKEN" 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast storage "$TOKEN" 0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103 --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast storage "$TOKEN" 0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50 --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast storage "$TOKEN" 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc --block "$PIN_BLOCK"
+cast storage "$TOKEN" 0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103 --block "$PIN_BLOCK"
+cast storage "$TOKEN" 0xa3f0ad74e5423aebfd80d3ef4346578335a9a72aeaee59ff6cb3582b35133d50 --block "$PIN_BLOCK"
 ```
 
 Raw alternative: `eth_getStorageAt` with the same slot and block.
@@ -63,7 +63,7 @@ Also check redeploy patterns. A `selfdestruct` opcode in the runtime plus a CREA
 A 4-byte scan of the runtime is a discovery step. It finds selectors that appear as PUSH4 constants in the dispatcher. It does not prove that a function is reachable, that it is permissioned, or that it does what its name suggests.
 
 ```bash
-cast code "$TOKEN" --rpc-url "$RPC_URL" --block "$PIN_BLOCK" \
+cast code "$TOKEN" --block "$PIN_BLOCK" \
   | grep -o -E '63[0-9a-f]{8}' | cut -c3- | sort -u
 ```
 
@@ -115,9 +115,9 @@ Also search the runtime for the `DELEGATECALL` opcode `0xf4` and the `CALL` opco
 Call the ownership and role readers at the pin.
 
 ```bash
-cast call "$TOKEN" "owner()(address)"        --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$TOKEN" "pendingOwner()(address)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$TOKEN" "hasRole(bytes32,address)(bool)" 0x0000000000000000000000000000000000000000000000000000000000000000 "$CANDIDATE" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$TOKEN" "owner()(address)"        --block "$PIN_BLOCK"
+cast call "$TOKEN" "pendingOwner()(address)" --block "$PIN_BLOCK"
+cast call "$TOKEN" "hasRole(bytes32,address)(bool)" 0x0000000000000000000000000000000000000000000000000000000000000000 "$CANDIDATE" --block "$PIN_BLOCK"
 ```
 
 `DEFAULT_ADMIN_ROLE` is `bytes32(0)`. Common role hashes, computed with `cast keccak`:
@@ -135,7 +135,7 @@ Enumerate real members from logs, not from guesses. Search `RoleGranted(bytes32,
 ```bash
 cast logs --address "$TOKEN" \
   "RoleGranted(bytes32,address,address)" \
-  --from-block "$DEPLOY_BLOCK" --to-block "$PIN_BLOCK" --rpc-url "$RPC_URL"
+  --from-block "$DEPLOY_BLOCK" --to-block "$PIN_BLOCK"
 ```
 
 Declare the searched range. If the RPC rejects the range, split it and declare the split. A truncated log search is a coverage limitation, not a finding.
@@ -155,8 +155,8 @@ An owner address is not an answer. Resolve what the owner is.
 2. For a Safe, read the owner set and the threshold.
 
 ```bash
-cast call "$OWNER" "getOwners()(address[])"  --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$OWNER" "getThreshold()(uint256)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$OWNER" "getOwners()(address[])"  --block "$PIN_BLOCK"
+cast call "$OWNER" "getThreshold()(uint256)" --block "$PIN_BLOCK"
 ```
 
 State the threshold as m-of-n. Check whether the owner keys are distinct entities or unlabeled addresses funded from one source. Treat entity labels as corroboration only.
@@ -165,7 +165,7 @@ Verify: Safe module and guard enumeration uses `getModulesPaginated(address,uint
 3. For a timelock, read the delay and the roles.
 
 ```bash
-cast call "$OWNER" "getMinDelay()(uint256)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$OWNER" "getMinDelay()(uint256)" --block "$PIN_BLOCK"
 ```
 
 Role hashes for OpenZeppelin `TimelockController`, computed with `cast keccak`:

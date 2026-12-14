@@ -40,12 +40,17 @@ candidate pools from the packet and let it flag additions.
 
 ## Lane prompt template
 
+Replace `<rpc-env-file>` with the path of the mode-600 file that exports
+`ETH_RPC_URL`. Never put the value in the prompt.
+
 ```text
 Target packet (frozen, do not modify): <packet.json contents>
 Scope list: <manifest.scope>
 Your lane: <surface> using <skill-root>/references/<file>.md
 Write artifacts only under: <artifacts/lane-N/>
-RPC: $RPC_URL (do not print the URL; record the host only)
+RPC: the endpoint is in ETH_RPC_URL. When your shell lacks it, source the file
+<rpc-env-file>. Run the exported-and-not-empty check of references/chains.md
+section 1 before the first read. Never pass or print the URL. Record the host only.
 Return, as JSON: findings[] (ledger fields), checks[] (id, surface,
 description, status, evidence, reason), proposed_scope[] (address, chain_id,
 role, provenance, runtime_status, code_hash), limitations[] (kind,

@@ -43,10 +43,10 @@ A balance in a vault is not available backing. Test each asset against all five 
 5. Can a holder actually take it out? Identify the exit function, its preconditions, and its cost.
 
 ```bash
-cast call "$ASSET" "balanceOf(address)(uint256)" "$VAULT" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"   # ERC-20 backing held by the vault
-cast balance "$VAULT" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"                                           # native asset held by the vault
-cast call "$VAULT" "owner()(address)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$VAULT" "paused()(bool)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$ASSET" "balanceOf(address)(uint256)" "$VAULT" --block "$PIN_BLOCK"   # ERC-20 backing held by the vault
+cast balance "$VAULT" --block "$PIN_BLOCK"                                       # native asset held by the vault
+cast call "$VAULT" "owner()(address)" --block "$PIN_BLOCK"
+cast call "$VAULT" "paused()(bool)" --block "$PIN_BLOCK"
 ```
 
 Read each backing balance from the asset contract, never from the vault's own `balanceOf`. For an ERC-4626 or other tokenized vault, `$VAULT.balanceOf($VAULT)` returns the vault's own share balance, which is usually zero and says nothing about the assets it holds.
@@ -79,7 +79,7 @@ Uniswap v3.
 ```bash
 cast sig-event "Collect(address,address,int24,int24,uint128,uint128)"          # pool event
 cast sig-event "Collect(uint256,address,uint256,uint256)"                      # position manager event
-cast call "$NPM" "positions(uint256)" "$TOKEN_ID" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$NPM" "positions(uint256)" "$TOKEN_ID" --block "$PIN_BLOCK"
 ```
 
 `positions(uint256)` returns `tokensOwed0` and `tokensOwed1` as the last two fields. Those are unclaimed fees. They are not vault holdings.
@@ -151,8 +151,8 @@ A distribution system that stops paying is a finding even when its accounting is
 
 ```bash
 cast logs "RewardPaid(address indexed user, uint256 reward)" --address "$DISTRIBUTOR" \
-  --from-block "$SCAN_FROM" --to-block "$PIN_BLOCK" --rpc-url "$RPC_URL" --json | tail -n 1
-cast block "$PIN_BLOCK" --rpc-url "$RPC_URL" --json | jq '{number, hash, timestamp}'
+  --from-block "$SCAN_FROM" --to-block "$PIN_BLOCK" --json | tail -n 1
+cast block "$PIN_BLOCK" --json | jq '{number, hash, timestamp}'
 ```
 
 Verify: the payout event name is contract specific. Read it from the runtime of the target distributor.

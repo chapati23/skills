@@ -1,2 +1,4 @@
 # EIP-1967 implementation storage slot, a public constant, not a key.
-skills/evm-token-due-diligence/references/target-packet.md:generic-api-key:40
+# The first entry covers the commit that first held the line; the second covers the line where it is now.
+ab96751fa8ba7822bc7ac96e1da01ea6adc36965:skills/evm-token-due-diligence/references/target-packet.md:generic-api-key:40
+skills/evm-token-due-diligence/references/target-packet.md:generic-api-key:51

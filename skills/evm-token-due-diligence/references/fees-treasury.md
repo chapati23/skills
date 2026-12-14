@@ -34,10 +34,10 @@ A "20% fee" that means 20% of a 1% pool fee is 20 bps of the trade. Write both n
 ## 2. Read the current configuration at the pin
 
 ```bash
-cast call "$HOOK" "feeBps()(uint24)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$SPLITTER" "shares(address)(uint256)" "$RECIPIENT" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$SPLITTER" "totalShares()(uint256)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
-cast call "$ESCROW" "owner()(address)" --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+cast call "$HOOK" "feeBps()(uint24)" --block "$PIN_BLOCK"
+cast call "$SPLITTER" "shares(address)(uint256)" "$RECIPIENT" --block "$PIN_BLOCK"
+cast call "$SPLITTER" "totalShares()(uint256)" --block "$PIN_BLOCK"
+cast call "$ESCROW" "owner()(address)" --block "$PIN_BLOCK"
 ```
 
 Verify: getter names are contract specific. Read them from the runtime and the verified source of the target contracts. Do not assume `feeBps`, `shares`, or `totalShares`.
@@ -99,8 +99,8 @@ Rules.
 4. Each row is a discovery claim about the flows. Record the log topics, the block range, and the pagination.
 
 ```bash
-cast balance "$WALLET" --rpc-url "$RPC_URL" --block "$BLOCK_START"
-cast call "$ASSET" "balanceOf(address)(uint256)" "$WALLET" --rpc-url "$RPC_URL" --block "$BLOCK_START"
+cast balance "$WALLET" --block "$BLOCK_START"
+cast call "$ASSET" "balanceOf(address)(uint256)" "$WALLET" --block "$BLOCK_START"
 ```
 
 ## 5. Transformations, not income
@@ -116,7 +116,7 @@ Do not count a transformation as an inflow or an outflow of value.
 7. Reverted transactions moved no assets. Exclude their transfers. Include the gas when the tracked wallet paid it.
 
 ```bash
-cast receipt "$TX" --rpc-url "$RPC_URL" --json | jq '{status, gasUsed, effectiveGasPrice, from}'
+cast receipt "$TX" --json | jq '{status, gasUsed, effectiveGasPrice, from}'
 ```
 
 Record the exclusion rule you applied for reverts in the coverage field of the evidence row.

@@ -22,7 +22,7 @@ Procedure:
 
 ```bash
 cast logs --from-block "$FROM" --to-block "$TO" --address "$TARGET" \
-  "Transfer(address,address,uint256)" --rpc-url "$RPC_URL"
+  "Transfer(address,address,uint256)"
 ```
 
 2. Replay the logs into a balance map. Only a `Transfer` from the zero address
@@ -123,9 +123,9 @@ Escalate step by step. Stop at the first step that answers the question. Ladder:
 
 ```bash
 cast storage "$C" 0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc \
-  --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  --block "$PIN_BLOCK"
 cast storage "$C" 0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d6103 \
-  --rpc-url "$RPC_URL" --block "$PIN_BLOCK"
+  --block "$PIN_BLOCK"
 ```
 
 2. Extract the function selectors from the runtime. Resolve them against a
@@ -146,8 +146,9 @@ cast storage "$C" 0xb53127684a568b3173ae13b9f8a6016e243e63b6e8ee1178d6a717850b5d
 (d) Deeper reconstruction or simulation.
 1. Decompile only to form hypotheses. Decompiler output is not verified source.
    Label it "inference".
-2. Test a hypothesis on a disposable local fork with synthetic accounts, started
-   with `anvil --fork-url "$RPC_URL" --fork-block-number "$PIN_BLOCK"`.
+2. Test a hypothesis on a disposable local fork with synthetic accounts, pinned
+   at `$PIN_BLOCK` and started as `local-fork.md` (section "Start the fork")
+   describes.
 3. Claim executable equivalence with a candidate source only after you compile it
    and compare bytes. The accepted differences are the immutable values and the
    trailing metadata hash. List each one with its byte offset. Any other
