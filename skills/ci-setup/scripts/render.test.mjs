@@ -435,6 +435,10 @@ describe('render: python', async () => {
     assert.match(r.read('ruff.toml'), /select = \["E", "F", "I", "B", "UP", "ASYNC", "S", "RUF"\]/);
     const dependabot = r.read('.github/dependabot.yml');
     assert.match(dependabot, /package-ecosystem: uv/);
+    // Dependabot takes dependency-type in a group for some ecosystems only, and uv is not one.
+    const uvEntry = dependabot.slice(dependabot.indexOf('package-ecosystem: uv')).split('  - package-ecosystem:')[0];
+    assert.match(uvEntry, /groups:\n\s+uv:\n\s+patterns:\n\s+- "\*"/);
+    assert.doesNotMatch(uvEntry, /dependency-type/);
     assert.doesNotMatch(dependabot, /package-ecosystem: npm/);
     for (const p of ['ruff.toml', '.ruff.toml', 'mypy.ini', '.mypy.ini', 'pytest.toml', 'pyrightconfig.json', 'ty.toml', 'setup.cfg', 'tox.ini']) {
       assert.ok(r.manifest.protected_paths.includes(p), p);

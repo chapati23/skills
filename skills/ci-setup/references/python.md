@@ -61,7 +61,7 @@ This version does not use the `astral-sh/setup-uv` action. It applies the same c
 
 ## Supply chain
 
-- Dependabot gets a `uv` entry with `cooldown: {default-days: 7}`, grouped into production and development updates. A repo with a Renovate config gets no `.github/dependabot.yml`.
+- Dependabot gets a `uv` entry with `cooldown: {default-days: 7}`, with all updates in one group. Dependabot does not list `uv` among the ecosystems that take `dependency-type` in a group, so the entry groups by pattern. A repo with a Renovate config gets no `.github/dependabot.yml`.
 - `pip-audit` is a dev dependency of the project, so `uv.lock` pins it and its dependencies. The task runs `uv run --locked --all-extras --all-groups pip-audit` (with `--all-packages` in a uv workspace).
 - The audit covers the runtime dependencies and every extra, not the default dependency groups (`--no-default-groups`: `dev` and any group in `tool.uv.default-groups`). In a uv workspace it covers every member's dependencies (`--all-packages`). It skips the project, its workspace members and local path dependencies, because they have no hash.
 - Limits of the audit:
