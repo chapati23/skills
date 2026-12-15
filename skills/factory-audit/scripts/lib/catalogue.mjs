@@ -534,7 +534,7 @@ export const CHECKS = [
         label: 'Lean, Coq or Dafny', language: 'any', files: [/(?:^|\/)lakefile\.(?:lean|toml)$/, /\.lean$/, /(?:^|\/)_CoqProject$/, /\.dfy$/],
         commands: [
           // "lake exe cache get" downloads Mathlib build files; it checks nothing
-          /(?<![\w@.-])lake\s+(?:build|test|exe\s+(?!cache(?![\w-]))[\w-]+)(?![\w-])/, /\buses:\s*leanprover\/lean-action\b/,
+          /(?<![\w@.-])lake\s+(?:build|test|exe\s+(?!cache(?![\w-]))[\w-]+)(?![\w-])/, /\buses:\s*leanprover\/lean-action(?:@|\s|$)/,
           /(?<![\w@.-])lean\s+(?:-\S+\s+)*[^\s;&|]+\.lean(?![\w-])/,
           word('coqc'), /(?<![\w@.-])dafny\s+(?:verify|build|test)(?![\w-])/,
         ],

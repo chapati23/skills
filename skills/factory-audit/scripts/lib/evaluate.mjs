@@ -344,6 +344,11 @@ export function guardPattern(pattern, { dirContents = false } = {}) {
   p = p.replace(/\/+$/, '');
   if (p === '') return null;
   const raw = p.split('/').filter((x) => x !== '');
+  // A trailing "/**" matches everything inside a directory, not a file of that name.
+  if (raw.length > 1 && raw.at(-1) === '**') {
+    raw.pop();
+    return guardPattern((anchored ? '/' : '') + raw.join('/') + '/', { dirContents });
+  }
   const segments = raw.map(segmentTokens);
   if (!anchored) segments.unshift(ANY_SEGMENTS);
   const lastWild = /[*?]/.test(raw.at(-1).replace(/\\./g, ''));
@@ -375,8 +380,9 @@ function guardNote(prefix, isGuarded, ctx) {
 }
 
 const CODEOWNERS_FILES = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS'];
-// An owner: @user, @org/team, or an e-mail address.
-const VALID_OWNER = /^(?:@[A-Za-z0-9-]+(?:\/[A-Za-z0-9._-]+)?|[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+)$/;
+// An owner: @user (an Enterprise Managed User has an underscore: @handle_short), @org/team, or
+// an e-mail address.
+const VALID_OWNER = /^(?:@[A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+)?|[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+)$/;
 
 // The CODEOWNERS file that GitHub uses (the first of .github/, the root, docs/). A file is guarded
 // when the last entry whose pattern matches it names at least one owner; an entry without an owner

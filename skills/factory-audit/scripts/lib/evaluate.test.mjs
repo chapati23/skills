@@ -671,6 +671,8 @@ test('guardPattern follows the CODEOWNERS pattern rules', () => {
   assert.equal(guardPattern('/'), null);
   // "**/" names directories only: no file at the root matches.
   assert.ok(!guardPattern('**/').test('Makefile') && guardPattern('**/').test('a/b'));
+  assert.ok(guardPattern('logs/**').test('logs/a') && !guardPattern('logs/**').test('logs'), 'logs/** is the inside of logs');
+  assert.ok(guardPattern('/a/b/**').test('a/b/c') && !guardPattern('/a/b/**').test('x/a/b/c'));
   assert.ok(!guardPattern('docs/*').test('docs/x/b.md') && guardPattern('docs/*', { dirContents: true }).test('docs/x/b.md'));
   assert.ok(guardPattern('foo**bar').test('x/fooZbar'), 'a ** inside a segment is a *');
   assert.ok(!guardPattern('foo**bar').test('foo/bar'));
@@ -702,6 +704,11 @@ test('check-integrity: CODEOWNERS counts guarded files per class, the last entry
   const first = run({ spec: { ...spec, '.github/CODEOWNERS': '/tests/ @octo/t\n' } }).by('check-integrity');
   assert.equal(first.evidence[0].path, '.github/CODEOWNERS');
   assert.match(first.evidence[0].note, /^owners for workflows 0 of 1, tests 1 of 2, gate config 0 of 3$/);
+  const emu = run({ spec: { '.github/workflows/ci.yml': '', 'CODEOWNERS': '/.github/ @alice_acme\n' } }).by('check-integrity');
+  assert.equal(emu.status, 'present', 'an Enterprise Managed User owner is valid');
+  const root = run({ spec: { '.github/workflows/ci.yml': '', 'CODEOWNERS': '/* @octo/all\n' } }).by('check-integrity');
+  // /* owns root files only (here the CODEOWNERS file itself), and the note calls it no catch-all.
+  assert.equal(root.evidence[0].note, 'owners for workflows 0 of 1, gate config 1 of 1');
   const none = run({ spec: { '.github/workflows/ci.yml': '', 'CODEOWNERS': '/docs/ @octo/docs\n' } }).by('check-integrity');
   assert.equal(none.status, 'absent');
   assert.deepEqual(none.evidence, []);
