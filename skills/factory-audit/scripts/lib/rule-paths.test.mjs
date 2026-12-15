@@ -55,6 +55,8 @@ test('names come from code spans and link targets; a workspace flag skips the pa
   assert.deepEqual(namesOnLine('Run `npm run build --workspace web` or `pnpm --filter web run x`.'), []);
   assert.deepEqual(namesOnLine('See [x](docs/a.md#top) and [y](<docs/b c.md>) and [z](mailto:a@b.c).'), [{ kind: 'path', value: 'docs/a.md' }]);
   assert.deepEqual(namesOnLine('Plain text src/a.ts is not read.'), []);
+  assert.deepEqual(namesOnLine('`npm run --silent build` and `npm run -s lint`'), [{ kind: 'package script', value: 'build' }, { kind: 'package script', value: 'lint' }]);
+  assert.deepEqual(namesOnLine('`pnpm run -r build` and `pnpm -r run x` and `npm run --workspaces test`'), []);
   assert.deepEqual(namesOnLine('Then `npm run check.` and `npm run x:`'), [{ kind: 'package script', value: 'check' }, { kind: 'package script', value: 'x' }]);
   assert.deepEqual(namesOnLine('``a `b` src/x.md``'), [{ kind: 'path', value: 'src/x.md' }]);
 });
@@ -98,4 +100,23 @@ test('a path that a .gitignore ignores is not missing, from the root or a direct
 test('a dotted name with an unknown extension is not a path', () => {
   for (const word of ['roles/logging.logWriter', 'roles/artifactregistry.reader', 'v1/foo.bar']) assert.equal(pathCandidate(word), null, word);
   for (const word of ['docs/a.mdx', 'src/A.p', 'proofs/x.thy']) assert.ok(pathCandidate(word), word);
+});
+
+test('a nested rule file checks package scripts against the package.json nearest above it', () => {
+  const root = tree({
+    'package.json': '{ "scripts": { "check": "x" } }',
+    'packages/web/package.json': '{ "scripts": { "dev": "x" } }',
+    'packages/web/AGENTS.md': 'Run `npm run dev`, not `npm run check`.\n',
+    'packages/api/AGENTS.md': 'Run `npm run check` and `npm run dev`.\n',
+  });
+  const files = ['package.json', 'packages/web/package.json', 'packages/web/AGENTS.md', 'packages/api/AGENTS.md'];
+  assert.deepEqual(checkRulePaths(root, ['packages/web/AGENTS.md'], files).missing, [{ path: 'packages/web/AGENTS.md', line: 1, kind: 'package script' }]);
+  assert.deepEqual(checkRulePaths(root, ['packages/api/AGENTS.md'], files).missing, [{ path: 'packages/api/AGENTS.md', line: 1, kind: 'package script' }]);
+});
+
+test('a long line of unclosed link openers takes linear time', () => {
+  const line = '[a]('.repeat(60000);
+  const start = Date.now();
+  assert.deepEqual(namesOnLine(line), []);
+  assert.ok(Date.now() - start < 2000, 'took ' + (Date.now() - start) + ' ms');
 });

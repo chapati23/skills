@@ -283,8 +283,10 @@ file. `<dir>` is the root of the audited repository.
    - Write `delete` only for one of the three reasons of the reference:
      missing, contradicts or duplicate. Start from the `rule_paths` block of
      step 1: it lists, by path:line, the rule lines that name a repository
-     path or a root package script that does not exist. Open each line before
-     you decide.
+     path or a package script that does not exist. Open each line before
+     you decide. It covers only the rule files that the `agent-rules`
+     evidence lists; `rule_paths.files_omitted` counts the others, which
+     you check by reading when you sweep them.
    - Write `enforced` only when you read the line that decides the rule and
      the two conditions of the reference hold, except for a GitHub setting
      (see the next item). To find that line, you may

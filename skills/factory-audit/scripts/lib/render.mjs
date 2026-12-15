@@ -151,7 +151,8 @@ function suppressionLines(s) {
 function rulePathLines(r) {
   if (!r) return [];
   const lines = [r.names_checked + ' paths and package scripts named in ' + r.files_checked + ' rule files checked; '
-    + (r.missing.length + r.missing_omitted) + ' missing.', ''];
+    + (r.missing.length + r.missing_omitted) + ' missing'
+    + (r.files_omitted > 0 ? '; ' + r.files_omitted + ' more rule files not checked (the agent-rules evidence limit)' : '') + '.', ''];
   for (const m of r.missing) lines.push('- ' + code(m.path + ':' + m.line) + ': ' + plain(m.kind) + ' missing');
   if (r.missing_omitted > 0) lines.push('- and ' + r.missing_omitted + ' more');
   for (const n of r.not_read) lines.push('- ' + code(n.path) + ': not read (' + plain(n.reason) + ')');

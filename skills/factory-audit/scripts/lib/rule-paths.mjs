@@ -25,10 +25,11 @@
 // file) ignores is not missing: it is generated or local. A path whose first part looks like a host name (docs.example.com/x.md) and is
 // not on disk is skipped. A path into a directory that the scan skips (.git, node_modules and the
 // like) is skipped.
-// A package script is the name after "npm run", "pnpm run", "yarn run" or "bun run" in a code
-// span without a workspace flag (-w, --workspace, --filter, -C, --prefix, --dir). It is missing
-// when the root package.json, read as JSON, has a "scripts" object without that name. Without a
-// readable root package.json, no package script is checked.
+// A package script is the name after "npm run", "pnpm run", "yarn run" or "bun run" (and their
+// flags) in a code span without a workspace or recursive flag (-w, --workspace, --filter, -C,
+// --prefix, --dir, -r). It is missing when the package.json nearest above the rule file (in
+// "files", or at the root), read as JSON, has a "scripts" object without that name. Without such
+// a file, no package script of that rule file is checked.
 // Limits: a generated path that no .gitignore names is missing until it is built. The agent reads each line before it
 // writes "delete".
 
@@ -53,10 +54,11 @@ const hasExtension = (w) => {
 };
 const HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}$/i;
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
-const RUN = /(?<![\w@.-])(?:npm|pnpm|yarn|bun)\s+run(?:-script)?\s+([A-Za-z0-9_:.-]+)(?![\w:.$<-])/;
+// The flags between "run" and the name (--silent, -s) are skipped; a name never starts with "-".
+const RUN = /(?<![\w@.-])(?:npm|pnpm|yarn|bun)\s+run(?:-script)?\s+(?:-[\w-]+\s+)*([A-Za-z0-9_:.][A-Za-z0-9_:.-]*)(?![\w:.$<-])/;
 // An inline code span: a run of backticks, text, and a run of the same length (CommonMark).
 const CODE_SPAN = /(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
-const WORKSPACE_FLAG = /(?:^|\s)(?:-w|--workspace(?:=|\s|$)|--filter|-F|-C|--prefix|--dir|--cwd)/;
+const WORKSPACE_FLAG = /(?:^|\s)(?:-w|--workspaces?|--filter|-F|-C|--prefix|--dir|--cwd|-r|--recursive)(?![\w-])/;
 
 function onDisk(root, rel) {
   if (rel === '' || rel.startsWith('/') || rel.split('/').includes('..')) return false;
@@ -95,7 +97,9 @@ export function namesOnLine(line) {
     }
   }
   const noCode = line.replace(CODE_SPAN, '');
-  for (const m of noCode.matchAll(/\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g)) {
+  // The target is capped at 500 characters and stops at "[" or "(", so that a long line of "]("
+  // without a closing ")" takes linear time.
+  for (const m of noCode.matchAll(/\]\(\s*<?([^)\s>[(]{1,500})>?(?:\s+"[^"\n]{0,200}")?\s*\)/g)) {
     const target = m[1].replace(/#.*$/, '');
     if (target === '' || SCHEME.test(target)) continue;
     const p = pathCandidate(target);
@@ -104,8 +108,21 @@ export function namesOnLine(line) {
   return out;
 }
 
-function packageScripts(root) {
-  const { text } = readCapped(root, 'package.json');
+// The script names of the package.json nearest above the rule file (its own directory first, the
+// root last), or null when no such file can be read as JSON with a "scripts" object.
+function nearestScripts(root, ruleFile, files, cache) {
+  const parts = ruleFile.split('/').slice(0, -1);
+  for (let i = parts.length; i >= 0; i -= 1) {
+    const pkg = (i === 0 ? '' : parts.slice(0, i).join('/') + '/') + 'package.json';
+    if (!files.has(pkg)) continue;
+    if (!cache.has(pkg)) cache.set(pkg, packageScripts(root, pkg));
+    return cache.get(pkg);
+  }
+  return null;
+}
+
+function packageScripts(root, path) {
+  const { text } = readCapped(root, path);
   if (text === null) return null;
   try {
     const data = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
@@ -159,14 +176,16 @@ function pathMissing(root, ruleFile, value, ignoreCache) {
   return true;
 }
 
-export function checkRulePaths(root, ruleFiles) {
-  const scripts = packageScripts(root);
+export function checkRulePaths(root, ruleFiles, files = []) {
+  const fileSet = new Set([...files, 'package.json']);
+  const scriptCache = new Map();
   const missing = [];
   const notRead = [];
   const ignoreCache = new Map();
   let filesChecked = 0;
   let namesChecked = 0;
   for (const ruleFile of [...new Set(ruleFiles)]) {
+    const scripts = nearestScripts(root, ruleFile, fileSet, scriptCache);
     const { text, skipped } = readCapped(root, ruleFile);
     if (text === null) {
       notRead.push({ path: ruleFile, reason: skipped });

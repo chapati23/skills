@@ -37,14 +37,17 @@
 //
 // The file list comes from listFiles in ci-setup/scripts/lib/signals.mjs, sorted by code unit.
 // The report has no timestamp, no absolute path and no line of text from the audited repository,
-// so the same tree gives the same bytes. Paths in the report pass cleanText.
+// so the same tree gives the same bytes, except when the suppression count meets its time limit.
+// Paths in the report pass cleanText.
 //
 // suppressions counts the comments that silence a linter, a type checker or the compiler, per file
 // and per kind, and the overlap with history.hot_files (lib/suppressions.mjs). It reads at most
 // 20000 source files within 20 seconds. A file that it could not scan makes the block incomplete
 // and adds a "Not read" line; it does not change a check status or the exit code.
 // rule_paths lists the lines of the rule files where a named repository path or package script
-// does not exist (lib/rule-paths.mjs): the rule file and line only, never the name.
+// does not exist (lib/rule-paths.mjs): the rule file and line only, never the name. It checks
+// the rule files that the agent-rules evidence lists (at most ten) and the review guide;
+// files_omitted counts the rule files beyond that limit.
 //
 // repo.github is OWNER/REPO of the "origin" remote when its URL (the first one, which git fetches
 // from, when it has several) is a github.com URL and the
@@ -226,9 +229,11 @@ function rulePathSection(root, files, checks) {
   const rules = checks.find((c) => c.id === 'agent-rules');
   const ruleFiles = (rules?.evidence ?? []).filter((e) => e.kind === 'file').map((e) => e.path).filter((p) => files.includes(p));
   const guide = REVIEW_GUIDES.find((p) => files.includes(p));
-  const r = checkRulePaths(root, guide === undefined ? ruleFiles : [...ruleFiles, guide]);
+  const r = checkRulePaths(root, guide === undefined ? ruleFiles : [...ruleFiles, guide], files);
   return {
     ...r,
+    // Rule files that the agent-rules evidence did not list (its limit), and so were not checked.
+    files_omitted: rules?.evidence_omitted ?? 0,
     missing: r.missing.map((m) => ({ ...m, path: cleanText(m.path) })),
     not_read: r.not_read.map((m) => ({ path: cleanText(m.path), reason: cleanText(m.reason) })),
   };
