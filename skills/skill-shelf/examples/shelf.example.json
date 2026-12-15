@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "repos": [
+    {
+      "owner": "MengTo",
+      "repo": "Skills",
+      "url": "https://github.com/MengTo/Skills",
+      "ref": "main",
+      "commit": "f83641b8d988b3fb63e20365fd3d47d9cb29dbb7",
+      "commit_date": "2026-12-13T07:44:01Z",
+      "shelved_on": "2026-12-15",
+      "pinned_on": "2026-12-15",
+      "why": "3D and web-effect skills for landing pages and demos (excerpt: 3 of 301 skills)",
+      "skills": [
+        {
+          "name": "3d-sky-background",
+          "path": "agent-skills/3d/3d-sky-background",
+          "blob": "d36fb3d21af5f09ee4f8a8ef9892355eda99f45a",
+          "purpose": "Create a camera-correct sky background for a 3D scene with a procedural atmosphere or panorama, horizon haze, aligned sunlight, and coherent environment lighting.",
+          "use_when": "Use for architectural skies, outdoor 3D backgrounds, golden hour, and day-to-night sky transitions.",
+          "tags": [
+            "3d",
+            "sky",
+            "background",
+            "lighting",
+            "camera"
+          ],
+          "uses": 0
+        },
+        {
+          "name": "glass-dark-ui",
+          "path": "agent-skills/web-design/glass-dark-ui",
+          "blob": "8ce6f95e14d0a8e1f92bda2588c34172a3962843",
+          "purpose": "Build dark-mode glassmorphism interfaces with readable contrast, frosted surfaces, and gradient borders using a pseudo-element mask.",
+          "use_when": "Use when asked for glass cards, frosted dark hero sections, blur panels, or dark UI systems with gradient/glow borders.",
+          "tags": [
+            "web-design",
+            "glass",
+            "dark",
+            "ui",
+            "landing-page"
+          ],
+          "uses": 0
+        },
+        {
+          "name": "light-threejs-backgrounds",
+          "path": "agent-skills/web-design/light-threejs-backgrounds",
+          "blob": "c39c70abd56e0c7449edf648af66314ea75bc982",
+          "purpose": "Build a real Three.js background with directional light, atmospheric depth and restrained pointer parallax while keeping live foreground headings and controls readable.",
+          "use_when": "Use for cinematic landing page backgrounds.",
+          "tags": [
+            "web-design",
+            "light",
+            "threejs",
+            "backgrounds",
+            "landing-page",
+            "typography",
+            "lighting"
+          ],
+          "uses": 0
+        }
+      ]
+    }
+  ]
+}
