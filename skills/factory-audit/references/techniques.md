@@ -419,12 +419,14 @@ agents repeat and do differently each time.
 
 ### agent-verify
 
-Decides whether an agent can start the app and reach a given state, to see
-its own change work. Detected: a skill or command with the word "verify" in
-its name under `.claude/skills/`, `.claude/commands/` or `.agents/skills/`. It works
-best with seeded randomness, a clock that a test can step, and a headless
-mode. Cost: the skill and these seams must follow the app. When it pays:
-fix commits for bugs found by hand, and UI regressions.
+Decides whether an agent can run the app to a given state and see its change
+work. Detected: a skill or command with "verify" in its name under
+`.claude/skills/`, `.claude/commands/` or `.agents/skills/`.
+Cost: seams that follow the app (seeded randomness, a steppable clock, a
+headless mode), and proof that fits the domain: video or screenshots and a
+trace for UI, golden input/output fixtures for a pipeline or compiler, a
+telemetry query for a service. When it pays: fix commits for bugs found by
+hand, and UI regressions.
 
 ### review-guide
 
