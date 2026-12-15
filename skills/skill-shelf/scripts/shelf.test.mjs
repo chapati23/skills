@@ -483,3 +483,23 @@ test("folders with control characters stay off the shelf; vet excerpts are escap
 	const f = vet("sudo rm x \u001b[2K\u001b[1Ahidden");
 	assert.ok(f[0].excerpt.includes("<U+001B>"));
 });
+
+test("a root-level SKILL.md gets an install command", () => {
+	const repo = { owner: "acme", repo: "one-skill", commit: C1, skills: [] };
+	assert.equal(installCommand(repo, { name: "one", path: "" }), `npx skills add acme/one-skill@${C1} --skill one`);
+});
+
+test("concurrent writes into a new cache folder both succeed", async () => {
+	const cache = await mkdtemp(join(tmpdir(), "shelf-cache-"));
+	const writes = Array.from({ length: 8 }, (_, i) => writeInCache(cache, `r@1/skills/s${i}/SKILL.md`, Buffer.from(String(i))));
+	assert.equal((await Promise.all(writes)).length, 8);
+});
+
+test("every id search prints resolves, also when a folder equals another skill's name", () => {
+	const a = { name: "hero", path: "hero" };
+	const b = { name: "hero", path: "web/hero" };
+	const repo = { owner: "acme", repo: "skills", skills: [a, b] };
+	const shelf = { repos: [repo] };
+	assert.equal(findSkill(shelf, skillId(repo, a)).skill, a);
+	assert.equal(findSkill(shelf, skillId(repo, b)).skill, b);
+});
