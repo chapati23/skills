@@ -533,7 +533,8 @@ export const CHECKS = [
       {
         label: 'Lean, Coq or Dafny', language: 'any', files: [/(?:^|\/)lakefile\.(?:lean|toml)$/, /\.lean$/, /(?:^|\/)_CoqProject$/, /\.dfy$/],
         commands: [
-          /(?<![\w@.-])lake\s+(?:build|exe|test)(?![\w-])/, /\buses:\s*leanprover\/lean-action\b/,
+          // "lake exe cache get" downloads Mathlib build files; it checks nothing
+          /(?<![\w@.-])lake\s+(?:build|test|exe\s+(?!cache(?![\w-]))[\w-]+)(?![\w-])/, /\buses:\s*leanprover\/lean-action\b/,
           /(?<![\w@.-])lean\s+(?:-\S+\s+)*[^\s;&|]+\.lean(?![\w-])/,
           word('coqc'), /(?<![\w@.-])dafny\s+(?:verify|build|test)(?![\w-])/,
         ],
@@ -799,7 +800,11 @@ export const CHECKS = [
     variants: [
       {
         label: 'verify skill or command', language: 'any',
-        files: [/(?:^|\/)\.claude\/(?:skills\/[^/]*verify[^/]*\/SKILL\.md|commands\/(?:[^/]+\/)*[^/]*verify[^/]*\.md)$/i, /^\.agents\/skills\/[^/]*verify[^/]*\/SKILL\.md$/i],
+        // "verify" as a word of the name: verify, verify-app, ui-verify; not unverified or verifying
+        files: [
+          /(?:^|\/)\.claude\/(?:skills\/(?:[^/]*[-_])?verify(?:[-_][^/]*)?\/SKILL\.md|commands\/(?:[^/]+\/)*(?:[^/]*[-_])?verify(?:[-_][^/]*)?\.md)$/i,
+          /^\.agents\/skills\/(?:[^/]*[-_])?verify(?:[-_][^/]*)?\/SKILL\.md$/i,
+        ],
       },
     ],
   },

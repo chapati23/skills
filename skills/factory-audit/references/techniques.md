@@ -348,11 +348,11 @@ format or lint that a local hook would have caught.
 
 Decides whether a change can edit the check that judges it without a second
 party. Detected: CODEOWNERS entries with an owner, and Claude Code
-`permissions.deny` rules for Edit or Write. The evidence counts the guarded
-workflow files, test files and gate config. CODEOWNERS binds only when a
-branch rule requires code-owner review, which the script does not read.
-Cost: an owner reviews each such change. When it pays: fix commits that
-also weakened a test or workflow, or review findings about edited tests.
+`permissions.deny` rules that stop an edit (Edit or Read). The evidence
+counts the guarded workflow files, tests and gate config. CODEOWNERS binds
+only when a branch rule requires code-owner review (not read); a deny rule
+binds Claude Code's own tools only. Cost: an owner reviews each change. When it pays: fix commits that also weakened a test or
+workflow, or review findings about edited tests.
 
 ### evals
 
@@ -399,8 +399,8 @@ agents repeat and do differently each time.
 ### agent-verify
 
 Decides whether an agent can start the app and reach a given state, to see
-its own change work. Detected: a skill or command with "verify" in its name
-under `.claude/skills/`, `.claude/commands/` or `.agents/skills/`. It works
+its own change work. Detected: a skill or command with the word "verify" in
+its name under `.claude/skills/`, `.claude/commands/` or `.agents/skills/`. It works
 best with seeded randomness, a clock that a test can step, and a headless
 mode. Cost: the skill and these seams must follow the app. When it pays:
 fix commits for bugs found by hand, and UI regressions.

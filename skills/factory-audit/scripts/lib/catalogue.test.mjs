@@ -472,5 +472,5 @@ test('formal methods: checker runs match, and a download or a file name alone do
   for (const t of ['lake build', 'cd proofs && lake exe check', 'uses: leanprover/lean-action@v1', 'lean Cap.lean', 'coqc A.v', 'dafny verify a.dfy']) {
     assert.ok(hit('proofs', t), t);
   }
-  for (const t of ['lake update', 'cat Cap.lean', 'dafny format a.dfy', 'elan install leanprover/lean4']) assert.ok(!hit('proofs', t), t);
+  for (const t of ['lake update', 'lake exe cache get', 'cat Cap.lean', 'dafny format a.dfy', 'elan install leanprover/lean4']) assert.ok(!hit('proofs', t), t);
 });
