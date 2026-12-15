@@ -727,14 +727,14 @@ test('check-integrity: Claude Code deny rules that stop an edit count, read as C
   // A bare name matches at any depth; a wildcard segment covers the files below the directories it matches.
   assert.equal(note(['Edit(*.test.ts)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
   assert.equal(note(['Edit(/.github/*)']), 'edits denied for workflows 1 of 1, tests 0 of 3, gate config 0 of 1');
-  // A "!" rule carves its paths out of the path and ./path rules before it, not out of "/" rules.
-  assert.equal(note(['Edit(tests/**)', 'Edit(!sample.test.ts)']), 'edits denied for workflows 0 of 1, tests 2 of 3, gate config 0 of 1');
+  // A "!" rule carves its paths out of the path and ./path rules before it, not out of "/" rules,
+  // and not out of a rule that blocks a directory as a whole.
+  assert.equal(note(['Edit(*.test.ts)', 'Edit(!sample.test.ts)']), 'edits denied for workflows 0 of 1, tests 2 of 3, gate config 0 of 1');
+  assert.equal(note(['Edit(tests/**)', 'Edit(!pkg/tests/sample.test.ts)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
   assert.equal(note(['Edit(/tests/**)', 'Edit(!a.test.ts)']), 'edits denied for workflows 0 of 1, tests 1 of 3, gate config 0 of 1');
-  // Bare tool names deny every edit; Write, MultiEdit and NotebookEdit with a path match nothing.
-  for (const rule of ['Edit', 'Write', 'Write(*)', 'MultiEdit']) {
-    assert.equal(note([rule]), 'edits denied for workflows 1 of 1, tests 3 of 3, gate config 1 of 1', rule);
-  }
-  assert.equal(deny(['Write(/.github/workflows/*.yml)', 'NotebookEdit(tests/**)', 'MultiEdit(tests/**)']).status, 'absent');
+  // A bare Edit denies every edit; Write, MultiEdit and NotebookEdit guard nothing, bare or with a path.
+  assert.equal(note(['Edit']), 'edits denied for workflows 1 of 1, tests 3 of 3, gate config 1 of 1');
+  assert.equal(deny(['Write', 'Write(*)', 'MultiEdit', 'NotebookEdit', 'Write(/.github/workflows/*.yml)', 'MultiEdit(tests/**)']).status, 'absent');
   assert.equal(deny(['Bash(rm:*)', 'Grep(tests/**)', 'Edit(//etc/**)', 'Edit(~/x/**)', 'Edit(!tests/**)', 42]).status, 'absent');
   assert.equal(deny([]).status, 'absent');
 });

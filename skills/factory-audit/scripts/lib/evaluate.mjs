@@ -75,7 +75,7 @@
 //
 // check-integrity: the files that judge a change (workflows, tests, gate config) that a code owner
 // guards in the CODEOWNERS file that GitHub uses, or that a Claude Code "permissions.deny" rule
-// that stops an edit covers (Edit or Read with a path; Write, MultiEdit or NotebookEdit bare). Present when at least one such file is guarded. The evidence counts
+// that stops an edit covers (Edit or Read). Present when at least one such file is guarded. The evidence counts
 // the guarded files of each class; no pattern, owner or rule reaches the report. Whether a branch
 // rule requires code-owner review is not read.
 
@@ -419,14 +419,15 @@ function codeownersGuard(ctx) {
 // Claude Code "permissions.deny" rules of .claude/settings.json that stop an edit, read as the
 // Claude Code permission documentation describes them:
 // - Edit(path) and Read(path) rules match a path; a Read rule also blocks Edit and Write there.
-// - Write, NotebookEdit and MultiEdit rules match only bare or as "(*)"; with another path Claude
-//   Code accepts the rule but never matches it, so it guards nothing.
+// - Write, NotebookEdit and MultiEdit rules guard nothing: bare, they remove one tool and Edit still
+//   changes the file; with a path, Claude Code accepts the rule but never matches it.
 // - Paths use gitignore rules: "/path" is anchored at the project root (the settings source);
 //   "path" and "./path" are read from the current directory, taken here to be the root; a bare
 //   name matches at any depth; in a deny rule "dir/**" with one directory name matches a directory
 //   of that name at any depth; a pattern that matches a directory covers the files below it.
 //   "//path" (absolute) and "~/path" (home) are outside the repository and are skipped.
-// - A rule that starts with "!" carves its paths out of the "path" and "./path" rules before it.
+// - A rule that starts with "!" carves its paths out of the "path" and "./path" rules before it,
+//   except out of a rule that blocks a directory as a whole ("dir/**" or "dir/").
 // The rules work in Claude Code only, on its own file tools and the shell commands it recognises;
 // a script that writes the file itself is not stopped (techniques.md says so).
 const DENY_RULE = /^(Edit|Read|Write|MultiEdit|NotebookEdit)(?:\((.*)\))?$/;
@@ -458,23 +459,23 @@ function claudeDeny(ctx) {
     if (!m) continue;
     const arg = (m[2] ?? '').trim();
     const pathRule = m[1] === 'Edit' || m[1] === 'Read';
-    if (!pathRule) {
-      if (arg === '' || arg === '*') rules.push({ test: () => true, relative: false });
-      continue;
-    }
+    // A bare Write, MultiEdit or NotebookEdit rule removes that one tool; Edit still changes the
+    // file, so it guards nothing. With a path, Claude Code never matches it.
+    if (!pathRule) continue;
     if (arg.startsWith('!')) {
       // Claude Code reads a "!" pattern from the current directory, whatever prefix follows it.
       const carve = denyMatcher(arg.slice(1).replace(/^(?:\/+|~\/?)/, '') || '/');
       if (carve === null) continue;
       for (const r of rules) {
-        if (!r.relative) continue;
+        // A carve-out cannot reopen a file inside a directory that a rule blocks as a whole.
+        if (!r.relative || r.wholeDir) continue;
         const before = r.test;
         r.test = (p) => before(p) && !carve.test(p);
       }
       continue;
     }
     const matcher = denyMatcher(arg);
-    if (matcher !== null) rules.push(matcher);
+    if (matcher !== null) rules.push({ ...matcher, wholeDir: /\/(?:\*\*)?$/.test(arg) });
   }
   if (rules.length === 0) return { matched: false, evidence: [] };
   const { guarded, note } = guardNote('edits denied for ', (f) => rules.some((r) => r.test(f)), ctx);
