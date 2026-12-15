@@ -102,9 +102,11 @@ An agent hook or a permission rule works in one agent runtime. When
 `enforced`, or an existing subset of `partial`, rests on one, add the
 note "one runtime:" with the name of the runtime.
 
-A cloud agent session can skip the hooks and permission rules of the
-repository: a Claude Code thread in the cloud does not apply them. When the
-request or a rule file says that agents also work in such a runtime, a rule
+Some cloud agent sessions skip the hooks and permission rules of the
+repository: a Claude Code cloud thread in a project, and a cloud session with
+several repositories, do not apply them; a cloud session on this one
+repository does. When the request or a rule file says that agents also work
+in such a session, a rule
 that only a hook or a permission rule decides is `partial`, not
 `enforced`, with the gap "cloud sessions skip hooks". An agent that runs
 in a CI workflow is not such evidence: it can load the same settings. Name a
