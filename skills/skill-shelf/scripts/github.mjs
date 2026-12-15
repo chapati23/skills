@@ -34,8 +34,15 @@ export function parseRepo(input) {
 		/^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^?#]+?))?\/?(?:[?#].*)?$/,
 	);
 	if (m) {
-		const segs = m[3] ? m[3].split("/").filter(Boolean).map(decodeURIComponent) : null;
-		return { owner: m[1], repo: m[2], ref: null, treePath: segs };
+		let segs = null;
+		try {
+			segs = m[3] ? m[3].split("/").filter(Boolean).map(decodeURIComponent) : null;
+		} catch {
+			throw new ShelfError(`not a valid GitHub URL: ${text}`);
+		}
+		// A /blob/ link names a file; the skill is the folder that holds it.
+		if (segs && /\/blob\//.test(text)) segs = segs.slice(0, -1);
+		return { owner: m[1], repo: m[2], ref: null, treePath: segs?.length ? segs : null };
 	}
 	throw new ShelfError(
 		`not a GitHub repository: ${text} (use owner/repo or https://github.com/owner/repo)`,
@@ -83,6 +90,7 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 	}
 
 	async function api(path) {
+		let apiSaid404 = false;
 		if (!down.has("api")) {
 			try {
 				const headers = { Accept: "application/vnd.github+json", "User-Agent": "skill-shelf" };
@@ -96,7 +104,8 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 				// carries its own login. With a token, a 404 is an answer.
 				// 422 is GitHub's answer for an unknown commit-ish.
 				if (err.status === 422 || (err.status === 404 && token)) throw notFound(path);
-				if (err.status !== 404) down.add("api");
+				if (err.status === 404) apiSaid404 = true;
+				else down.add("api");
 			}
 		}
 		if (!down.has("gh")) {
@@ -107,6 +116,8 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 				down.add("gh");
 			}
 		}
+		// gh is missing or logged out: the API's own 404 is the answer.
+		if (apiSaid404) throw notFound(path);
 		throw new ShelfError(
 			`cannot reach the GitHub API for ${path}; set GITHUB_TOKEN or install and log in to the GitHub CLI (gh)`,
 		);
@@ -136,11 +147,27 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 	return { api, raw, used };
 }
 
+// A full or abbreviated commit SHA. A branch named like hex is treated as a
+// SHA too; pin such a branch by its URL instead.
+export const isSha = (ref) => /^[0-9a-f]{7,40}$/i.test(String(ref ?? ""));
+
+// Check that a commit is part of the tracked branch's history. GitHub serves
+// commits from any fork in a repository's network under the parent's name,
+// so a SHA alone does not prove the content is upstream's.
+export async function assertReachable(transport, { owner, repo }, commit, track) {
+	const cmp = await transport.api(`repos/${owner}/${repo}/compare/${commit}...${encodeURIComponent(track)}`);
+	if (cmp.status !== "ahead" && cmp.status !== "identical") {
+		throw new ShelfError(
+			`commit ${commit.slice(0, 7)} is not in the history of ${owner}/${repo} ${track} (compare status: ${cmp.status}); refusing to pin it`,
+		);
+	}
+}
+
 // Resolve a branch, tag or SHA (default: the default branch) to a commit SHA.
 // `track` is the ref that refresh follows later: the given branch or tag, or
 // the default branch when the input was a bare commit SHA or no ref at all.
 export async function resolveCommit(transport, { owner, repo, ref }) {
-	let track = ref && !/^[0-9a-f]{40}$/i.test(ref) ? ref : null;
+	let track = ref && !isSha(ref) ? ref : null;
 	if (!track) track = (await transport.api(`repos/${owner}/${repo}`)).default_branch;
 	const commit = await transport.api(`repos/${owner}/${repo}/commits/${encodeURIComponent(ref || track)}`);
 	return { commit: commit.sha, track, date: commit.commit?.committer?.date ?? null };

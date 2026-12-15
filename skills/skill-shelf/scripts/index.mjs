@@ -174,6 +174,9 @@ export function entryFromSkill({ path, sha, text }) {
 		.filter((t) => t.length > 1 && !STOP.has(t));
 	return {
 		name,
+		// The frontmatter name was missing or not a plain slug; promote then
+		// names the folder instead of `--skill <name>`.
+		...(name !== fm.name ? { name_from_folder: true } : {}),
 		path: dir,
 		blob: sha,
 		purpose: clip(purpose, 240),

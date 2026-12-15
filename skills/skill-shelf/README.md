@@ -103,7 +103,7 @@ built the page.
 | shelve a repo | pins the tip commit, finds every `SKILL.md`, stores name, purpose, "use when" and tags |
 | (any specialist task) | ranks shelved skills against the task; the agent fetches at most three |
 | fetch | copies `SKILL.md` at the pinned commit, checks it against the git blob hash in the pinned tree, and scans it |
-| refresh | lists skills added, changed and removed upstream, with a compare link; re-pins only with `--apply --to <commit>`, the commit you reviewed |
+| refresh | lists skills added, changed and removed upstream, with a compare link; re-pins only with `--apply --to <SHA>`, the commit you reviewed |
 | promote | prints `npx skills add owner/repo@<commit> --skill <name>` once a skill was used on three days |
 | list, search, show, tag | browse the shelf and fix entries by hand |
 
@@ -113,7 +113,8 @@ A shelved skill is someone else's text, so the skill treats it as untrusted:
 
 - **Pinned.** Every fetch reads the commit you shelved, not the branch tip.
   The bytes must hash to the blob the pinned tree lists, whichever host served
-  them.
+  them. A SHA you pin by hand must be in the tracked branch's history, so a
+  commit that only exists in a fork cannot pass as upstream's.
 - **Vetted.** Each `SKILL.md` is scanned when it is shelved and each fetched
   file again when it is pulled: instruction overrides, "don't tell the user",
   piped remote shells, credential paths, data exfiltration, invisible

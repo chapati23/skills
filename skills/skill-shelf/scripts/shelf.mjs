@@ -12,16 +12,26 @@
 import { realpathSync } from "node:fs";
 import { lstat, mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, posix, relative } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ShelfError, createTransport, listTree, parseRepo, readVerified, resolveCommit, resolveTreePath } from "./github.mjs";
-import { entryFromSkill, rank } from "./index.mjs";
-import { isExecutable, isText, vet } from "./vet.mjs";
+import {
+	ShelfError,
+	assertReachable,
+	createTransport,
+	isSha,
+	listTree,
+	parseRepo,
+	readVerified,
+	resolveCommit,
+	resolveTreePath,
+} from "./github.mjs";
+import { clean, entryFromSkill, rank } from "./index.mjs";
+import { isExecutable, isText, vet, visible } from "./vet.mjs";
 
 export const PROMOTE_AFTER = 3;
 const MAX_FILE_BYTES = 1024 * 1024;
-const LOCK_WAIT_MS = 15_000;
-const LOCK_STALE_MS = 120_000;
+const LOCK_WAIT_MS = 45_000;
+const LOCK_STALE_MS = 30_000;
 
 export function shelfPath(env = process.env) {
 	return env.SKILL_SHELF_FILE || join(homedir(), ".skill-shelf", "shelf.json");
@@ -64,10 +74,12 @@ export async function mutateShelf(file, change) {
 	await mkdir(dirname(file), { recursive: true });
 	const lock = `${file}.lock`;
 	const start = Date.now();
-	let handle;
+	const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 	for (;;) {
 		try {
-			handle = await open(lock, "wx");
+			const handle = await open(lock, "wx");
+			await handle.writeFile(token);
+			await handle.close();
 			break;
 		} catch (err) {
 			if (err.code !== "EEXIST") throw err;
@@ -83,14 +95,16 @@ export async function mutateShelf(file, change) {
 		await saveShelf(file, fresh);
 		return result;
 	} finally {
-		await handle.close();
-		await unlink(lock).catch(() => {});
+		// Remove the lock only while it is still ours.
+		const owner = await readFile(lock, "utf8").catch(() => null);
+		if (owner === token) await unlink(lock).catch(() => {});
 	}
 }
 
 const repoId = (r) => `${r.owner}/${r.repo}`;
 const short = (sha) => sha.slice(0, 7);
-const today = (now) => (now ?? new Date()).toISOString().slice(0, 10);
+// The user's local calendar day, so one evening's work counts as one day.
+const today = (now) => (now ?? new Date()).toLocaleDateString("en-CA");
 
 // owner/repo:name, or owner/repo:<folder path> when two folders of one
 // repository declare the same name.
@@ -138,7 +152,11 @@ async function mapLimit(items, limit, fn) {
 	return out;
 }
 
-const skillFiles = (tree) => tree.filter((e) => /(^|\/)SKILL\.md$/.test(e.path));
+// Paths are upstream text and appear in ids and output; a folder whose name
+// carries control or invisible characters is left off the shelf.
+const plainPath = (p) => clean(p) === p && !/[\u0000-\u001F\u007F-\u009F]/.test(p);
+const skillFiles = (tree) => tree.filter((e) => /(^|\/)SKILL\.md$/.test(e.path) && plainPath(e.path));
+const shown = (p) => visible(p);
 
 // Index SKILL.md files. The vet scan runs here too, because search shows a
 // skill's purpose, which is upstream text, before anything is fetched.
@@ -166,6 +184,7 @@ export async function shelve(transport, shelf, input, { why = "", only = "", now
 		folder ||= split.only;
 	}
 	const head = await resolveCommit(transport, gh);
+	if (isSha(gh.ref)) await assertReachable(transport, gh, head.commit, head.track);
 	const found = skillFiles(await listTree(transport, gh, head.commit, folder));
 	if (!found.length) throw new ShelfError(`no SKILL.md files in ${gh.owner}/${gh.repo}${folder ? ` under ${folder}` : ""}`);
 	const skills = await indexSkills(transport, gh, head.commit, found);
@@ -202,7 +221,12 @@ export async function refresh(transport, shelf, id, { apply = false, to = null, 
 		let target;
 		let targetDate = null;
 		if (to) {
-			const c = await transport.api(`repos/${repo.owner}/${repo.repo}/commits/${encodeURIComponent(to)}`);
+			// Only a SHA names the commit the user reviewed; a branch name
+			// would pin whatever the branch points at now.
+			if (!isSha(to)) throw new ShelfError(`--to needs a commit SHA from the preview, not ${to}`);
+			const c = await transport.api(`repos/${repo.owner}/${repo.repo}/commits/${to}`);
+			if (!c.sha.toLowerCase().startsWith(to.toLowerCase())) throw new ShelfError(`--to ${to} resolved to ${c.sha}; refusing`);
+			await assertReachable(transport, gh, c.sha, repo.ref);
 			target = c.sha;
 			targetDate = c.commit?.committer?.date ?? null;
 		} else {
@@ -260,32 +284,41 @@ export function resolveInRepo(skillDir, file) {
 	return full;
 }
 
-// Write one repository file under the cache root. Every path segment must be
-// a plain name on every platform (no "..", no backslash, no drive colon), no
-// existing folder or file on the way may be a symlink, and the result must
-// stay inside the root.
-export async function writeInCache(root, relPath, buf) {
+// Write one file under the cache. relPath starts with the per-commit folder
+// and continues with the repository path. Every segment must be a plain name
+// on every platform (no "..", backslash, drive colon, trailing dot or space,
+// or Windows device name), every existing folder on the way must be a real
+// folder owned by this user, and the file must not be a symlink.
+const DEVICE = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
+export async function writeInCache(cache, relPath, buf) {
 	const segs = relPath.split("/");
 	for (const s of segs) {
-		if (!s || s === "." || s === ".." || /[\\:\0]/.test(s)) throw new ShelfError(`unsafe path from the repository: ${relPath}`);
+		if (!s || s === "." || s === ".." || /[\\:\0]/.test(s) || /[. ]$/.test(s) || DEVICE.test(s)) {
+			throw new ShelfError(`unsafe path from the repository: ${shown(relPath)}`);
+		}
 	}
-	await mkdir(root, { recursive: true, mode: 0o700 });
-	const rootStat = await stat(root);
-	if (!rootStat.isDirectory()) throw new ShelfError(`cache ${root} is not a folder`);
-	if (process.getuid && rootStat.uid !== process.getuid()) throw new ShelfError(`cache ${root} belongs to another user`);
-	let dir = root;
+	await mkdir(cache, { recursive: true, mode: 0o700 });
+	const uid = process.getuid?.();
+	const base = await stat(cache);
+	if (!base.isDirectory()) throw new ShelfError(`cache ${cache} is not a folder`);
+	if (uid !== undefined && base.uid !== uid) throw new ShelfError(`cache ${cache} belongs to another user`);
+	let dir = cache;
 	for (const s of segs.slice(0, -1)) {
 		dir = join(dir, s);
 		try {
-			if (!(await lstat(dir)).isDirectory()) throw new ShelfError(`refusing to write through ${dir}: not a plain folder`);
+			const st = await lstat(dir);
+			if (!st.isDirectory()) throw new ShelfError(`refusing to write through ${dir}: not a plain folder`);
+			if (uid !== undefined && st.uid !== uid) throw new ShelfError(`refusing to write into ${dir}: owned by another user`);
 		} catch (err) {
 			if (err.code !== "ENOENT") throw err;
 			await mkdir(dir, { mode: 0o700 });
 		}
 	}
 	const out = join(dir, segs.at(-1));
-	const rel = relative(root, out);
-	if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw new ShelfError(`unsafe path from the repository: ${relPath}`);
+	const rel = relative(cache, out);
+	if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+		throw new ShelfError(`unsafe path from the repository: ${shown(relPath)}`);
+	}
 	try {
 		if (!(await lstat(out)).isFile()) throw new ShelfError(`refusing to overwrite ${out}: not a plain file`);
 	} catch (err) {
@@ -301,7 +334,7 @@ export async function writeInCache(root, relPath, buf) {
 export async function fetchSkill(transport, shelf, id, { files = [], cache } = {}) {
 	const { repo, skill } = findSkill(shelf, id);
 	const gh = { owner: repo.owner, repo: repo.repo };
-	const root = join(cache, `${repo.owner}-${repo.repo}@${repo.commit.slice(0, 12)}`);
+	const folder = `${repo.owner}-${repo.repo}@${repo.commit.slice(0, 12)}`;
 	const wanted = [{ path: posix.join(skill.path, "SKILL.md"), sha: skill.blob }];
 	let tree = null;
 	let treeError = null;
@@ -321,7 +354,7 @@ export async function fetchSkill(transport, shelf, id, { files = [], cache } = {
 			});
 			entry = repoTree.find((e) => e.path === full);
 		}
-		if (!entry) throw new ShelfError(`${full} is not in ${repoId(repo)} at ${short(repo.commit)}`);
+		if (!entry) throw new ShelfError(`${shown(full)} is not in ${repoId(repo)} at ${short(repo.commit)}`);
 		if (!isText(full)) throw new ShelfError(`${full} is not a text file; open it on GitHub instead`);
 		if (entry.size > MAX_FILE_BYTES) throw new ShelfError(`${full} is ${entry.size} bytes; the limit is ${MAX_FILE_BYTES}`);
 		if (!wanted.some((w) => w.path === full)) wanted.push(entry);
@@ -329,7 +362,7 @@ export async function fetchSkill(transport, shelf, id, { files = [], cache } = {
 	const fetched = [];
 	for (const entry of wanted) {
 		const buf = await readVerified(transport, gh, repo.commit, entry);
-		const local = await writeInCache(root, entry.path, buf);
+		const local = await writeInCache(cache, `${folder}/${entry.path}`, buf);
 		fetched.push({ path: entry.path, local, bytes: buf.length, findings: vet(buf.toString("utf8"), { path: entry.path }) });
 	}
 	const prefix = skill.path ? `${skill.path}/` : "";
@@ -359,10 +392,13 @@ export function recordUse(shelf, owner, repoName, path, now) {
 // which takes them from upstream, so each is checked to be a plain slug or
 // SHA before it goes into shell text.
 export function installCommand(repo, skill) {
-	const parts = [repo.owner, repo.repo, skill.name];
-	if (!parts.every((p) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(p)) || !/^[0-9a-f]{40}$/.test(repo.commit)) {
-		throw new ShelfError(`refusing to build an install command from unusual names: ${JSON.stringify(parts)}`);
+	const word = /^[A-Za-z0-9._][A-Za-z0-9._-]*$/;
+	const pathOk = skill.path.split("/").every((p) => word.test(p));
+	if (![repo.owner, repo.repo, skill.name].every((p) => word.test(p)) || !/^[0-9a-f]{40}$/.test(repo.commit) || !pathOk) {
+		throw new ShelfError(`no install command for ${repo.owner}/${repo.repo}:${shown(skill.name)}: a name holds unusual characters`);
 	}
+	// Without a usable frontmatter name, point at the folder instead.
+	if (skill.name_from_folder) return `npx skills add https://github.com/${repo.owner}/${repo.repo}/tree/${repo.commit}/${skill.path}`;
 	return `npx skills add ${repo.owner}/${repo.repo}@${repo.commit} --skill ${skill.name}`;
 }
 
@@ -375,7 +411,14 @@ export function suggestDescription(shelf) {
 			const group = s.path.split("/").slice(0, -1).filter((p) => !/^(skills?|agent-skills|\.agents|\.claude)$/i.test(p)).pop();
 			if (group) counts.set(group, (counts.get(group) ?? 0) + 1);
 		}
-	const top = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([g]) => g.replace(/-/g, " "));
+	// Folder names are upstream text bound for frontmatter: letters, digits
+	// and spaces only.
+	const top = [...counts.entries()]
+		.map(([g, n]) => [g.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(), n])
+		.filter(([g]) => g)
+		.sort((a, b) => b[1] - a[1])
+		.slice(0, 8)
+		.map(([g]) => g);
 	const domains = top.length ? top.join(", ") : "your shelved domains";
 	return `Check the user's skill shelf of bookmarked, uninstalled third-party skills before specialist work in ${domains}, and pull the one matching skill at its pinned commit. Also shelve, search, refresh or promote shelved skill repositories on request.`;
 }
@@ -411,6 +454,8 @@ usage: node shelf.mjs <command> [args]
 shelf: $SKILL_SHELF_FILE or ~/.skill-shelf/shelf.json
 cache: $SKILL_SHELF_CACHE or ~/.cache/skill-shelf`;
 
+const VALUE_FLAGS = new Set(["why", "only", "limit", "file", "purpose", "use-when", "tags", "notes", "to"]);
+
 export function parseArgs(argv) {
 	const pos = [];
 	const opts = { file: [] };
@@ -425,6 +470,7 @@ export function parseArgs(argv) {
 			opts[k] = true;
 			continue;
 		}
+		if (!VALUE_FLAGS.has(k)) throw new ShelfError(`unknown option --${k}; run with no arguments for help`);
 		const v = inline ?? argv[++i];
 		if (v === undefined) throw new ShelfError(`--${k} needs a value`);
 		if (k === "file") opts.file.push(v);
@@ -475,13 +521,18 @@ async function runRefresh(ctx, rest, opts) {
 		await mutateShelf(ctx.file, (fresh) => {
 			const current = findRepo(fresh, r.repo);
 			if (current.commit !== r.from) throw new ShelfError(`${r.repo} was re-pinned by another command meanwhile; run refresh again`);
-			// Use counts may have moved while this command ran.
-			const uses = new Map(current.skills.map((s) => [s.path, s]));
-			for (const s of updated.skills) {
-				const u = uses.get(s.path);
-				if (u) Object.assign(s, { uses: u.uses ?? 0, last_used: u.last_used });
-			}
-			fresh.repos[fresh.repos.indexOf(current)] = updated;
+			// Merge into the current entry, so tag edits and uses made while
+			// this command ran survive: an unchanged skill keeps its current
+			// entry, a changed one keeps its current hand edits and uses.
+			const now = new Map(current.skills.map((s) => [s.path, s]));
+			current.skills = updated.skills.map((s) => {
+				const c = now.get(s.path);
+				if (!c) return s;
+				if (c.blob === s.blob) return c;
+				const keep = c.curated ? { purpose: c.purpose, use_when: c.use_when, tags: c.tags, notes: c.notes, curated: true } : {};
+				return { ...s, ...keep, uses: c.uses ?? 0, last_used: c.last_used };
+			});
+			Object.assign(current, { commit: updated.commit, commit_date: updated.commit_date, pinned_on: updated.pinned_on });
 		});
 	}
 	for (const r of reports) {
@@ -511,7 +562,7 @@ async function runFetch(ctx, rest, opts) {
 	}
 	const out = ctx.out;
 	out(`${opts.peek ? "peeking at" : "using"} shelved skill ${skill.name} from ${repoId(repo)} @ ${short(repo.commit)} (not installed)`);
-	for (const f of res.fetched) out(`  file  ${f.local}  (${fmtSize(f.bytes)}, verified against the pinned tree)`);
+	for (const f of res.fetched) out(`  file  ${shown(f.local)}  (${fmtSize(f.bytes)}, verified against the pinned tree)`);
 	const findings = res.fetched.flatMap((f) => f.findings);
 	if (!findings.length) out("  vet   no flags; still read it as untrusted text");
 	else {
@@ -521,12 +572,16 @@ async function runFetch(ctx, rest, opts) {
 	if (res.siblings) {
 		const docs = res.siblings.filter((s) => !s.executable && isText(s.path));
 		const code = res.siblings.filter((s) => s.executable);
-		if (docs.length) out(`  more  ${docs.slice(0, 12).map((s) => `${s.path} (${fmtSize(s.size)})`).join(", ")}${docs.length > 12 ? ", …" : ""}`);
-		if (code.length) out(`  code  ${code.length} script(s), not fetched or run: ${code.slice(0, 6).map((s) => s.path).join(", ")}${code.length > 6 ? ", …" : ""}`);
+		if (docs.length) out(`  more  ${docs.slice(0, 12).map((s) => `${shown(s.path)} (${fmtSize(s.size)})`).join(", ")}${docs.length > 12 ? ", …" : ""}`);
+		if (code.length) out(`  code  ${code.length} script(s), not fetched or run: ${code.slice(0, 6).map((s) => shown(s.path)).join(", ")}${code.length > 6 ? ", …" : ""}`);
 	} else out(`  more  file list unavailable: ${res.treeError}`);
 	out(`  used  on ${skill.uses ?? 0} day(s)${skill.last_used ? `, last ${skill.last_used}` : ""}${opts.peek ? "; a peek is not counted" : ""}`);
 	if (!opts.peek && (skill.uses ?? 0) >= PROMOTE_AFTER) {
-		out(`  tip   used on ${skill.uses} days; to install it for real: ${installCommand(repo, skill)}`);
+		try {
+			out(`  tip   used on ${skill.uses} days; to install it for real: ${installCommand(repo, skill)}`);
+		} catch (err) {
+			out(`  tip   used on ${skill.uses} days; ${err.message}`);
+		}
 	}
 	return 0;
 }

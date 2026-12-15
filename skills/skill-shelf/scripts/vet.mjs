@@ -32,7 +32,7 @@ export function vet(text, { path = "" } = {}) {
 			if (re.test(line)) findings.push({ severity, rule, path, line: i + 1, excerpt: excerpt(line, re) });
 		}
 		if (HIDDEN.test(line)) {
-			findings.push({ severity: "high", rule: "invisible or direction-changing characters", path, line: i + 1, excerpt: visible(line) });
+			findings.push({ severity: "high", rule: "invisible or direction-changing characters", path, line: i + 1, excerpt: visible(line.slice(0, 120)) });
 		}
 		if (LONG_BLOB.test(line)) {
 			findings.push({ severity: "medium", rule: "long encoded blob", path, line: i + 1, excerpt: excerpt(line, LONG_BLOB) });
@@ -50,13 +50,14 @@ function excerpt(line, re) {
 	const at = m ? m.index : 0;
 	const start = Math.max(0, at - 30);
 	const s = line.slice(start, start + 120).trim();
-	return (start > 0 ? "…" : "") + s + (start + 120 < line.length ? "…" : "");
+	return visible((start > 0 ? "…" : "") + s + (start + 120 < line.length ? "…" : ""));
 }
 
-function visible(line) {
-	return line
-		.replace(HIDDEN, (c) => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`)
-		.slice(0, 120);
+// Show control, invisible and direction characters as <U+XXXX>, so an
+// excerpt cannot rewrite the terminal line it is printed on.
+const UNPRINTABLE = /[\u0000-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u{E0000}-\u{E007F}]/gu;
+export function visible(text) {
+	return String(text).replace(UNPRINTABLE, (c) => `<U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
 }
 
 // Scripts and binaries are never run by skill-shelf; list them so the agent

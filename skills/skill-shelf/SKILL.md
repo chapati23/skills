@@ -134,20 +134,23 @@ shelf refresh owner/repo            # one repository
 
 The report lists skills added, changed and removed since the pin, with a
 GitHub compare link, and changes nothing. Show it to the user. Re-pin only
-after the user says so, at the exact commit the report showed, which it
+after the user says so, at the exact commit SHA the report showed, which it
 prints in the command to run:
 
 ```bash
-shelf refresh owner/repo --apply --to <commit from the report>
+shelf refresh owner/repo --apply --to <commit SHA from the report>
 ```
 
-A push upstream after the preview therefore cannot slip into the pin.
+A push upstream after the preview therefore cannot slip into the pin. The
+helper refuses a branch name for `--to`, and any SHA that is not in the
+tracked branch's history (such as a commit that only exists in a fork).
 
 ## Promote: install a skill that keeps coming back
 
 `fetch` prints a tip once a skill has been used on three different days.
 Then, or when the user asks, run `shelf promote <skill>` and offer the command
-it prints.
+it prints (a `--skill <name>` install, or a folder URL when the skill has no
+usable frontmatter name).
 It installs that one skill at the pinned commit with the open `skills` CLI.
 Run it only when the user agrees.
 
