@@ -458,3 +458,18 @@ test('tsconfig detectors ignore comments with state across lines, and keep comme
   assert.deepEqual(hits(['{ "x": "http://a//b /* c", "compilerOptions": { "strict": true } }']), [1]);
   assert.deepEqual(hits(['{ "x": "a\\"//b", "compilerOptions": { "strict": true } }']), [1]);
 });
+
+test('formal methods: checker runs match, and a download or a file name alone does not', () => {
+  const cmds = (id) => CHECKS.find((c) => c.id === id).variants.flatMap((v) => v.commands ?? []);
+  const hit = (id, text) => cmds(id).some((re) => re.test(text));
+  for (const t of ['tlc specs/A.tla', 'java -cp tla2tools.jar tlc2.TLC A', 'java -jar tla2tools.jar A.tla', 'apalache-mc check A.tla', 'quint verify a.qnt', 'npx quint run a.qnt', 'quint test a.qnt']) {
+    assert.ok(hit('model-checking', t), t);
+  }
+  for (const t of ['curl -LO https://example.com/tla2tools.jar', 'quint typecheck a.qnt', 'cat specs/tlc.cfg', 'name: tlc-check']) {
+    assert.ok(!hit('model-checking', t), t);
+  }
+  for (const t of ['lake build', 'cd proofs && lake exe check', 'uses: leanprover/lean-action@v1', 'lean Cap.lean', 'coqc A.v', 'dafny verify a.dfy']) {
+    assert.ok(hit('proofs', t), t);
+  }
+  for (const t of ['lake update', 'cat Cap.lean', 'dafny format a.dfy', 'elan install leanprover/lean4']) assert.ok(!hit('proofs', t), t);
+});

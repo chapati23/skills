@@ -636,3 +636,16 @@ test('Trunk: a disabled linter, no linter of the language, or a nested package l
   assert.equal(r.by('lint').status, 'in-workflow');
   assert.equal(r.by('format').status, 'absent');
 });
+
+test('model-checking and proofs: a model or proof file alone is configured; a line that runs the checker is in-task or in-workflow', () => {
+  const lone = run({ spec: { 'specs/A.tla': '', 'Cap.lean': '' }, languages: [] });
+  assert.equal(lone.by('model-checking').status, 'configured');
+  assert.equal(lone.by('proofs').status, 'configured');
+  const ran = run({
+    spec: { 'specs/A.tla': '', 'lakefile.toml': '' }, languages: [],
+    sources: wfSources([wl(5, 'java -cp tla2tools.jar tlc2.TLC specs/A.tla')], [tl('Makefile', 2, 'lake build')]),
+  });
+  assert.equal(ran.by('model-checking').status, 'in-workflow');
+  assert.equal(ran.by('proofs').status, 'in-task');
+  assert.equal(run({ languages: [] }).by('model-checking').status, 'absent');
+});

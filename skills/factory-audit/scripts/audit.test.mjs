@@ -225,6 +225,14 @@ test('empty: a repository with a README has no language and only language-free c
   assert.equal(r.summary.in_workflow, 0);
 });
 
+test('formal: a model that a workflow checks, and a proof that a task builds', () => {
+  const r = fixtureReport('formal');
+  const s = statuses(r);
+  assert.equal(s['model-checking'], 'in-workflow');
+  assert.equal(s['proofs'], 'in-task');
+  assert.doesNotMatch(JSON.stringify(r), /finishedRunCounts/);
+});
+
 // ---------------------------------------------------------------------------------------------
 // Shape of the report
 

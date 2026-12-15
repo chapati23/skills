@@ -126,11 +126,13 @@ renderers, serializers or generated files.
 
 ### property-based
 
-Decides whether tests check properties over generated input. Detected:
-fast-check; Hypothesis; proptest, quickcheck. Cost: a property takes more
-thought than an example, and runs take longer. When it pays: parsers,
-encoders and arithmetic, and fix commits for edge-case input such as empty,
-very large or non-ASCII values.
+Decides whether tests check properties over generated input, including
+generated orders of events. Detected: fast-check; Hypothesis; proptest,
+quickcheck. Cost: a property takes more thought than an example, and runs
+take longer. It is the first rung of the formal-methods ladder. When it pays:
+fix commits for a bound or arithmetic rule (caps, limits, refunds,
+balances), for edge-case input such as empty, very large or non-ASCII
+values, or for a wrong order of events; and parsers and encoders.
 
 ### fuzz
 
@@ -166,20 +168,58 @@ test covers.
 
 ## Formal methods
 
+Route by the class of the bug, and start at the cheapest rung that can catch
+it. The ladder and the repro rule below follow a post by Addy Osmani
+(2026-12-15, https://x.com/addyosmani/status/2132737146096353512).
+
+- A rule that must hold for every input, such as a cap, a limit, a refund
+  that never exceeds its charge, or a balance that never goes below zero:
+  `property-based` first. Add `proofs` when one such bug costs much.
+- A bug that depends on the order of events, such as a cancel, restart,
+  retry, pause or timeout between a step and its save, or two writers in a
+  sync: a property test over generated event orders first. Add
+  `model-checking` when the history shows such bugs again.
+
+When the first rung is absent, recommend it before the second. Agents now
+write the models and proofs, so learning the language is no longer the cost.
+The cost that stays is keeping the model in step with the code, and reading
+its rules.
+
+A model checks a model of the code, not the code, so it can be wrong. The
+"First step" of every recommendation of this group, and of `property-based`
+when the ladder brings it, is the repro rule:
+
+1. State each invariant in plain English, such as "a finished run always
+   counts".
+2. Reproduce each counterexample of the tool in the real code, as a failing
+   test.
+3. Fix the code only then.
+
+A model or proof file that no task or workflow line checks reads
+`configured`. A model that nothing runs drifts from the code: wiring it into
+CI comes before a new one.
+
 ### model-checking
 
-Decides whether a model of a design is checked for every reachable state.
-Detected: TLA+ (`.tla`), Quint (`.qnt`), Alloy (`.als`) files. Cost: a
-separate model that must follow the code, and a specialist skill. When it
-pays: protocols, consensus and state machines with concurrency bugs in the
-fix history.
+Decides whether a model of a design is checked in every reachable order of
+events. Detected: TLA+ (`.tla`), Quint (`.qnt`) and Alloy (`.als`) files
+give `configured`. TLC (`tlc`, `tlc2.TLC`, java with `tla2tools.jar`),
+Apalache `check` or `simulate`, and `quint verify`, `run` or `test` give
+`in-task` or `in-workflow`. Cost: an agent writes the model; keeping it in
+step with the code and reading its rules stay. When it pays: fix commits or
+incidents about cancel, restart, retry, pause, timeout, stale or lost saves,
+races or sync.
 
 ### proofs
 
-Decides whether a claim about the code is proven by a machine. Detected:
-Lean (`lakefile`, `.lean`), Coq (`_CoqProject`), Dafny (`.dfy`). Cost:
-the highest of all checks; proof effort grows with the code. When it pays: a
-small core where one bug costs much, with a stable specification.
+Decides whether a machine proves a claim about the code for every input.
+Detected: Lean (`lakefile`, `.lean`), Coq (`_CoqProject`) and Dafny
+(`.dfy`) files give `configured`. `lake build`, `exe` or `test`, the
+lean-action, `lean` on a file, `coqc`, and `dafny verify`, `build` or
+`test` give `in-task` or `in-workflow`. Cost: an agent writes the proof;
+keeping it in step with the code and reading its statements stay. When it
+pays: a costly bug in a bound or arithmetic rule, such as a cap, limit,
+refund or balance.
 
 ### smt
 

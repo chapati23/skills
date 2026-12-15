@@ -502,19 +502,40 @@ export const CHECKS = [
     ],
   },
   // ---------------------------------------------------------------------------------- formal methods
+  // A model or proof file alone gives configured: nothing shows that it is checked, and a model that
+  // nothing runs drifts from the code. A line that runs the checker gives in-task or in-workflow.
   {
-    id: 'model-checking', group: 'formal-methods', tier: 'advanced', kind: 'property',
+    id: 'model-checking', group: 'formal-methods', tier: 'advanced', kind: 'tool',
     title: 'Model checking',
-    catches: 'A design flaw in a protocol or state machine that no test of the code would find.',
+    catches: 'A bug that appears only in one order of events, such as a restart between a step and its save.',
     languages: ['any'],
-    variants: [{ label: 'TLA+, Quint or Alloy models', language: 'any', files: [/\.tla$/, /\.qnt$/, /\.als$/] }],
+    variants: [
+      {
+        label: 'TLA+, Quint or Alloy models', language: 'any', files: [/\.tla$/, /\.qnt$/, /\.als$/],
+        commands: [
+          // TLC: the tlc wrapper, the tlc2.TLC class, or java with tla2tools.jar (not a download of it)
+          word('tlc'), /(?<![\w@.-])tlc2\.TLC(?![\w-])/, /(?<![\w@.-])java\s[^\n]*\btla2tools\.jar\b/,
+          /(?<![\w@.-])apalache(?:-mc)?\s+(?:check|simulate)(?![\w-])/,
+          /(?<![\w@.-])quint\s+(?:verify|run|test)(?![\w-])/,
+        ],
+      },
+    ],
   },
   {
-    id: 'proofs', group: 'formal-methods', tier: 'advanced', kind: 'property',
+    id: 'proofs', group: 'formal-methods', tier: 'advanced', kind: 'tool',
     title: 'Machine-checked proofs',
-    catches: 'A claim about the code that is true only by assertion.',
+    catches: 'A claim about the code, such as a cap that is never exceeded, that is true only by assertion.',
     languages: ['any'],
-    variants: [{ label: 'Lean, Coq or Dafny', language: 'any', files: [/(?:^|\/)lakefile\.(?:lean|toml)$/, /\.lean$/, /(?:^|\/)_CoqProject$/, /\.dfy$/] }],
+    variants: [
+      {
+        label: 'Lean, Coq or Dafny', language: 'any', files: [/(?:^|\/)lakefile\.(?:lean|toml)$/, /\.lean$/, /(?:^|\/)_CoqProject$/, /\.dfy$/],
+        commands: [
+          /(?<![\w@.-])lake\s+(?:build|exe|test)(?![\w-])/, /\buses:\s*leanprover\/lean-action\b/,
+          /(?<![\w@.-])lean\s+(?:-\S+\s+)*[^\s;&|]+\.lean(?![\w-])/,
+          word('coqc'), /(?<![\w@.-])dafny\s+(?:verify|build|test)(?![\w-])/,
+        ],
+      },
+    ],
   },
   {
     id: 'smt', group: 'formal-methods', tier: 'advanced', kind: 'property',
