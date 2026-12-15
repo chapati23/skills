@@ -23,8 +23,9 @@ TypeScript, `"strict": true` in a tsconfig file outside a comment, or an
 `extends` that names `@tsconfig/strictest`. Python, `strict = true` in
 `[tool.mypy]` or `[mypy]`, pyright `typeCheckingMode` `"strict"`, or
 a ty or pyrefly config file or table. Cost: one setting, but an old codebase
-can show many errors at first. When it pays: fix commits for null or undefined values,
-or review findings about wrong or missing types.
+shows many errors at first; each type suppression that the script counts is
+one more to fix. When it pays: fix commits for null or undefined values, or
+review findings about wrong or missing types.
 
 ### codemods
 
@@ -53,8 +54,9 @@ Decides whether a linter runs. Detected: TypeScript, ESLint, Biome
 and action, flake8, pylint. Rust, `cargo clippy`. Shell, ShellCheck and its
 action. Trunk, when `.trunk/trunk.yaml` enables the linter and `trunk
 check` or the trunk-action runs. Cost: fast; a new rule on an old codebase
-needs a fix pass or a baseline. When it pays: review findings of a
-known bug pattern, and shell scripts that CI runs.
+needs a fix pass or a baseline, and each lint suppression that the script
+counts is a violation to fix. When it pays: review findings of a known bug
+pattern, and shell scripts that CI runs.
 
 ### format
 

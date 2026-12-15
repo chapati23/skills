@@ -61,4 +61,15 @@ apply to one audit. A step number names a step of `SKILL.md`.
   outside the repository, or GitHub settings beyond the facts of step 3. Its
   verdicts are your reading of the text, not checked by a second reviewer; no
   check is written or run.
+- The suppression count matches comment text in TypeScript, JavaScript,
+  Python, Rust and shell source files, one count per kind and line. A marker inside a string
+  counts too, and a suppression in a config file (an ESLint override, a Ruff
+  per-file ignore) does not. It reads at most 20000 source files within 20
+  seconds, and skips a file larger than 256 KiB. A file that it skips makes
+  the count a floor, and the "Not read" list says so.
+- The rule-path check reads the code spans and link targets of the rule
+  files that the `agent-rules` evidence lists and of the review guide. It
+  checks repository paths and the scripts of the root package.json. It does
+  not check a Make target, a tool command or a path with a placeholder. A
+  generated file reads as missing until it is built.
 - It applies no fix and writes no file.

@@ -1,0 +1,83 @@
+import { after, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { MAX_MISSING, checkRulePaths, namesOnLine, pathCandidate } from './rule-paths.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURE = join(HERE, '..', '..', 'tests', 'fixtures', 'suppressions');
+
+const roots = [];
+after(() => {
+  for (const r of roots) rmSync(r, { recursive: true, force: true });
+});
+
+function tree(spec) {
+  const dir = mkdtempSync(join(tmpdir(), 'factory-audit-rules-'));
+  roots.push(dir);
+  for (const [rel, content] of Object.entries(spec)) {
+    mkdirSync(dirname(join(dir, rel)), { recursive: true });
+    writeFileSync(join(dir, rel), content);
+  }
+  return dir;
+}
+
+test('the fixture: a missing package script and missing paths are cited by line, and nothing else', () => {
+  const r = checkRulePaths(FIXTURE, ['AGENTS.md']);
+  assert.equal(r.files_checked, 1);
+  assert.deepEqual(r.missing, [
+    { path: 'AGENTS.md', line: 4, kind: 'package script' },
+    { path: 'AGENTS.md', line: 6, kind: 'path' },
+    { path: 'AGENTS.md', line: 6, kind: 'path' },
+  ]);
+  assert.equal(r.missing_omitted, 0);
+  assert.deepEqual(r.not_read, []);
+  // check, lint:all, src/a.ts, app/x.py, scripts/gate.sh, docs/guide.md, and the host-name path
+  assert.equal(r.names_checked, 7);
+  const json = JSON.stringify(r);
+  for (const leak of ['gate', 'guide', 'lint:all']) assert.ok(!json.includes(leak), leak);
+});
+
+test('a path candidate needs a "/", path characters and an extension or a trailing "/"', () => {
+  for (const [word, want] of [
+    ['src/a.ts', 'src/a.ts'], ['./scripts/x.sh', 'scripts/x.sh'], ['docs/', 'docs/'], ['(src/a.ts),', 'src/a.ts'], ['src/a.ts.', 'src/a.ts'],
+  ]) assert.equal(pathCandidate(word), want, word);
+  for (const word of ['README.md', 'src/main', '/etc/hosts', '~/code/x.md', '@scope/pkg', 'src/*.ts', 'skills/<name>/SKILL.md', '$HOME/x.sh',
+    'a/../b.md', 'node_modules/x/index.js', 'owner/repo#12', 'https://example.com/a.md', 'a//b.md']) {
+    assert.equal(pathCandidate(word), null, word);
+  }
+});
+
+test('names come from code spans and link targets; a workspace flag skips the package script', () => {
+  assert.deepEqual(namesOnLine('Run `pnpm run test:unit` and `bun run lint`.'), [{ kind: 'package script', value: 'test:unit' }, { kind: 'package script', value: 'lint' }]);
+  assert.deepEqual(namesOnLine('Run `npm run build --workspace web` or `pnpm --filter web run x`.'), []);
+  assert.deepEqual(namesOnLine('See [x](docs/a.md#top) and [y](<docs/b c.md>) and [z](mailto:a@b.c).'), [{ kind: 'path', value: 'docs/a.md' }]);
+  assert.deepEqual(namesOnLine('Plain text src/a.ts is not read.'), []);
+  assert.deepEqual(namesOnLine('``a `b` src/x.md``'), [{ kind: 'path', value: 'src/x.md' }]);
+});
+
+test('a path from the directory of the rule file exists; a host name is skipped', () => {
+  const root = tree({ 'pkg/AGENTS.md': 'Use `lib/x.ts` and `pkg/lib/x.ts` and `docs.example.org/a.md`.\n', 'pkg/lib/x.ts': '' });
+  const r = checkRulePaths(root, ['pkg/AGENTS.md']);
+  assert.deepEqual(r.missing, []);
+  assert.equal(r.names_checked, 3);
+});
+
+test('fences hide names; no root package.json checks no package script; an unreadable rule file is listed', () => {
+  const root = tree({ 'AGENTS.md': '~~~\n`gone/a.md`\n~~~\n`npm run nope`\n````\n```\n`gone/b.md`\n````\n' });
+  const r = checkRulePaths(root, ['AGENTS.md', 'CLAUDE.md']);
+  assert.deepEqual(r.missing, []);
+  assert.equal(r.names_checked, 0);
+  assert.deepEqual(r.not_read, [{ path: 'CLAUDE.md', reason: 'cannot be read' }]);
+  const bad = tree({ 'package.json': '{ not json', 'AGENTS.md': '`npm run x`\n' });
+  assert.deepEqual(checkRulePaths(bad, ['AGENTS.md']).missing, []);
+});
+
+test('the missing list stops at MAX_MISSING and counts the rest', () => {
+  const lines = Array.from({ length: MAX_MISSING + 3 }, (_, i) => '`gone/f' + i + '.md`').join('\n');
+  const r = checkRulePaths(tree({ 'AGENTS.md': lines }), ['AGENTS.md']);
+  assert.equal(r.missing.length, MAX_MISSING);
+  assert.equal(r.missing_omitted, 3);
+});
