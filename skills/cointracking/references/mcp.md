@@ -44,3 +44,32 @@ edits, imports, recalculations, and report generation.
 
 The separate `submit_feedback` tool sends a message to CoinTracking's product
 team. Use it only with the user's explicit approval for that message.
+
+## Rate limits
+
+CoinTracking support stated these limits for the MCP connector (December 2026):
+
+- Keep tool calls to about 20 per minute. One tool call can count as several
+  requests, because many tools fetch several pieces of data in the background.
+- Do not send large parallel batches. Run tool calls one after another, or a
+  few at a time.
+- When a tool call fails, do not retry it at once in a loop. Wait a few
+  seconds, and stop after a couple of attempts.
+- Reconnecting or refreshing the sign-in has a separate limit of 60 attempts
+  per minute.
+
+Apply them as follows:
+
+- Run one connector call at a time, and page sequentially. Plan for at most
+  about 10 tool calls per minute, because one call can count several times.
+- Never fan the connector out across subagents or parallel workers.
+- Never retry `submit_feedback`. A retry can send the same message twice.
+- On an `IP_BLOCKED` error, stop. Tell the user. The block applies to the
+  user's IP address and can also lock the user out of the CoinTracking
+  website. Do not retry, and do not use the website, another network or
+  another source until the user confirms that the block has ended.
+- For the full ledger, use an export from the website. Do not page through it
+  with the connector.
+
+These limits apply to the connector only and say nothing about the website.
+Keep browser edits at a human pace.

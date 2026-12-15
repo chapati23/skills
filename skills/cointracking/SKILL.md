@@ -19,7 +19,7 @@ scripts from that directory; keep input and output paths explicit.
 
 Use CoinTracking as the system of record, but do not try to reason over large tables in the browser when exports are available. Prefer this split:
 
-- CoinTracking MCP: use an authorized read tool for a focused transaction, balance, or existing report lookup. Check the tool schema and result coverage. For setup and access limits, read [Connect to CoinTracking MCP](references/mcp.md).
+- CoinTracking MCP: use an authorized read tool for a focused transaction, balance, or existing report lookup. Check the tool schema and result coverage. For setup and access limits, read [Connect to CoinTracking MCP](references/mcp.md). Stay within the connector's [rate limits](references/mcp.md#rate-limits).
 - Browser: inspect logged-in pages, trigger imports, apply edits, mark spam, generate reports, and confirm UI warnings.
 - CSV/XLSX exports: analyze large transaction lists, double-entry ledgers, validation tables, missing transactions, duplicates, balances, and tax report summaries locally.
 - Scripts: summarize exports before reading rows into context; only open the smallest relevant slice after the script identifies the issue.
