@@ -1,0 +1,4 @@
+# Owners of the checks.
+/.github/ @octo-org/maintainers
+/tests/   @octo-org/maintainers
+/tests/README.md

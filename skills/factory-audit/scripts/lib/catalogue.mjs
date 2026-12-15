@@ -733,6 +733,16 @@ export const CHECKS = [
     ],
   },
   {
+    id: 'check-integrity', group: 'feedback-loop', tier: 'advanced', kind: 'property',
+    title: 'Checks guarded from the change they judge',
+    catches: 'A change that passes because it also weakened the test, workflow or config that judges it.',
+    languages: ['any'],
+    variants: [
+      { label: 'CODEOWNERS', language: 'any', probe: 'codeowners-guard' },
+      { label: 'Claude Code deny rules', language: 'any', probe: 'claude-deny' },
+    ],
+  },
+  {
     id: 'evals', group: 'feedback-loop', tier: 'advanced', kind: 'property',
     title: 'Evals for AI behavior',
     catches: 'A prompt, model or agent change that makes the output worse and nobody measures it.',
@@ -776,6 +786,18 @@ export const CHECKS = [
     languages: ['any'],
     variants: [
       { label: 'skills and commands', language: 'any', files: [/(?:^|\/)\.claude\/(?:skills\/[^/]+\/SKILL\.md|commands\/[^/]+\.md)$/, /^\.agents\/skills\//, /^[^/]+\/SKILL\.md$/, /(?:^|\/)skills\/[^/]+\/SKILL\.md$/] },
+    ],
+  },
+  {
+    id: 'agent-verify', group: 'agent-judgment', tier: 'advanced', kind: 'property',
+    title: 'Agent can run the app',
+    catches: 'A change that passes the tests but breaks a state that only a person who runs the app would see.',
+    languages: ['any'],
+    variants: [
+      {
+        label: 'verify skill or command', language: 'any',
+        files: [/(?:^|\/)\.claude\/(?:skills\/[^/]*verify[^/]*\/SKILL\.md|commands\/[^/]*verify[^/]*\.md)$/i, /^\.agents\/skills\/[^/]*verify[^/]*\/SKILL\.md$/i],
+      },
     ],
   },
   {

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CHECKS } from './catalogue.mjs';
-import { MAX_EVIDENCE, STATUSES, baselineGaps, cleanText, evaluate } from './evaluate.mjs';
+import { MAX_EVIDENCE, STATUSES, baselineGaps, cleanText, evaluate, guardPattern } from './evaluate.mjs';
 
 const roots = [];
 after(() => {
@@ -648,4 +648,73 @@ test('model-checking and proofs: a model or proof file alone is configured; a li
   assert.equal(ran.by('model-checking').status, 'in-workflow');
   assert.equal(ran.by('proofs').status, 'in-task');
   assert.equal(run({ languages: [] }).by('model-checking').status, 'absent');
+});
+
+test('guardPattern follows the CODEOWNERS pattern rules', () => {
+  const cases = [
+    ['*', ['a.js', 'x/y/z.md'], []],
+    ['*.js', ['a.js', 'x/b.js'], ['a.ts']],
+    ['/docs/', ['docs/a.md', 'docs/x/b.md'], ['x/docs/a.md', 'docs']],
+    ['docs/*', ['docs/a.md'], ['docs/x/b.md']],
+    ['apps/', ['apps/a', 'x/apps/b'], ['apps']],
+    ['/.github/workflows/**', ['.github/workflows/ci.yml'], ['.github/CODEOWNERS']],
+    ['**/tests', ['tests/a.py', 'x/tests/b.py'], ['tests.py']],
+    ['/src/**/test_*.py', ['src/test_a.py', 'src/x/y/test_b.py'], ['src/a.py']],
+    ['tests', ['tests', 'tests/a', 'x/tests/b'], ['tests2/a']],
+    ['a?.md', ['ab.md'], ['abc.md', 'a/.md']],
+  ];
+  for (const [pattern, yes, no] of cases) {
+    const re = guardPattern(pattern);
+    for (const p of yes) assert.ok(re.test(p), pattern + ' should match ' + p);
+    for (const p of no) assert.ok(!re.test(p), pattern + ' should not match ' + p);
+  }
+  assert.equal(guardPattern('/'), null);
+});
+
+test('check-integrity: CODEOWNERS counts guarded files per class, the last entry wins, and no pattern or owner is printed', () => {
+  const spec = {
+    '.github/workflows/ci.yml': '', 'tests/a.test.ts': '', 'src/b.spec.ts': '', 'tsconfig.json': '{}',
+    'CODEOWNERS': '# x\n*  @octo/all\n*.ts\n/.github/ @octo/ci # inline\n',
+  };
+  const c = run({ spec }).by('check-integrity');
+  assert.equal(c.status, 'present');
+  assert.deepEqual(c.evidence, [{
+    kind: 'text', label: 'CODEOWNERS', path: 'CODEOWNERS',
+    note: 'owners for workflows 1 of 1, tests 0 of 2, gate config 2 of 2; a catch-all entry at line 2',
+  }]);
+  assert.doesNotMatch(JSON.stringify(c), /octo/);
+  // .github/CODEOWNERS comes before the root file, as on GitHub.
+  const first = run({ spec: { ...spec, '.github/CODEOWNERS': '/tests/ @octo/t\n' } }).by('check-integrity');
+  assert.equal(first.evidence[0].path, '.github/CODEOWNERS');
+  assert.match(first.evidence[0].note, /^owners for workflows 0 of 1, tests 1 of 2, gate config 0 of 3$/);
+  const none = run({ spec: { '.github/workflows/ci.yml': '', 'CODEOWNERS': '/docs/ @octo/docs\n' } }).by('check-integrity');
+  assert.equal(none.status, 'absent');
+  assert.deepEqual(none.evidence, []);
+  assert.equal(run({ spec: { 'tests/a.test.ts': '' } }).by('check-integrity').status, 'absent');
+});
+
+test('check-integrity: Claude Code deny rules for edits count; other tools, paths outside the repository and allow rules do not', () => {
+  const deny = (rules, extra = {}) => run({
+    spec: { '.github/workflows/ci.yml': '', 'tests/a.test.ts': '', '.claude/settings.json': JSON.stringify({ permissions: { deny: rules, allow: ['Edit'] } }), ...extra },
+  }).by('check-integrity');
+  assert.equal(deny(['Edit(tests/**)']).evidence[0].note, 'edits denied for workflows 0 of 1, tests 1 of 1, gate config 0 of 1');
+  assert.equal(deny(['Write(/.github/workflows/*.yml)']).evidence[0].note, 'edits denied for workflows 1 of 1, tests 0 of 1, gate config 0 of 1');
+  assert.equal(deny(['Edit']).evidence[0].note, 'edits denied for workflows 1 of 1, tests 1 of 1, gate config 1 of 1');
+  assert.equal(deny(['Bash(rm:*)', 'Read(tests/**)', 'Edit(//etc/**)', 'Edit(~/x/**)', 42]).status, 'absent');
+  assert.equal(deny([]).status, 'absent');
+});
+
+test('an invalid .claude/settings.json makes agent-hooks and check-integrity unknown, with one warning', () => {
+  const bad = run({ spec: { '.claude/settings.json': '{not json', '.github/workflows/ci.yml': '' } });
+  assert.equal(bad.by('agent-hooks').status, 'unknown');
+  assert.equal(bad.by('check-integrity').status, 'unknown');
+  assert.deepEqual(bad.warnings, ['.claude/settings.json: not valid JSON']);
+  assert.deepEqual(bad.unread, ['.claude/settings.json']);
+});
+
+test('agent-verify: a verify skill or command', () => {
+  assert.equal(run({ spec: { '.claude/commands/verify.md': '' } }).by('agent-verify').status, 'present');
+  assert.equal(run({ spec: { '.claude/skills/verify-app/SKILL.md': '' } }).by('agent-verify').status, 'present');
+  assert.equal(run({ spec: { '.agents/skills/verify/SKILL.md': '' } }).by('agent-verify').status, 'present');
+  assert.equal(run({ spec: { '.claude/commands/deploy.md': '' } }).by('agent-verify').status, 'absent');
 });

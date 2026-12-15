@@ -1,0 +1,5 @@
+{
+  "permissions": {
+    "deny": ["Edit(./.github/workflows/**)", "Bash(git push:*)"]
+  }
+}

@@ -73,7 +73,7 @@ test('detector fields have the right types, and the patterns have no g or y flag
           patterns.push(t.section);
         }
       }
-      if (v.probe !== undefined) assert.ok(['pinned-actions', 'claude-hooks'].includes(v.probe), c.id + ': probe');
+      if (v.probe !== undefined) assert.ok(['pinned-actions', 'claude-hooks', 'codeowners-guard', 'claude-deny'].includes(v.probe), c.id + ': probe');
     }
   }
   for (const re of patterns) assert.ok(!re.global && !re.sticky, String(re) + ' has a g or y flag');
@@ -102,9 +102,10 @@ test('the catalogue covers the checks that the contract names', () => {
     'tests', 'e2e', 'snapshot', 'property-based', 'fuzz', 'contract', 'mutation', 'coverage-threshold',
     'model-checking', 'proofs', 'smt', 'contracts', 'runtime-validation', 'simulation', 'record-replay',
     'observability', 'feature-flags', 'ci', 'gate-command', 'lockfile', 'pinned-toolchain', 'pinned-actions',
-    'dev-environment', 'pre-commit', 'evals', 'agent-rules', 'agent-hooks', 'agent-skills', 'review-guide',
+    'dev-environment', 'pre-commit', 'check-integrity', 'evals', 'agent-rules', 'agent-hooks', 'agent-skills', 'agent-verify',
+    'review-guide',
   ]) assert.ok(ids.has(id), id);
-  assert.equal(CHECKS.length, 37);
+  assert.equal(CHECKS.length, 39);
 });
 
 test('baseline checks are the ones named by the contract', () => {

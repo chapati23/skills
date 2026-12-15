@@ -225,12 +225,20 @@ test('empty: a repository with a README has no language and only language-free c
   assert.equal(r.summary.in_workflow, 0);
 });
 
-test('formal: a model that a workflow checks, and a proof that a task builds', () => {
+test('formal: a model that a workflow checks, a proof that a task builds, guards and a verify command', () => {
   const r = fixtureReport('formal');
   const s = statuses(r);
   assert.equal(s['model-checking'], 'in-workflow');
   assert.equal(s['proofs'], 'in-task');
-  assert.doesNotMatch(JSON.stringify(r), /finishedRunCounts/);
+  assert.equal(s['check-integrity'], 'present');
+  assert.equal(s['agent-verify'], 'present');
+  const guard = allChecks(r).find((c) => c.id === 'check-integrity');
+  // The last matching CODEOWNERS entry wins: /tests/README.md has no owner, so it is not guarded.
+  assert.deepEqual(guard.evidence.map((e) => [e.label, e.path, e.note]), [
+    ['Claude Code deny rules', '.claude/settings.json', 'edits denied for workflows 1 of 1, tests 0 of 1, gate config 0 of 3'],
+    ['CODEOWNERS', '.github/CODEOWNERS', 'owners for workflows 1 of 1, tests 0 of 1, gate config 1 of 3'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(r), /octo-org|finishedRunCounts|git push/);
 });
 
 // ---------------------------------------------------------------------------------------------
