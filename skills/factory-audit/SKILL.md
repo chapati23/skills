@@ -242,11 +242,11 @@ file. `<dir>` is the root of the audited repository.
      `advanced` check with no such evidence is not recommended. When none
      has evidence, say so.
    - A hot file with many suppressions is evidence too: a file of
-     `suppressions.hot_overlap` with five or more. It supports an
-     `advanced` recommendation in two stages: remove the existing
-     violations of that file, then make CI fail on new suppressions (a lint
-     rule such as ESLint's report of unused disable comments, or a count
-     that must not grow). Name the file, its count and its kinds.
+     `suppressions.hot_overlap` with five or more. It supports
+     `custom-lint-rules` in two stages: remove the existing violations of
+     that file, then make CI fail on new suppressions (a lint rule such as
+     ESLint's report of unused disable comments, or a count that must not
+     grow). Name the file, its count and its kinds.
    - Give the Cost of a `lint` or `strict-types` recommendation from the
      suppression counts: "turning this on means fixing N existing
      suppressions", with N from `suppressions.by_category` (`lint` for

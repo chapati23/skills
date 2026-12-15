@@ -75,8 +75,8 @@ eslint-plugin-rulesdir, an `eslint-rules/` directory), ast-grep rules,
 Semgrep rule files, Biome GritQL plugins (`.grit`), Clippy `disallowed-`
 lists, Dylint, and a script under `scripts/` with "lint" in its name. Cost:
 each rule is code to write and test; false alarms cost trust. When it pays: a
-review-finding class that repeats, or an incident whose pattern a parser can
-see.
+review-finding class that repeats, an incident whose pattern a parser can
+see, or a hot file with many suppressions.
 
 ### import-boundaries
 

@@ -55,6 +55,7 @@ test('names come from code spans and link targets; a workspace flag skips the pa
   assert.deepEqual(namesOnLine('Run `npm run build --workspace web` or `pnpm --filter web run x`.'), []);
   assert.deepEqual(namesOnLine('See [x](docs/a.md#top) and [y](<docs/b c.md>) and [z](mailto:a@b.c).'), [{ kind: 'path', value: 'docs/a.md' }]);
   assert.deepEqual(namesOnLine('Plain text src/a.ts is not read.'), []);
+  assert.deepEqual(namesOnLine('Then `npm run check.` and `npm run x:`'), [{ kind: 'package script', value: 'check' }, { kind: 'package script', value: 'x' }]);
   assert.deepEqual(namesOnLine('``a `b` src/x.md``'), [{ kind: 'path', value: 'src/x.md' }]);
 });
 

@@ -87,7 +87,8 @@ export function namesOnLine(line) {
   for (const m of line.matchAll(CODE_SPAN)) {
     const span = m[2].trim();
     const run = RUN.exec(span);
-    if (run && !WORKSPACE_FLAG.test(span)) out.push({ kind: 'package script', value: run[1] });
+    // A full stop or colon that ends a sentence is not part of the name.
+    if (run && !WORKSPACE_FLAG.test(span)) out.push({ kind: 'package script', value: run[1].replace(/[.:]+$/, '') });
     for (const word of span.split(/\s+/)) {
       const p = pathCandidate(word);
       if (p !== null) out.push({ kind: 'path', value: p });
