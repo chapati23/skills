@@ -504,3 +504,11 @@ test('formal methods: a Kani table or cfg in Cargo.toml counts; a .p, ROOT or .t
   for (const path of ['src/main.p', 'ROOT', 'thy/A.thy', 'docs/ROOT']) assert.ok(!files.some((re) => re.test(path)), path);
   for (const path of ['_RocqProject', 'theories/_CoqProject']) assert.ok(files.some((re) => re.test(path)), path);
 });
+
+test('formal methods: a Make recipe prefix before a new formal tool still counts', () => {
+  const cmds = (id) => CHECKS.find((c) => c.id === id).variants.flatMap((v) => v.commands ?? []);
+  const hit = (id, text) => cmds(id).some((re) => re.test(text));
+  for (const t of ['@p check', '-cbmc main.c', '@kani src/lib.rs']) assert.ok(hit('model-checking', t), t);
+  for (const t of ['@rocq compile A.v', '@isabelle build -D .', '@verus src/main.rs']) assert.ok(hit('proofs', t), t);
+  assert.ok(!hit('proofs', 'npx @x.y@rocq compile'), 'a word before "@"');
+});
