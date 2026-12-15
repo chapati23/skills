@@ -27,10 +27,10 @@ export const LOCK_PATH = '.github/workflows/actions.lock';
 
 export const LAYOUTS = { PUBLIC: 'public-parallel', PRIVATE: 'private-compact' };
 
-// Repo shapes. Rust is in the v1 scope but ships in a follow-up change: discover reports it
-// as unsupported and the skill stops with a report. So does a polyglot repo.
+// Repo shapes. discover reports a polyglot repo as unsupported, and the skill stops with a
+// report.
 export const SHAPES = ['typescript', 'docs-repo', 'python', 'rust', 'polyglot', 'empty'];
-export const SUPPORTED_SHAPES = ['typescript', 'docs-repo', 'python', 'empty'];
+export const SUPPORTED_SHAPES = ['typescript', 'docs-repo', 'python', 'rust', 'empty'];
 
 // Job ids per shape and layout. ci-ok is always last and needs every other job.
 export const JOBS = {
@@ -43,6 +43,10 @@ export const JOBS = {
     [LAYOUTS.PRIVATE]: ['check', CI_OK_JOB],
   },
   python: {
+    [LAYOUTS.PUBLIC]: ['classify', 'lint', 'test', 'workflows', CI_OK_JOB],
+    [LAYOUTS.PRIVATE]: ['check', CI_OK_JOB],
+  },
+  rust: {
     [LAYOUTS.PUBLIC]: ['classify', 'lint', 'test', 'workflows', CI_OK_JOB],
     [LAYOUTS.PRIVATE]: ['check', CI_OK_JOB],
   },
@@ -82,6 +86,13 @@ export const GATE_MAP = {
     code: ['install', 'lint', 'typecheck', 'test', 'test-integration', 'test-baseline'],
     deps: ['audit'],
   },
+  // No typecheck task: clippy --all-targets compiles every target.
+  rust: {
+    always: ['secrets', 'lint-docs'],
+    workflows: ['lint-workflows'],
+    code: ['install', 'lint', 'test', 'test-integration', 'test-baseline'],
+    deps: ['audit'],
+  },
 };
 
 // The one stated difference between the local Gate and CI, per layout: tasks that CI runs on
@@ -104,6 +115,11 @@ export const FLAGS = ['code', 'e2e', 'docs', 'workflows', 'deps'];
 // unanchored: each tool also reads a nested copy. So are the Python tool configs that ruff,
 // mypy, pytest, pyright, pyrefly and ty read before a [tool.*] table in pyproject.toml, and
 // setup.cfg and tox.ini, where mypy ([mypy]) and pytest ([tool:pytest], [pytest]) read settings.
+// The Rust tool configs: clippy and rustfmt walk up the parent directories, so their configs are
+// unanchored, and so are deny.toml and .deny.toml. The tasks run at the repo root, so the other
+// Rust paths are anchored: Cargo reads .cargo/config and .cargo/config.toml, cargo-deny also
+// finds .cargo/deny.toml and .config/deny.toml, and rustup reads the legacy rust-toolchain file.
+// Only a render for a Rust repo protects these anchored paths (render-files.mjs, TOOL_CONFIG_PATHS).
 export const PROTECTED_PATHS = [
   '/.github/', '/mise.toml', '/mise.lock', '/AGENTS.md', '/CLAUDE.md', '/.claude/', '/.codex/',
   '/mise.*.toml', '/.mise.toml', '/.mise.*.toml', '/mise.*.lock', '/.mise/', '/mise/',
@@ -114,7 +130,8 @@ export const PROTECTED_PATHS = [
   '.markdownlint*', '.markdownlint-cli2.*', '.shellcheckrc', '.editorconfig',
   'ruff.toml', 'pytest.ini', 'mypy.ini', '.ruff.toml', '.mypy.ini', 'pytest.toml', '.pytest.toml',
   '.pytest.ini', 'pyrightconfig.json', 'pyrefly.toml', 'ty.toml', 'setup.cfg', 'tox.ini', 'clippy.toml',
-  'rustfmt.toml', 'deny.toml', 'rust-toolchain.toml',
+  'rustfmt.toml', 'deny.toml', 'rust-toolchain.toml', '.clippy.toml', '.rustfmt.toml', '.deny.toml',
+  '/rust-toolchain', '/.cargo/', '/.config/deny.toml',
 ];
 
 // Exit codes follow scripts/check.sh: 0 ok, 1 failed, 2 incomplete (missing tool or bad usage),

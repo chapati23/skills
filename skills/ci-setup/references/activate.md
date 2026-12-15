@@ -40,7 +40,7 @@ Then:
    stack (`dormant_stack: true`): no canary case that runs there fails (`a`,
    `e` and `f` pass; `b` and `d` need the `code` flag). Report the block as
    unproven until the stack is active, and run this step again after the first
-   `package.json` or `pyproject.toml` lands on the default branch. Before you
+   `package.json`, `pyproject.toml` or `Cargo.toml` lands on the default branch. Before you
    run it again, delete `<report>` and rebuild `<state>` as the top of this
    file says. `start` reads the forced-off flags from `<report>`, and the old
    report still lists `code` as forced off, so case `b` would not run.

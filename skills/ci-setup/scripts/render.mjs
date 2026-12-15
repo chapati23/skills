@@ -16,13 +16,15 @@
 // existing CODEOWNERS (the first of .github/, the root and docs/, as GitHub reads them) gets the
 // protected-path rules as a `# ci-setup:start` / `# ci-setup:end` block at its end; the report
 // lists it under merged_existing. `dev_dependencies` lists the tools the tasks call that package.json
-// (Python: uv.lock) lacks.
-// `dormant_stack` is true for an empty repo with a Declared TypeScript or Python stack and no root
-// package.json or pyproject.toml; `dev_dependencies` is then empty, so setup creates neither, and
-// `dormant_dev_tools` lists the dev tools with the versions that the user adds with the manifest.
+// (Python: uv.lock) lacks; a Rust repo gets its tools from mise.toml and lists none.
+// `dormant_stack` is true for an empty repo with a Declared TypeScript, Python or Rust stack and no
+// root package.json, pyproject.toml or Cargo.toml; `dev_dependencies` is then empty, so setup
+// creates none of them, and `dormant_dev_tools` lists the dev tools with the versions that the
+// user adds with the manifest.
 // Exit codes: 0 ok, 1 failed (invariant errors), 2 incomplete (bad usage or input, or an
 // organization-owned repo without --owner), 3 precondition not met (discovery stopped,
-// unsupported shape, or no Declared stack).
+// unsupported shape, no Declared stack, or a Rust repo whose rust-version or edition needs a
+// newer Rust than the 14-day rule admits).
 
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -33,7 +35,7 @@ import { checkInvariants } from './lib/invariants.mjs';
 import { ownedHash } from './lib/owned-hash.mjs';
 import {
   buildManifest, CODEOWNERS_END, CODEOWNERS_LOCATIONS, CODEOWNERS_START, findTokens, isCopiedAsset,
-  MARKDOWNLINT_MIN_VERSION,
+  keptClassifierDocDecision, MARKDOWNLINT_MIN_VERSION, PreconditionError,
   mergeAgentsMd, mergeClaudeMd, mergeCodeowners, renderRepoFiles, requiredKeys as fileKeys,
   resolveStack, stackTasks, stripCodeownersBlock, unavailableFeatures,
 } from './lib/render-files.mjs';
@@ -119,6 +121,7 @@ function buildOptions(args, discovery, declared, repoDir) {
     package_json: readPackageJson(repoDir),
     pyproject_toml: readPyproject(repoDir),
     uv_lock: readIfExists(join(repoDir, 'uv.lock')),
+    cargo_toml: readIfExists(join(repoDir, 'Cargo.toml')),
     now: args.now ?? new Date().toISOString(),
     pinning: args.pinning ?? 'lockfile',
     owner_login: args.owner ?? discovery.repo?.owner ?? null,
@@ -158,6 +161,8 @@ function readIfExists(path) {
 export const ALTERNATIVE_NAMES = {
   'biome.json': ['biome.jsonc'],
   'ruff.toml': ['.ruff.toml'],
+  // cargo-deny finds each of these by itself (render-files.mjs skips the seed when discover saw one).
+  'deny.toml': ['.deny.toml', '.cargo/deny.toml', '.config/deny.toml'],
   '.github/dependabot.yml': ['.github/dependabot.yaml'],
   '.markdownlint-cli2.yaml': ['.markdownlint-cli2.jsonc', '.markdownlint-cli2.cjs', '.markdownlint-cli2.mjs',
     '.markdownlint.json', '.markdownlint.jsonc', '.markdownlint.yaml', '.markdownlint.yml',
@@ -284,10 +289,16 @@ export const PLAYWRIGHT_GITIGNORE_ENTRIES = ['test-results/', 'playwright-report
 // coverage data.
 export const PYTHON_GITIGNORE_ENTRIES = ['__pycache__/', '*.pyc', '*.egg-info/', '.coverage', 'htmlcov/'];
 
+// The Rust shape adds Cargo's build directory. The Classifier counts target/ as code, because a
+// committed build artefact is a change to check.
+export const RUST_GITIGNORE_ENTRIES = ['target/'];
+
 export function gitignoreEntries(stack) {
   const hasE2eJob = Object.values(JOBS[stack] ?? {}).some((ids) => ids.includes('e2e'));
   const entries = hasE2eJob ? GITIGNORE_ENTRIES : GITIGNORE_ENTRIES.filter((e) => !PLAYWRIGHT_GITIGNORE_ENTRIES.includes(e));
-  return stack === 'python' ? [...entries, ...PYTHON_GITIGNORE_ENTRIES] : entries;
+  if (stack === 'python') return [...entries, ...PYTHON_GITIGNORE_ENTRIES];
+  if (stack === 'rust') return [...entries, ...RUST_GITIGNORE_ENTRIES];
+  return entries;
 }
 
 // Lines that cover an entry under another common spelling (GitHub's Python template writes
@@ -378,6 +389,14 @@ export async function runRender(args, deps, io) {
   const rf = renderRepoFiles({ discovery, versions, options });
   const plan = planRepoFiles(rf.files, rf.agents_section, repoDir);
   const decisions = [...rf.decisions, ...plan.decisions];
+  // A kept classify.json gets no doc_markdown pattern; the decision names what to add by hand.
+  const docMd = rf.stack === 'rust' ? discovery.facts?.rust?.doc_markdown ?? [] : [];
+  if (docMd.length && plan.skipped.includes('.github/ci/classify.json')) {
+    const kept = keptClassifierDocDecision(docMd, readFileSync(join(repoDir, '.github/ci/classify.json'), 'utf8'));
+    const i = decisions.findIndex((d) => d.key === 'doc_markdown');
+    if (i >= 0) decisions[i] = kept;
+    else decisions.push(kept);
+  }
   if (plan.skipped.includes('mise.toml')) {
     const missing = missingMiseTasks(readFileSync(join(repoDir, 'mise.toml'), 'utf8'), stackTasks(rf.stack));
     decisions.push({ key: 'mise.toml', value: missing.length ? `kept the existing mise.toml; it lacks the tasks ${missing.join(', ')}` : 'kept the existing mise.toml; it defines every task', source: 'detected', needs_review: missing.length > 0 });
@@ -463,6 +482,7 @@ export async function main(argv, { deps, out = (s) => process.stdout.write(`${s}
     return args.command === 'spec' ? await runSpec(args, loaded, io) : await runRender(args, loaded, io);
   } catch (e) {
     if (e instanceof UsageError) { err(`render: ${e.message}\n${USAGE}`); return EXIT.INCOMPLETE; }
+    if (e instanceof PreconditionError) { err(`render: precondition not met: ${e.message}`); return EXIT.PRECONDITION; }
     err(`render: ${e.message}`);
     return EXIT.FAIL;
   }

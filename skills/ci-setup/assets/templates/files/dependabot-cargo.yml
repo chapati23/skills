@@ -1,0 +1,10 @@
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: __COOLDOWN_DAYS__
+    groups:
+      cargo:
+        patterns:
+          - "*"

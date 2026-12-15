@@ -1,0 +1,11 @@
+# Manifest forms where discover's reader and Cargo once differed. rust-cargo-check.test.mjs
+# compares discover's facts with cargo metadata on this repo.
+[workspace]
+resolver = "2"
+# ** matches zero directories too: crates/leaf and crates/group/leaf are members.
+members = ["crates/**/leaf", "legacy"]
+
+# No member inherits rust-version, so 1.99 does not raise the floor.
+[workspace.package]
+edition = "2024"
+rust-version = "1.99"

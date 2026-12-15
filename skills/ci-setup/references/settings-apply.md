@@ -126,7 +126,7 @@ write it again. Fix the cause first.
      date and time). `git branch -m` also renames the checked-out branch of a
      repo that had no commits, and it keeps every commit.
   2. Run `git status --porcelain`. Each untracked path (`??`) among
-     `reports/`, `test-results/`, `playwright-report/`, `.venv/`,
+     `reports/`, `test-results/`, `playwright-report/`, `.venv/`, `target/`,
      `node_modules/` and `.mise/locks/` is an output of the earlier run's
      install and test tasks. Move each one out of the clone, for example
      `mkdir -p <state>/earlier-run && mv reports <state>/earlier-run/`. Leave

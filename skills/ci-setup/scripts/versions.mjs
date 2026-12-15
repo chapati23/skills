@@ -10,6 +10,12 @@
 //   action:<owner>/<repo>     GitHub releases; full semver tags vX.Y.Z only; also resolves the
 //                             commit sha of the tag (annotated tags are dereferenced).
 //   ghrelease:<owner>/<repo>  GitHub releases of a tool; version is the tag as published.
+//   ghrelease:<owner>/<repo>?tag_prefix=<prefix>
+//                             The same, for a repo whose releases name several products: only a
+//                             tag that starts with <prefix> counts, and the version is the rest
+//                             of the tag (cargo-nextest-0.9.152 gives 0.9.152). The rest must be
+//                             plain dotted numbers, so a tag such as cargo-nextest-0.9.152-b.1
+//                             is skipped also when its release is not marked as a prerelease.
 //   npm:<name>                https://registry.npmjs.org/<name>; versions with a hyphen suffix
 //                             and deprecated versions are skipped.
 //   pypi:<name>               the PyPI Simple API in JSON (PEP 691, upload times from PEP 700):
@@ -49,11 +55,14 @@ export class IncompleteError extends Error {
 export function parseKey(key) {
   const m = /^(action|ghrelease|npm|pypi|mise):(.+)$/.exec(String(key));
   if (!m) return null;
-  const [, kind, name] = m;
+  const [, kind, spec] = m;
+  // Only ghrelease takes an option: ?tag_prefix=<prefix>.
+  const opt = kind === 'ghrelease' ? /^([^?]+)\?tag_prefix=([\w.-]+)$/.exec(spec) : null;
+  const name = opt ? opt[1] : spec;
   if ((kind === 'action' || kind === 'ghrelease') && !/^[\w.-]+\/[\w.-]+$/.test(name)) return null;
   if (kind === 'mise' && name !== 'mise') return null;
   if (kind === 'pypi' && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return null;
-  return { kind, name };
+  return opt ? { kind, name, tagPrefix: opt[2] } : { kind, name };
 }
 
 // Numeric parts of a version, or null when the version is not plain dotted numbers.
@@ -80,8 +89,11 @@ const ACCEPT = {
   mise: (v) => /^\d+\.\d+\.\d+$/.test(v),
 };
 
-function normalizeVersion(kind, version) {
-  return kind === 'mise' ? String(version).replace(/^v/, '') : String(version);
+// The version of a candidate, or null when a tag_prefix key does not own its tag.
+function normalizeVersion({ kind, tagPrefix }, version) {
+  const v = String(version);
+  if (tagPrefix) return v.startsWith(tagPrefix) ? v.slice(tagPrefix.length) : null;
+  return kind === 'mise' ? v.replace(/^v/, '') : v;
 }
 
 // Resolve one key. `source.list(key)` returns candidates; `source.sha(key, version)` returns the
@@ -107,8 +119,8 @@ export async function resolveKey({ key, now, minAgeDays = MIN_AGE_DAYS, source }
   const accept = ACCEPT[parsed.kind];
   const candidates = raw
     .filter((c) => c && !c.draft && !c.prerelease && !c.deprecated && c.published)
-    .map((c) => ({ ...c, version: normalizeVersion(parsed.kind, c.version), ms: Date.parse(c.published) }))
-    .filter((c) => accept(c.version) && !Number.isNaN(c.ms))
+    .map((c) => ({ ...c, version: normalizeVersion(parsed, c.version), ms: Date.parse(c.published) }))
+    .filter((c) => c.version !== null && accept(c.version) && !Number.isNaN(c.ms))
     .sort((a, b) => compareVersions(b.version, a.version));
 
   const chosen = candidates.find((c) => c.ms <= cutoff) || null;

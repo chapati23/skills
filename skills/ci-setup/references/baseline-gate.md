@@ -2,7 +2,7 @@
 
 This file holds the steps of SKILL.md phase 6 ("6. Baseline Gate").
 
-TypeScript or Python repo (the report has no `dormant_stack`):
+TypeScript, Python or Rust repo (the report has no `dormant_stack`):
 
 ```
 mise run test
@@ -12,7 +12,7 @@ git add <the files of the commit list at the end of this file>
 mise run check
 ```
 
-Always run the seed with `--require-reports` in a TypeScript or Python repo. Do not pick
+Always run the seed with `--require-reports` in a TypeScript, Python or Rust repo. Do not pick
 the flag from file names: a file name cannot tell a Vitest `*.spec.ts` suite
 from a Playwright spec. The seed exits 1 in three cases. Read the stderr line to
 tell them apart:
@@ -30,8 +30,9 @@ tell them apart:
   TypeScript repo that has only Playwright specs. Ask the owner, and wait for the answer:
   "Does this repo have unit or integration tests?"
   - Yes: the Vitest or Jest `include` patterns miss the test files (for
-    example, a Vitest suite named `*.spec.ts`), or pytest does not collect
-    them (for example, `testpaths` names another directory). Fix the patterns
+    example, a Vitest suite named `*.spec.ts`), pytest does not collect
+    them (for example, `testpaths` names another directory), or cargo builds
+    no test target for them (for example, `autotests = false`). Fix the patterns
     in a separate commit on the Setup PR, run the two test tasks and the seed
     again.
   - No: the repo has only Playwright specs, or no tests yet. Run
@@ -41,13 +42,39 @@ tell them apart:
     request that adds the first tests must run the two test tasks and
     `node .github/ci/test-baseline.mjs reports --seed --require-reports`, and
     commit `.github/ci/test-baseline.json`.
+  - No, only doc tests (Rust repo whose `doc_tests` decision in the render
+    report names lib targets): the `test` task runs them with
+    `cargo test --doc`, and no JUnit report counts them. First confirm in
+    the output of `mise run test` that they ran and passed: the task exits 0,
+    and after each `Doc-tests <crate>` line the summary line reads
+    `test result: ok. N passed; 0 failed; ...` (a run of Rust 1.100.1
+    printed `test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out`),
+    with N above 0 for at least one crate. Then seed without the flag, as
+    above, and keep the order at the end of this file: stage the commit
+    list, run the Gate, commit. Say in the Setup PR body and in the phase 10 report, as a
+    `needs_review` item, that `min_tests` is 0 because the baseline does not
+    count doc tests: a removed doc test is not noticed.
 
-Never seed a baseline of 0 for a repo that has tests. A seed with the flag
+Rust repo with the `needs_review` decision `platform_tests`: some tests sit
+behind a platform `cfg` (`target_os`, `target_family`, `target_arch`,
+`unix` or `windows`), and CI runs on Linux only. A seed on macOS or Windows
+can count tests that the Linux runner does not build. It can also run
+tests that the Linux runner skips (`cfg_attr(target_os = ..., ignore)`).
+The Setup PR then fails `test-baseline`: `min_tests` is above the Linux
+executed count, or `max_skipped` is below the Linux skipped count. Seed on
+Linux when you can. Otherwise, after the seed, set `min_tests` and
+`max_skipped` in `.github/ci/test-baseline.json` by hand to the executed
+and skipped counts of a Linux run, before the `git add` of the commit list (or stage the file again). The `test-baseline` step of the Setup PR
+prints both counts (`N executed, M skipped`). Say that in the Setup PR body. Discover finds such tests by a text search of each `*.rs` file
+(references/rust.md, "Tests"); a gate in another file is not found.
+
+Never seed a baseline of 0 for a repo that has unit or integration tests.
+Rust doc tests are the one exception above: no report counts them. A seed with the flag
 that fails is the signal to ask, not a reason to remove the flag. Playwright
 specs do not count as unit tests: the e2e task runs them, and the seeded
 Vitest config matches `*.test.*` only and skips `e2e/`.
 
-Docs repo, or a TypeScript or Python repo with `dormant_stack: true`: the
+Docs repo, or a TypeScript, Python or Rust repo with `dormant_stack: true`: the
 `git add` of the commit list, then `mise run check`, only. A docs repo has no test tasks and no test baseline. A dormant stack has
 no tests yet, and the Classifier keeps its tasks off. Its baseline stays at
 `min_tests: 0`, so the pull request that adds the first tests must seed it, as

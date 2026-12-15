@@ -1,0 +1,10 @@
+[package]
+name = "leaf"
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.86"
+
+# The tree scan skips vendor/, but discover reads a path dependency from disk: vendor/vendored is
+# a member.
+[dependencies]
+vendored = { path = "../../vendor/vendored" }

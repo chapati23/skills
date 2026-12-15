@@ -19,7 +19,7 @@ import { adaptClassifierConfig, protectedPaths } from './lib/render-files.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ASSETS = join(HERE, '..', 'assets', 'ci');
 const CLASSIFY = join(ASSETS, 'classify.mjs');
-const SHAPES = ['typescript', 'docs-repo', 'python'];
+const SHAPES = ['typescript', 'docs-repo', 'python', 'rust'];
 const cfgPath = (shape) => join(ASSETS, 'config', shape, 'classify.json');
 const fixPath = (shape) => join(ASSETS, 'config', shape, 'classify.fixtures.json');
 const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
@@ -158,7 +158,15 @@ for (const shape of SHAPES) {
     const results = runFixtures(readJson(cfgPath(shape)), readJson(fixPath(shape)));
     const failed = results.filter((r) => !r.ok);
     assert.deepEqual(failed, []);
-    assert.deepEqual(readJson(fixPath(shape)).protected_paths, PROTECTED_PATHS);
+    // The fixtures list paths of PROTECTED_PATHS in its order: every path that the shape's
+    // manifest protects, and no anchored path that only another stack gets.
+    const listed = readJson(fixPath(shape)).protected_paths;
+    assert.deepEqual(listed, PROTECTED_PATHS.filter((p) => listed.includes(p)));
+    const own = protectedPaths(shape);
+    for (const p of own) assert.ok(listed.includes(p), `${p} is protected but not in the fixtures`);
+    for (const p of PROTECTED_PATHS.filter((x) => x.startsWith('/') && !own.includes(x))) {
+      assert.ok(!listed.includes(p), `${p} is protected only in another stack`);
+    }
   });
 
   test(`fixtures ${shape}: every config file that a CI tool reads is a protected path`, () => {
@@ -201,6 +209,24 @@ test('python stack: each config that ruff, mypy, pytest, pyright, pyrefly or ty 
   }
 });
 
+test('rust stack: each config that cargo, rustup, clippy, rustfmt or cargo-deny reads is protected; other stacks do not get the anchored Rust paths', () => {
+  const paths = protectedPaths('rust');
+  const configs = ['clippy.toml', '.clippy.toml', 'crates/a/.clippy.toml', 'rustfmt.toml', 'crates/a/.rustfmt.toml', 'deny.toml',
+    '.deny.toml', '.cargo/deny.toml', '.cargo/config', '.cargo/config.toml', '.cargo/audit.toml', '.config/deny.toml',
+    'rust-toolchain', 'rust-toolchain.toml', '.markdownlint-cli2.yaml', 'mise.toml'];
+  for (const file of configs) assert.ok(paths.some((p) => codeownersMatcher(p)(file)), `${file} is not protected`);
+  // Dependency manifests and lockfiles stay unprotected (security.md), and so do other stacks' configs.
+  for (const file of ['Cargo.toml', 'Cargo.lock', 'crates/a/Cargo.toml', 'ruff.toml', 'biome.json', '.shellcheckrc']) {
+    assert.ok(!paths.some((p) => codeownersMatcher(p)(file)), `${file} is protected`);
+  }
+  for (const stack of ['typescript', 'docs-repo', 'python']) {
+    for (const file of ['.cargo/config.toml', 'rust-toolchain', '.config/deny.toml', '.clippy.toml']) {
+      assert.ok(!protectedPaths(stack).some((p) => codeownersMatcher(p)(file)), `${stack}: ${file}`);
+    }
+    assert.ok(protectedPaths(stack).includes('/.github/'), stack);
+  }
+});
+
 test('npm config: package-lock.json drives deps, and the adapted fixtures pass', () => {
   const cfgText = readFileSync(cfgPath('typescript'), 'utf8');
   const cfg = JSON.parse(adaptClassifierConfig(cfgText, 'npm'));
@@ -223,11 +249,15 @@ test('classify FLAGS equals constants FLAGS', () => {
 test('fixtures cover the required rows', () => {
   const ids = (shape) => new Set(readJson(fixPath(shape)).rows.map((r) => r.id));
   const common = ['empty-diff', 'docs-only', 'workflow-only', 'lockfile-only', 'mixed', 'rename', 'deep-path',
-    'dotfile', 'unknown-path', 'declared-no-files', 'drift-cargo', 'drift-acknowledged', 'protected-agents-md',
+    'dotfile', 'unknown-path', 'declared-no-files', 'drift-acknowledged', 'protected-agents-md',
     'protected-biome', 'base-push', 'base-pr', 'ignored-test-output'];
   for (const shape of SHAPES) for (const id of common) assert.ok(ids(shape).has(id), `${shape}: ${id}`);
   for (const [shape, id] of [['typescript', 'removed-package-json'], ['typescript', 'dormant-on-base'],
-    ['python', 'removed-pyproject'], ['python', 'dormant-on-base']]) assert.ok(ids(shape).has(id), `${shape}: ${id}`);
+    ['python', 'removed-pyproject'], ['python', 'dormant-on-base'], ['typescript', 'drift-cargo'],
+    ['docs-repo', 'drift-cargo'], ['python', 'drift-cargo'], ['rust', 'drift-python'], ['rust', 'removed-cargo-toml'],
+    ['rust', 'removed-lockfile'], ['rust', 'dormant-on-base'], ['rust', 'target-artefact'],
+    ['rust', 'protected-rust-configs'], ['rust', 'member-test-markdown'], ['rust', 'member-src-markdown'],
+    ['rust', 'member-bench-example-data']]) assert.ok(ids(shape).has(id), `${shape}: ${id}`);
   for (const id of ['2.6-readme', '2.6-src', '2.6-workflow', '2.6-lockfile', '2.6-integration', '2.6-e2e',
     '2.6-draft-src', '2.6-empty-declared', '2.6-python-appears', 'e2e-app-router', 'e2e-ui-assets',
     'e2e-public-only']) assert.ok(ids('typescript').has(id), id);
@@ -393,6 +423,28 @@ test('CLI CI mode (--stdin --base): removing pyproject.toml of an active stack k
   const noBase = runClassify(['--config', cfgPath('python'), '--stdin'], { cwd: root, input });
   assert.deepEqual(JSON.parse(noBase.stdout), { code: false, e2e: false, docs: true, workflows: true, deps: false });
   assert.doesNotMatch(noBase.stderr, /::warning/);
+});
+
+test('CLI CI mode (--stdin --base): removing Cargo.toml or Cargo.lock of an active Rust stack keeps its flags on and warns', (t) => {
+  const root = initRepo(t, ['Cargo.toml', 'Cargo.lock', 'README.md', 'src/main.rs', 'tests/cli.rs']);
+  const base = git(root, 'rev-parse', 'HEAD');
+  git(root, 'rm', '-q', 'Cargo.lock');
+  git(root, 'commit', '-q', '-m', 'drop the lockfile');
+  const lockOnly = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames', `${base}...HEAD`], { cwd: root, env: GIT_ENV, encoding: 'utf8' });
+  const r = runClassify(['--config', cfgPath('rust'), '--stdin', '--base', base], { cwd: root, input: lockOnly });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { code: true, e2e: false, docs: true, workflows: true, deps: true });
+  assert.match(r.stderr, /^::warning title=ci-setup::the deps flag stays on: Cargo\.lock exists on the base/m);
+  assert.doesNotMatch(r.stderr, /the code flag stays on/);
+  git(root, 'rm', '-q', 'Cargo.toml');
+  git(root, 'commit', '-q', '-m', 'drop the manifest');
+  const both = execFileSync('git', ['diff', '--name-only', '-z', '--no-renames', `${base}...HEAD`], { cwd: root, env: GIT_ENV, encoding: 'utf8' });
+  const r2 = runClassify(['--config', cfgPath('rust'), '--stdin', '--base', base], { cwd: root, input: both });
+  assert.match(r2.stderr, /^::warning title=ci-setup::the code flag stays on: Cargo\.toml exists on the base/m);
+  assert.equal(JSON.parse(r2.stdout).code, true);
+  // Without a base only the head counts: the flags go off.
+  const noBase = runClassify(['--config', cfgPath('rust'), '--stdin'], { cwd: root, input: both });
+  assert.deepEqual(JSON.parse(noBase.stdout), { code: false, e2e: false, docs: true, workflows: true, deps: false });
 });
 
 test('CLI CI mode (--stdin --base): a branch name works like its SHA', (t) => {

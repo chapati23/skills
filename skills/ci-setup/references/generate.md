@@ -2,6 +2,16 @@
 
 This file holds the steps of SKILL.md phase 4 ("4. Generate").
 
+Before this phase: `render` in phase 2 exits 3 for a Rust repo with
+`render: precondition not met: Rust X, the newest release that the 14-day
+rule admits, is older than Y`. The newest `rust-version` of the crates, or
+the floor of their newest edition, needs a newer Rust than the 14-day rule
+admits. Render wrote no repo file. Stop and report the message; change no
+file. The owner chooses: run ci-setup again when a Rust release at or above
+Y is 14 days old, or lower `rust-version` when the code builds with an
+older Rust. For any other exit 3 message of `render`, stop and report the
+message (SKILL.md, "Stop report").
+
 1. Copy only the paths that render wrote (`written` in the report):
    ```
    jq -r '.written[]' <report> | rsync -a --files-from=- <state>/render/ ./
@@ -19,12 +29,15 @@ This file holds the steps of SKILL.md phase 4 ("4. Generate").
    required"). Upgrade mise the way it was installed (for example
    `brew upgrade mise`); `mise self-update` is off in package-manager installs.
 3. When the report has `dormant_stack: true` (an empty repo with a Declared
-   stack: no `package.json` or `pyproject.toml` yet), `dev_dependencies` is
-   empty. Install nothing and create no `package.json` or `pyproject.toml`:
+   stack: no `package.json`, `pyproject.toml` or `Cargo.toml` yet),
+   `dev_dependencies` is empty. Install nothing and create no `package.json`,
+   `pyproject.toml` or `Cargo.toml`:
    the Classifier keeps the stack jobs off until the user adds the stack files,
    and a manifest made here would turn them on for a repo with no code. The
    report lists the dev tools that the user adds with the manifest, with the
    versions from `versions.json`, under `dormant_dev_tools`; phase 10 reports them.
+   A dormant Rust stack lists none there: `mise.toml` pins Rust, cargo-nextest
+   and cargo-deny, so the user adds no dev tool with `Cargo.toml`.
    Otherwise, when `dev_dependencies` is not empty, add each entry as an exact
    devDependency with the detected package manager. List the entries with
    `jq -r '.dev_dependencies[] | "\(.name)@\(.version)"' <report>`
@@ -40,7 +53,9 @@ This file holds the steps of SKILL.md phase 4 ("4. Generate").
    needs the updated manifest and lockfile. For a Python repo, render chose
    each version for the lower bound of `requires-python`; a `needs_review`
    decision `dev_dependency_python` names each tool whose version it could not
-   check, and `uv add` can fail for such a tool.
+   check, and `uv add` can fail for such a tool. A Rust repo has no
+   `dev_dependencies`: mise installs cargo-nextest and cargo-deny, and
+   `Cargo.toml` and `Cargo.lock` do not change.
 4. Write `mise.lock` for the CI platform and the local platform (for example
    `macos-arm64`). It pins the exact release and checksum of each tool.
    ```

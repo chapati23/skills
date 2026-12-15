@@ -14,6 +14,8 @@ import {
 // One exec prefix per package manager for mise.toml, the workflows and the invariants.
 import { PM_EXEC } from './render-workflows.mjs';
 import { compareVersions } from '../versions.mjs';
+import { compareRust } from './rust-facts.mjs';
+import { classifyPaths, compileGlobs, validateConfig } from '../../assets/ci/classify.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const SKILL_ROOT = join(HERE, '..', '..');
@@ -47,7 +49,27 @@ export const TOOL_KEYS = {
   biome: 'npm:@biomejs/biome',
   uv: 'ghrelease:astral-sh/uv',
   pipAudit: 'pypi:pip-audit',
+  rust: 'ghrelease:rust-lang/rust',
+  // nextest-rs/nextest also tags the releases of its library crates (nextest-runner-*,
+  // nextest-filtering-*); only the cargo-nextest-* tags are releases of the tool.
+  nextest: 'ghrelease:nextest-rs/nextest?tag_prefix=cargo-nextest-',
+  cargoDeny: 'ghrelease:EmbarkStudios/cargo-deny',
 };
+
+// The package and feature selection of every cargo command that takes one (the invariant
+// cargo-selection compares it). cargo fetch takes neither flag.
+export const RUST_SELECTION = '--workspace --all-features';
+// nextest writes skipped tests to the JUnit report (junit.report-skipped) from 0.9.143 on.
+export const NEXTEST_MIN_VERSION = '0.9.143';
+// The Rust cache restores ~/.local/share/mise but not the rustup toolchains (references/rust.md,
+// "Cache"). From 2026.10.13 on, mise install treats Rust as installed only when rustup lists
+// the toolchain with every requested component and the components of its profile
+// (is_install_satisfied of the core rust plugin, read in the mise source); else it installs it.
+export const MISE_RUST_MIN_VERSION = '2026.10.13';
+
+// A condition of the repository that blocks the render, such as a Rust floor above every
+// admitted release. render.mjs exits 3 (precondition not met) on it.
+export class PreconditionError extends Error {}
 
 // Package managers the TypeScript stack supports. pnpm is the default for new repos (Q14);
 // an existing repo keeps its detected manager (report section 4.1).
@@ -86,7 +108,12 @@ const TOOL_CONFIG_PATHS = {
   'docs-repo': [...MARKDOWN_CONFIG_PATHS, '.shellcheckrc', '.editorconfig'],
   python: ['ruff.toml', '.ruff.toml', 'mypy.ini', '.mypy.ini', 'pytest.ini', '.pytest.ini', 'pytest.toml',
     '.pytest.toml', 'pyrightconfig.json', 'pyrefly.toml', 'ty.toml', 'setup.cfg', 'tox.ini', ...MARKDOWN_CONFIG_PATHS],
+  // The anchored Rust paths are listed here too: only a Rust repo gets them.
+  rust: ['clippy.toml', '.clippy.toml', 'rustfmt.toml', '.rustfmt.toml', 'deny.toml', '.deny.toml',
+    'rust-toolchain.toml', '/rust-toolchain', '/.cargo/', '/.config/deny.toml', ...MARKDOWN_CONFIG_PATHS],
 };
+// An anchored path that a stack lists here belongs to that stack only.
+const STACK_ANCHORED_PATHS = new Set(Object.values(TOOL_CONFIG_PATHS).flat().filter((p) => p.startsWith('/')));
 
 // Packages that the generated TypeScript tasks call. `devDependencies(ctx)` lists the ones the
 // repo's package.json lacks; phase 4 adds them as exact devDependencies before the install.
@@ -261,13 +288,13 @@ export function biomeJson(value, depth = 0) {
 // The stack the renderer builds for: the shape, or for an empty repo its Declared stack.
 export function resolveStack(discovery, declared = discovery.declared_stack ?? []) {
   const shape = discovery.shape;
-  if (shape === 'typescript' || shape === 'docs-repo' || shape === 'python') return shape;
+  if (['typescript', 'docs-repo', 'python', 'rust'].includes(shape)) return shape;
   if (shape === 'empty') {
-    if (declared.includes('rust') || (declared.includes('python') && declared.includes('typescript'))) {
-      throw new Error(`Declared stack ${declared.join(',')} is not supported in this version`);
+    const code = ['typescript', 'python', 'rust'].filter((s) => declared.includes(s));
+    if (code.length > 1) {
+      throw new Error(`Declared stack ${declared.join(',')} is not supported in this version (polyglot)`);
     }
-    if (declared.includes('typescript')) return 'typescript';
-    if (declared.includes('python')) return 'python';
+    if (code.length === 1) return code[0];
     if (declared.includes('docs') || declared.includes('docs-repo')) return 'docs-repo';
     throw new Error('empty repo without a Declared stack: ask "What is this repo for, and which languages will it use?"');
   }
@@ -287,6 +314,7 @@ function normFacts(discovery) {
     renovate: f.renovate === true,
     typecheck: f.typecheck ?? null,
     workspace: f.workspace === true,
+    rust: f.rust ?? null,
   };
 }
 
@@ -342,6 +370,11 @@ function context({ discovery, versions, options = {} }) {
       decisions.push({ key: 'llm_code', value: 'the repo uses an LLM or agent SDK; this version builds the core Python CI only: no network-blocked tests with dummy keys, no recorded-response checks, no live or eval workflow (references/python.md)', source: 'detected', needs_review: true });
     }
   }
+  if (stack === 'rust') {
+    lint = 'clippy';
+    tests = 'nextest';
+    decisions.push(...rustDecisions(facts.rust));
+  }
   if (stack === 'typescript') {
     pmName = facts.package_manager ?? 'pnpm';
     if (!PACKAGE_MANAGERS[pmName]) {
@@ -378,6 +411,10 @@ function toolKeyList(ctx) {
   } else if (ctx.stack === 'python') {
     // pip-audit is a dev tool of the project (devToolList), so uv.lock pins it.
     keys.push(TOOL_KEYS.uv);
+  } else if (ctx.stack === 'rust') {
+    // A kept rust-toolchain.toml with an exact channel selects the Rust version itself.
+    if (rustToolchainMode(ctx.facts) === 'pin') keys.push(TOOL_KEYS.rust);
+    keys.push(TOOL_KEYS.nextest, TOOL_KEYS.cargoDeny);
   } else {
     keys.push(TOOL_KEYS.shellcheck, TOOL_KEYS.shfmt);
   }
@@ -412,6 +449,7 @@ function packageDeps(pkg) {
 export function isDormantStack(ctx) {
   if (ctx.discovery.shape !== 'empty') return false;
   if (ctx.stack === 'python') return ctx.options.pyproject_toml == null;
+  if (ctx.stack === 'rust') return ctx.options.cargo_toml == null;
   return ctx.stack === 'typescript' && ctx.options.package_json == null;
 }
 
@@ -430,7 +468,8 @@ export function devDependencies(ctx) {
 }
 
 // [{name, version, reason}] for every dev tool that the tasks call, for a dormant stack only: the
-// user adds them with the first manifest. The versions come from versions.json, as for
+// user adds them with the first manifest. A Rust stack lists none: mise.toml pins its tools. The
+// versions come from versions.json, as for
 // devDependencies; for Python, the newest release that the age rule admits, because the
 // requires-python bound that pythonDevVersions reads does not exist yet.
 export function dormantDevTools(ctx) {
@@ -490,6 +529,16 @@ function checkVersions(ctx) {
   const md = versionOf(ctx, TOOL_KEYS.markdownlint);
   if (compareVersions(md, MARKDOWNLINT_MIN_VERSION) < 0) {
     throw new Error(`markdownlint-cli2 ${md} is older than ${MARKDOWNLINT_MIN_VERSION}: it ignores the "overrides" key of the seeded .markdownlint-cli2.yaml, so prompt files would fail MD033 and MD040. Pin ${MARKDOWNLINT_MIN_VERSION} or later`);
+  }
+  if (ctx.stack === 'rust') {
+    const mise = versionOf(ctx, TOOL_KEYS.mise);
+    if (compareVersions(mise, MISE_RUST_MIN_VERSION) < 0) {
+      throw new Error(`mise ${mise} is older than ${MISE_RUST_MIN_VERSION}: after a cache restore it can treat Rust as installed while rustup lacks the toolchain or clippy and rustfmt. Pin ${MISE_RUST_MIN_VERSION} or later`);
+    }
+    const nextest = versionOf(ctx, TOOL_KEYS.nextest);
+    if (compareVersions(nextest, NEXTEST_MIN_VERSION) < 0) {
+      throw new Error(`cargo-nextest ${nextest} is older than ${NEXTEST_MIN_VERSION}: it has no junit.report-skipped setting, so the seeded .github/ci/nextest.toml fails. Pin ${NEXTEST_MIN_VERSION} or later`);
+    }
   }
 }
 
@@ -572,6 +621,7 @@ function renderMise(ctx) {
     ctx.decisions.push({ key: 'node', value: `node ${DEFAULT_NODE_VERSION} (LTS line); mise.lock pins the exact release`, source: 'default' });
   }
   if (ctx.stack === 'python') return renderPythonMise(ctx, common);
+  if (ctx.stack === 'rust') return renderRustMise(ctx, common);
   if (ctx.stack === 'docs-repo') {
     return fill(readTemplate('mise.docs-repo.toml'), {
       ...common,
@@ -636,6 +686,131 @@ function ruffConfigDecision(ctx) {
   return true;
 }
 
+// How mise gets the Rust toolchain. 'file': a kept rust-toolchain.toml with an exact X.Y or X.Y.Z
+// channel; mise reads the file (idiomatic_version_file_enable_tools). 'pin': no such file, or
+// one with the channel stable or no channel; mise.toml pins the newest stable release that the
+// 14-day rule admits, and mise sets RUSTUP_TOOLCHAIN, which rustup ranks above the file.
+// discover stops on every other toolchain file.
+export function rustToolchainMode(facts) {
+  return facts.rust?.toolchain?.kind === 'exact' ? 'file' : 'pin';
+}
+
+const listNames = (list) => list.join(', ');
+
+// The decisions that the Rust facts of discover give. The toolchain decisions need the
+// resolved Rust version, so renderRustMise adds them.
+function rustDecisions(r) {
+  const rust = r ?? {};
+  const members = rust.members ?? [];
+  const out = [
+    { key: 'package_manager', value: `cargo: every cargo command passes --locked and the selection ${RUST_SELECTION}`, source: 'settled' },
+    { key: 'lint', value: 'clippy --all-targets with -D warnings, then cargo fmt --check', source: 'settled' },
+    { key: 'tests', value: 'cargo-nextest with the config file .github/ci/nextest.toml; test-integration runs the test targets (kind(test)) and test runs every other test', source: 'settled' },
+    { key: 'tests_empty', value: 'both test tasks pass --no-tests=pass: a repo with no tests yet passes the Gate; once seeded, test-baseline min_tests fails when tests are deleted', source: 'judgment' },
+  ];
+  const libs = members.filter((m) => m.lib).map((m) => m.name ?? m.path);
+  out.push(libs.length
+    ? { key: 'doc_tests', value: `the test task also runs the doc tests of ${listNames(libs)} (cargo test --doc); they write no JUnit report, so test-baseline does not count them and does not notice when they are deleted`, source: 'detected', needs_review: true }
+    : { key: 'doc_tests', value: `no lib target with the crate type lib, rlib or proc-macro: the test task runs no doc tests, because cargo test --doc fails without such a target (a cdylib, staticlib or dylib alone is not enough). After you add one, add "cargo test --doc --locked ${RUST_SELECTION} || s=1;" before the exit of the test task in mise.toml`, source: 'detected', needs_review: true });
+  if (rust.rust_version) {
+    out.push({ key: 'rust_version', value: `rust-version ${rust.rust_version} (the MSRV) is only checked as a lower bound of the pinned toolchain; CI and the Gate build with the pinned toolchain only, so code that needs a newer Rust than ${rust.rust_version} passes`, source: 'detected', needs_review: true });
+  }
+  const featured = members.filter((m) => m.features).map((m) => m.name ?? m.path);
+  if (featured.length) {
+    out.push({ key: 'all_features', value: `these packages define [features]: ${listNames(featured)}. Every cargo command passes --all-features: features that cannot be enabled together fail every task, and a build with the default features only, or with one feature, is not checked`, source: 'detected', needs_review: true });
+  }
+  const deny = rust.deny_configs ?? [];
+  if (deny.length) {
+    out.push({ key: 'deny_config', value: `kept the cargo-deny config ${listNames(deny.map((d) => d.path))}; no deny.toml seeded. The audit task runs only cargo deny check advisories, so the bans, licenses and sources sections are not checked. The command line passes --exclude-dev, which leaves out dev-dependencies whatever [graph] exclude-dev says. Other [graph] keys (targets, exclude) can narrow the audit (not tested)`, source: 'detected', needs_review: true });
+  } else {
+    out.push({ key: 'deny_config', value: 'deny.toml with an empty [advisories] ignore list; only the advisories check runs', source: 'settled' });
+  }
+  const audit = [...(rust.audit_configs ?? []), ...(rust.supply_chain ? ['supply-chain/'] : [])];
+  if (audit.length) {
+    out.push({ key: 'other_audit_configs', value: `${listNames(audit)} configure cargo-audit or cargo vet, which no task runs; the audit task runs cargo deny and does not read them`, source: 'detected', needs_review: true });
+  }
+  if (rust.nextest_config) {
+    out.push({ key: 'nextest_config', value: 'the test tasks pass --config-file .github/ci/nextest.toml, so CI and the Gate do not read .config/nextest.toml: its setup scripts, test groups, timeouts, retries and profiles do not apply', source: 'detected', needs_review: true });
+  }
+  if (rust.cargo_config) {
+    out.push({ key: 'cargo_config', value: `${rust.cargo_config.file} applies to every cargo command of the tasks: its rustflags, aliases, target-dir and other settings change what CI and the Gate build. A build.warnings = "allow" there does not weaken clippy's -D warnings`, source: 'detected', needs_review: true });
+  }
+  if (rust.lints?.length) {
+    out.push({ key: 'lints_table', value: `${listNames(rust.lints)} set lint levels. A lint that such a table allows passes clippy, also under -D warnings, and Cargo.toml is not a protected path, so a PR can change these levels without the owner`, source: 'detected', needs_review: true });
+  }
+  const harness = members.flatMap((m) => (m.custom_harness ?? []).map((t) => `${t} in ${m.name ?? m.path}`));
+  if (harness.length) {
+    out.push({ key: 'custom_harness', value: `[[test]] targets with harness = false: ${listNames(harness)}. nextest lists the tests of each test binary with libtest's --list --format terse; a binary that does not answer it fails test-integration with exit 104 ("creating test list failed"). A harness that implements the list protocol, such as libtest-mimic, can work (not tested)`, source: 'detected', needs_review: true });
+  }
+  const git = rust.lock_sources?.git ?? [];
+  if (git.length) {
+    out.push({ key: 'git_dependencies', value: `Cargo.lock holds the git dependencies ${listNames(git)}. CI fetches them without credentials: a private repository fails at the install task (cargo fetch --locked). The audit prints each one as not audited`, source: 'detected', needs_review: true });
+  }
+  const platform = rust.platform_tests ?? [];
+  if (platform.length) {
+    out.push({ key: 'platform_tests', value: `${listNames(platform)} hold tests and a cfg attribute that names a platform (target_os, target_family, target_arch, unix or windows). CI runs on x86_64-unknown-linux-gnu only. Phase 6 seeds min_tests and max_skipped from a run on this machine; on another platform it can count tests that CI does not build, or run tests that CI skips (cfg_attr(..., ignore)), and the Setup PR then fails test-baseline. Seed the baseline on Linux, or set min_tests and max_skipped in .github/ci/test-baseline.json by hand to the executed and skipped counts of a Linux run`, source: 'detected', needs_review: true });
+  }
+  const nightly = rust.nightly_features ?? [];
+  if (nightly.length) {
+    out.push({ key: 'nightly_features', value: `${listNames(nightly)} have a crate-level feature attribute (#![feature(...)], or a cfg_attr that a Cargo feature turns on, which --all-features does). The pinned stable Rust rejects it (E0554), so lint and the test tasks fail. Remove it (for benches, use a harness that builds on stable), or gate it behind a cfg that CI does not set`, source: 'detected', needs_review: true });
+  }
+  const docMd = rust.doc_markdown ?? [];
+  if (docMd.length) {
+    out.push({ key: 'doc_markdown', value: `rustdoc compiles ${listNames(docMd)} (a doc = include_str!(...) target, or Markdown under src/ of a member); their code blocks are doc tests. .github/ci/classify.json lists them as code, so a change to one of them runs the code jobs. A file that a crate includes later is docs only until you add its path to the code patterns of .github/ci/classify.json by hand: a re-run keeps that file and only names each such path with the pattern to add`, source: 'detected' });
+  }
+  const sys = rust.lock_sources?.sys ?? [];
+  if (sys.length) {
+    out.push({ key: 'native_deps', value: `Cargo.lock holds the -sys crates ${listNames(sys)}; they build or link native libraries, which the runner image may lack`, source: 'detected', needs_review: true });
+  }
+  if (rust.makefile_toml) {
+    out.push({ key: 'other_task_runners', value: 'Makefile.toml (cargo-make) defines tasks that CI and the Gate do not run; move the checks that the repo needs to mise.toml', source: 'detected', needs_review: true });
+  }
+  return out;
+}
+
+function renderRustMise(ctx, common) {
+  const rust = ctx.facts.rust ?? {};
+  const lib = (rust.members ?? []).some((m) => m.lib);
+  const tc = rust.toolchain ?? {};
+  let settings = '';
+  let rustTool;
+  if (rustToolchainMode(ctx.facts) === 'file') {
+    settings = '\n# mise reads the Rust toolchain from rust-toolchain.toml: its channel, profile and components.\nidiomatic_version_file_enable_tools = ["rust"]';
+    rustTool = '# Rust: mise reads rust-toolchain.toml ([settings] above).';
+    ctx.decisions.push({ key: 'toolchain', value: `kept rust-toolchain.toml with the channel ${tc.channel}: mise reads it and installs that toolchain with its profile and components; mise.lock records the version only, with no checksum`, source: 'detected' });
+  } else {
+    const version = versionOf(ctx, TOOL_KEYS.rust);
+    if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`Rust version ${version} is not X.Y.Z`);
+    if (rust.floor && compareRust(version, rust.floor) < 0) {
+      throw new PreconditionError(`Rust ${version}, the newest release that the 14-day rule admits, is older than ${rust.floor}, the lowest version that the rust-version and the edition of the crates allow; run ci-setup again when a newer Rust release is 14 days old`);
+    }
+    rustTool = `# rustup installs this release with the minimal profile plus clippy and rustfmt.\nrust = { version = "${version}", profile = "minimal", components = ["clippy", "rustfmt"] }`;
+    ctx.decisions.push(tc.file === 'rust-toolchain.toml'
+      ? { key: 'toolchain_file', value: `rust-toolchain.toml selects ${tc.channel ? `the channel ${tc.channel}` : 'no channel'}. mise.toml pins Rust ${version}, and mise sets RUSTUP_TOOLCHAIN, which rustup ranks above the file, so CI and the Gate use ${version}. A cargo command outside mise uses another toolchain: set channel = "${version}" in rust-toolchain.toml`, source: 'detected', needs_review: true }
+      : { key: 'toolchain', value: `Rust ${version} (the newest stable release that the 14-day rule admits) with the minimal profile, clippy and rustfmt; mise.lock records the version only, with no checksum`, source: 'default' });
+  }
+  return fill(readTemplate('mise.rust.toml'), {
+    ...common,
+    RUST_SETTINGS: settings,
+    RUST_TOOL: rustTool,
+    NEXTEST_VERSION: versionOf(ctx, TOOL_KEYS.nextest),
+    CARGO_DENY_VERSION: versionOf(ctx, TOOL_KEYS.cargoDeny),
+    RUST_SELECTION,
+    TEST_DESCRIPTION: lib
+      ? 'Unit tests: every test outside the test targets (nextest), then the doc tests'
+      : 'Unit tests: every test outside the test targets (nextest)',
+    // cargo test --doc fails when no package has a lib target of a doc-tested crate type.
+    DOCTEST: lib ? `cargo test --doc --locked ${RUST_SELECTION} || s=1; ` : '',
+  }, 'mise.toml');
+}
+
+// deny.toml, unless the repo has a cargo-deny config: cargo-deny finds deny.toml, .deny.toml,
+// .cargo/deny.toml and .config/deny.toml by itself, so a seeded file would replace the repo's.
+// rustDecisions adds the decision.
+function denyConfigDecision(ctx) {
+  return (ctx.facts.rust?.deny_configs ?? []).length === 0;
+}
+
 function renderBiome(ctx) {
   const version = versionOf(ctx, TOOL_KEYS.biome);
   const config = JSON.parse(fill(readTemplate('biome.json'), { BIOME_VERSION: version }, 'biome.json'));
@@ -665,7 +840,7 @@ function vitestConfigDecision(ctx) {
 
 export function protectedPaths(stack) {
   const tool = new Set(TOOL_CONFIG_PATHS[stack]);
-  return PROTECTED_PATHS.filter((p) => p.startsWith('/') || tool.has(p));
+  return PROTECTED_PATHS.filter((p) => (p.startsWith('/') && !STACK_ANCHORED_PATHS.has(p)) || tool.has(p));
 }
 
 function ownerLogin(ctx) {
@@ -699,7 +874,7 @@ function renderCodeowners(ctx) {
 function renderDependabot(ctx) {
   const values = { SKILL_VERSION: ctx.skillVersion, GENERATED_DATE: ctx.date, COOLDOWN_DAYS: String(MIN_AGE_DAYS) };
   let out = fill(readTemplate('dependabot.yml'), values, 'dependabot.yml');
-  const stackEntry = { typescript: ['dependabot-npm.yml', 'npm', 'package.json'], python: ['dependabot-uv.yml', 'uv', 'pyproject.toml and uv.lock'] }[ctx.stack];
+  const stackEntry = { typescript: ['dependabot-npm.yml', 'npm', 'package.json'], python: ['dependabot-uv.yml', 'uv', 'pyproject.toml and uv.lock'], rust: ['dependabot-cargo.yml', 'cargo', 'Cargo.toml and Cargo.lock'] }[ctx.stack];
   if (!stackEntry) return out;
   const [template, ecosystem, manifest] = stackEntry;
   const entry = fill(readTemplate(template), values, 'dependabot.yml');
@@ -753,10 +928,63 @@ function copyClassifierAssets(ctx, files) {
   };
   const scripts = ['classify.mjs', 'gate.mjs', 'test-baseline.mjs'];
   if (ctx.stack === 'docs-repo') scripts.push('lint-skills.mjs');
+  if (ctx.stack === 'rust') scripts.push('cargo-unaudited.mjs');
   for (const s of scripts) files.set(`.github/ci/${s}`, read(s));
   const pm = ctx.stack === 'typescript' ? ctx.pmName : null;
-  files.set('.github/ci/classify.json', adaptClassifierConfig(read(`config/${ctx.stack}/classify.json`), pm));
-  files.set('.github/ci/classify.fixtures.json', adaptClassifierConfig(read(`config/${ctx.stack}/classify.fixtures.json`), pm));
+  let config = adaptClassifierConfig(read(`config/${ctx.stack}/classify.json`), pm);
+  let fixtures = adaptClassifierConfig(read(`config/${ctx.stack}/classify.fixtures.json`), pm);
+  const docMd = ctx.stack === 'rust' ? ctx.facts.rust?.doc_markdown ?? [] : [];
+  if (docMd.length) [config, fixtures] = withCodePaths(config, fixtures, docMd);
+  files.set('.github/ci/classify.json', config);
+  files.set('.github/ci/classify.fixtures.json', fixtures);
+}
+
+// A repo path as a Classifier glob that matches it: the glob tokens * ? { } , become ?.
+export const literalGlob = (path) => path.replace(/[*?{},]/g, '?');
+
+// The doc_markdown decision when render keeps an existing .github/ci/classify.json (a re-run, or
+// a repo that had one). Render never changes the owner's file, so a Markdown file that rustdoc
+// compiles and that the kept config does not flag as code gets no pattern: a pull request that
+// changes only that file runs no code job, and a broken doc test passes. The decision tests each
+// path with the Classifier's own classifyPaths and names each path without the code flag with
+// the exact pattern to add by hand.
+export function keptClassifierDocDecision(paths, configText) {
+  const intro = `rustdoc compiles ${listNames(paths)} (a doc = include_str!(...) target, or Markdown under src/ of a member); their code blocks are doc tests. Render kept the existing .github/ci/classify.json and did not change it`;
+  const patterns = (list) => list.map((p) => JSON.stringify(literalGlob(p))).join(', ');
+  let config;
+  try {
+    config = JSON.parse(configText);
+    validateConfig(config);
+  } catch (err) {
+    return { key: 'doc_markdown', value: `${intro}, and cannot read it (${err.message}). Check by hand that its code patterns match each of these files, for example with ${patterns(paths)}`, source: 'detected', needs_review: true };
+  }
+  const missing = paths.filter((p) => !classifyPaths([p], config, null).flags.code);
+  if (missing.length === 0) return { key: 'doc_markdown', value: `${intro}; it sets the code flag for each of them`, source: 'detected' };
+  return {
+    key: 'doc_markdown',
+    value: `${intro}, and it does not set the code flag for ${listNames(missing)}: a pull request that changes only such a file runs no code job, so a broken doc test passes. Add these patterns to the "code" list under "flags" in .github/ci/classify.json by hand: ${patterns(missing)}`,
+    source: 'detected',
+    needs_review: true,
+  };
+}
+
+// Adds repo paths to the code patterns of a Classifier config, such as the Markdown files that
+// rustdoc compiles (doc_markdown). The config keeps its layout. A fixture row that expects no
+// code flag for such a path loses that path, and a row with no path left is dropped, so the
+// seeded fixtures still pass; the fixtures are then written again as JSON.
+export function withCodePaths(configText, fixturesText, paths) {
+  const globs = paths.map(literalGlob);
+  const config = configText.replace(/("code": \[[^\]]*?)\]/, (m, head) => `${head},\n             ${globs.map((g) => JSON.stringify(g)).join(', ')}]`);
+  const isCode = compileGlobs(globs);
+  const fx = JSON.parse(fixturesText);
+  let changed = false;
+  fx.rows = fx.rows.flatMap((row) => {
+    if ((row.mode ?? 'diff') !== 'diff' || row.expect?.code !== false || !(row.paths ?? []).some(isCode)) return [row];
+    changed = true;
+    const kept = row.paths.filter((p) => !isCode(p));
+    return kept.length ? [{ ...row, paths: kept }] : [];
+  });
+  return [config, changed ? `${JSON.stringify(fx, null, 2)}\n` : fixturesText];
 }
 
 // The TypeScript Classifier config names the pnpm lockfile. An npm repo gets the same config
@@ -772,7 +1000,7 @@ export function adaptClassifierConfig(text, packageManager) {
 
 // Paths copied verbatim from assets/ci; the placeholder scan skips them.
 export function isCopiedAsset(path) {
-  return /^\.github\/ci\/(classify|gate|test-baseline|lint-skills)\.mjs$/.test(path)
+  return /^\.github\/ci\/(classify|gate|test-baseline|lint-skills|cargo-unaudited)\.mjs$/.test(path)
     || /^\.github\/ci\/classify(\.fixtures)?\.json$/.test(path);
 }
 
@@ -791,6 +1019,10 @@ export function renderRepoFiles({ discovery, versions, options = {} }) {
   if (ctx.stack === 'python' && ruffConfigDecision(ctx)) {
     files.set('ruff.toml', fill(readTemplate('ruff.toml'), dated, 'ruff.toml'));
   }
+  if (ctx.stack === 'rust') {
+    files.set('.github/ci/nextest.toml', fill(readTemplate('nextest.toml'), dated, '.github/ci/nextest.toml'));
+    if (denyConfigDecision(ctx)) files.set('deny.toml', fill(readTemplate('deny.toml'), dated, 'deny.toml'));
+  }
   if (ctx.facts.renovate) {
     ctx.decisions.push({ key: 'dependabot', value: 'no .github/dependabot.yml written: the repo has a Renovate config, and Dependabot version updates never run next to Renovate', source: 'detected', needs_review: true });
   } else {
@@ -806,7 +1038,9 @@ export function renderRepoFiles({ discovery, versions, options = {} }) {
   files.set('.github/ci/quarantine.json', fill(readTemplate('quarantine.json'), {}, 'quarantine.json'));
   copyClassifierAssets(ctx, files);
   const dormant = isDormantStack(ctx);
-  if (dormant) {
+  if (dormant && ctx.stack === 'rust') {
+    ctx.decisions.push({ key: 'dormant_stack', value: 'no root Cargo.toml: setup installs nothing; the code jobs start when the user adds Cargo.toml, and the dependency audit when the user commits Cargo.lock; dormant_dev_tools is empty: mise.toml pins Rust, cargo-nextest and cargo-deny, so the user adds no dev tool with Cargo.toml; the first tests need a seeded test baseline in the same pull request (test-baseline fails while min_tests is 0 and at least one test executed)', source: 'detected' });
+  } else if (dormant) {
     const manifest = ctx.stack === 'python' ? 'pyproject.toml' : 'package.json';
     const pin = ctx.stack === 'python' && !ctx.existing.has('.python-version')
       ? '; when the project exists, commit .python-version with uv python pin <version>, or the Gate and CI can run different Python versions'

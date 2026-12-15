@@ -1,0 +1,11 @@
+# No edition: Cargo reads 2015, where one [[test]] table turns off the discovery of tests/*.rs.
+[package]
+name = "legacy"
+version = "0.1.0"
+
+[[test]]
+name = "declared"
+
+# Cargo before the 2024 edition reads the legacy name dev_dependencies too: legacy-dev is a member.
+[dev_dependencies]
+legacy-dev = { path = "../legacy-dev" }

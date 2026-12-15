@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JOBS, LAYOUTS } from './lib/constants.mjs';
 import { GhError, makeGh } from './lib/gh.mjs';
-import { buildCase, caseIds, caseIdsFor, compareBuckets, compareSteps, OUT_OF_SLICE } from './lib/canary-cases.mjs';
+import { buildCase, caseIds, caseIdsFor, checkCrateDir, compareBuckets, compareSteps, OUT_OF_SLICE, rustCaseCrate } from './lib/canary-cases.mjs';
 import {
   assertCase, caseRuns, checksFromRenderReport, cleanup, CANARY_TITLE, BODY_FILE, DEFAULT_TIMEOUT_SEC, makeGit, NO_RUN_TIMEOUT_SEC,
   PreconditionError, READ_FAILURE_LIMIT_SEC, saveState, loadState, startCase, waitCase,
@@ -429,6 +429,167 @@ test('start plants a pytest test for a Python repo found by discovery, with no -
   assert.match(text, /^    pytest\.fail\("ci-setup canary: this test fails on purpose"\)$/m);
 });
 
+test('start plants the rust case files in the first crate with autotests on, found by discovery', (t) => {
+  const dir = tmp(t);
+  const { env, origin, work } = makeRepos(dir);
+  fs.writeFileSync(path.join(work, '.git/hooks/pre-push'), '#!/bin/sh\nexit 0\n');
+  const fake = fakeGhSetup(dir, [
+    { match: ['pr', 'create'], stdout: 'https://github.com/o/r/pull/7\n' },
+    { match: ['pr', 'view'], stdout: '{}' },
+  ]);
+  // A virtual workspace: the root has no package, and the first member turns autotests off.
+  const members = [{ path: 'crates/gen', autotests: false }, { path: 'crates/core', autotests: true }];
+  const discovery = path.join(dir, 'discovery.json');
+  fs.writeFileSync(discovery, JSON.stringify({ shape: 'rust', layout: LAYOUTS.PUBLIC, facts: { tests: 'nextest', rust: { root_manifest: 'virtual', members } } }));
+  const state = path.join(dir, 's.json');
+  const report = renderReport(dir, { shape: 'rust' });
+  const r = cli(['start', '--repo', REPO, '--base', 'main', '--state', state, '--repo-dir', work,
+    '--discovery', discovery, '--render-report', report, '--case', 'd'], { ...env, ...fake.env });
+  assert.equal(r.code, 0, r.stderr + JSON.stringify(r.out));
+  assert.equal(r.out.not_run ?? false, false, JSON.stringify(r.out));
+  const text = git(env, dir, ['--git-dir', origin, 'show', `${r.out.sha}:crates/core/tests/ci_setup_canary_fails.rs`]);
+  assert.match(text, /^        Err\(String::from\("ci-setup canary: this test fails on purpose"\)\)$/m);
+  const canary = loadState(state).canaries[0];
+  assert.equal(canary.tests, 'nextest');
+  assert.equal(canary.crate, 'crates/core');
+  // The next case reads the crate from the state file.
+  const e = cli(['start', '--repo', REPO, '--base', 'main', '--state', state, '--repo-dir', work, '--case', 'e'], { ...env, ...fake.env });
+  assert.equal(e.code, 3, 'case d still waits for its runs');
+  assert.match(e.out.error, /run wait/);
+
+  // No member with autotests on: cargo would build no case file, so a, b and d are not run.
+  const none = path.join(dir, 'none.json');
+  fs.writeFileSync(none, JSON.stringify({ shape: 'rust', layout: LAYOUTS.PUBLIC, facts: { rust: { root_manifest: 'virtual', members: [members[0]] } } }));
+  for (const id of ['a', 'b', 'd']) {
+    const n = cli(['start', '--repo', REPO, '--base', 'main', '--state', path.join(dir, 'n.json'), '--repo-dir', work,
+      '--discovery', none, '--render-report', report, '--case', id], { ...env, ...fake.env });
+    assert.equal(n.code, 0, JSON.stringify(n.out));
+    assert.equal(n.out.not_run, true);
+    assert.match(n.out.reason, /autotests/);
+  }
+  // --shape rust without --discovery or --crate is a usage error; --crate rejects a path outside the repo.
+  const bare = ['start', '--repo', REPO, '--base', 'main', '--state', path.join(dir, 'b.json'), '--repo-dir', work,
+    '--shape', 'rust', '--layout', LAYOUTS.PUBLIC, '--render-report', report, '--case', 'a'];
+  const u = cli(bare, { ...env, ...fake.env });
+  assert.equal(u.code, 2);
+  assert.match(u.out.error, /--discovery or --crate/);
+  assert.equal(cli([...bare, '--crate', '../x'], { ...env, ...fake.env }).code, 2);
+});
+
+// Case a must not add the first counted test while the base branch's baseline has min_tests 0:
+// test-baseline then fails although CI works. Above 0 (or with no baseline), case a keeps its test.
+test('start plants rust case a without a test while the base baseline has min_tests 0', (t) => {
+  const dir = tmp(t);
+  const { env, origin, work } = makeRepos(dir);
+  fs.writeFileSync(path.join(work, '.git/hooks/pre-push'), '#!/bin/sh\nexit 0\n');
+  const fake = fakeGhSetup(dir, [
+    { match: ['pr', 'create'], stdout: 'https://github.com/o/r/pull/7\n' },
+    { match: ['pr', 'view'], stdout: '{}' },
+  ]);
+  const report = renderReport(dir, { shape: 'rust' });
+  const plant = (branch, minTests) => {
+    git(env, work, ['checkout', '-q', '-b', branch, 'main']);
+    fs.mkdirSync(path.join(work, '.github/ci'), { recursive: true });
+    fs.writeFileSync(path.join(work, '.github/ci/test-baseline.json'), JSON.stringify({ schema: 1, min_tests: minTests, max_skipped: 0 }));
+    git(env, work, ['add', '.']);
+    git(env, work, ['commit', '-q', '-m', 'baseline']);
+    git(env, work, ['push', '-q', 'origin', branch]);
+    const r = cli(['start', '--repo', REPO, '--base', branch, '--state', path.join(dir, `${branch}.json`), '--repo-dir', work,
+      '--shape', 'rust', '--layout', LAYOUTS.PUBLIC, '--crate', '.', '--render-report', report, '--case', 'a',
+      '--branch', `ci-setup/canary-${branch}`], { ...env, ...fake.env });
+    assert.equal(r.code, 0, r.stderr + JSON.stringify(r.out));
+    return git(env, dir, ['--git-dir', origin, 'show', `${r.out.sha}:tests/ci_setup_canary.rs`]);
+  };
+  const zero = plant('zero', 0);
+  assert.doesNotMatch(zero, /#\[test\]/);
+  assert.match(zero, /^\/\/! ci-setup canary: /);
+  assert.match(plant('above', 2), /#\[test\]/);
+});
+
+// The rust case files under the lint task's clippy and rustfmt commands, and case d under the
+// nextest filters of the test tasks. Skips without cargo clippy (and the nextest part without
+// cargo-nextest). The crate has no dependency, so cargo needs no network.
+test('the Rust case files that must pass lint pass clippy (pedantic and nursery too) and rustfmt; case b fails both; case d fails only the integration filter', (t) => {
+  const probe = spawnSync('cargo', ['clippy', '--version'], { encoding: 'utf8' });
+  if (probe.error || probe.status !== 0) { t.skip('cargo clippy not on PATH'); return; }
+  const dir = tmp(t);
+  fs.mkdirSync(path.join(dir, 'src'));
+  fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[package]\nname = "canary_probe"\nversion = "0.1.0"\nedition = "2021"\n');
+  fs.writeFileSync(path.join(dir, 'src/lib.rs'), '//! Probe.\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn unit() {}\n}\n');
+  const plant = (id) => {
+    for (const ch of buildCase(id, { shape: 'rust', layout: LAYOUTS.PUBLIC, testRunner: 'nextest' }).changes) {
+      fs.mkdirSync(path.dirname(path.join(dir, ch.path)), { recursive: true });
+      fs.writeFileSync(path.join(dir, ch.path), ch.content);
+    }
+  };
+  const cargo = (...args) => spawnSync('cargo', [...args], {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: path.join(dir, 'target') },
+  });
+  const sel = ['--offline', '--workspace', '--all-features'];
+  const clippy = (...extra) => cargo('clippy', ...sel, '--all-targets', '--', '-D', 'warnings', ...extra);
+  plant('a');
+  plant('d');
+  const strict = clippy('-D', 'clippy::pedantic', '-D', 'clippy::nursery', '-D', 'clippy::tests_outside_test_module', '-D', 'clippy::panic');
+  assert.equal(strict.status, 0, strict.stderr);
+  const fmt = cargo('fmt', '--all', '--', '--check');
+  assert.equal(fmt.status, 0, fmt.stdout);
+  const nextest = spawnSync('cargo', ['nextest', '--version'], { encoding: 'utf8' });
+  if (!nextest.error && nextest.status === 0) {
+    const run = (filter) => cargo('nextest', 'run', ...sel, '--no-fail-fast', '--no-tests=pass', '-E', filter);
+    assert.equal(run('not kind(test)').status, 0, 'case d leaves the unit step green');
+    const integ = run('kind(test)');
+    assert.equal(integ.status, 100, integ.stderr);
+    assert.match(integ.stderr, /FAIL .*ci_setup_canary_fails/);
+    assert.match(integ.stderr, /PASS .*ci_setup_canary_runs/);
+  }
+  plant('b');
+  const lint = clippy();
+  assert.notEqual(lint.status, 0, 'case b must fail clippy');
+  assert.match(lint.stderr, /unused import: `std::collections::HashMap`/);
+  assert.notEqual(cargo('fmt', '--all', '--', '--check').status, 0, 'case b must fail rustfmt');
+});
+
+// Case a for a zero baseline in a crate without tests, through the test tasks' nextest
+// command and test-baseline.mjs with min_tests 0: the clean case passes, and the case a file of
+// a baseline above 0 fails test-baseline. Skips without cargo clippy or cargo-nextest.
+test('rust case a for a zero baseline passes lint, the integration step and test-baseline; the test variant fails test-baseline', (t) => {
+  for (const tool of ['clippy', 'nextest']) {
+    const probe = spawnSync('cargo', [tool, '--version'], { encoding: 'utf8' });
+    if (probe.error || probe.status !== 0) { t.skip(`cargo ${tool} not on PATH`); return; }
+  }
+  const dir = tmp(t);
+  fs.mkdirSync(path.join(dir, 'src'));
+  fs.mkdirSync(path.join(dir, '.github/ci'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'Cargo.toml'), '[package]\nname = "canary_probe"\nversion = "0.1.0"\nedition = "2021"\n');
+  fs.writeFileSync(path.join(dir, 'src/lib.rs'), '//! Probe without tests.\n');
+  fs.copyFileSync(path.join(HERE, '../assets/templates/files/nextest.toml'), path.join(dir, '.github/ci/nextest.toml'));
+  fs.writeFileSync(path.join(dir, '.github/ci/test-baseline.json'), JSON.stringify({ schema: 1, min_tests: 0, max_skipped: 0 }));
+  const cargo = (...args) => spawnSync('cargo', args, {
+    cwd: dir, encoding: 'utf8', env: { ...process.env, CARGO_TARGET_DIR: path.join(dir, 'target') },
+  });
+  const sel = ['--offline', '--workspace', '--all-features'];
+  const baseline = (minTests) => {
+    const [ch] = buildCase('a', { shape: 'rust', layout: LAYOUTS.PUBLIC, testRunner: 'nextest', minTests }).changes;
+    fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(dir, ch.path), ch.content);
+    const run = cargo('nextest', 'run', ...sel, '--config-file', '.github/ci/nextest.toml', '--profile', 'ci-setup',
+      '--no-fail-fast', '--no-tests=pass', '-E', 'kind(test)');
+    assert.equal(run.status, 0, run.stderr);
+    fs.mkdirSync(path.join(dir, 'reports'), { recursive: true });
+    fs.copyFileSync(path.join(dir, 'target/nextest/ci-setup/junit.xml'), path.join(dir, 'reports/junit-integration.xml'));
+    return spawnSync(process.execPath, [path.join(HERE, '../assets/ci/test-baseline.mjs'), 'reports/'], { cwd: dir, encoding: 'utf8' });
+  };
+  const clean = baseline(0);
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(clean.stderr, /^test-baseline: 0 executed, 0 skipped in 1 report files/m);
+  const lintAfter = cargo('clippy', ...sel, '--all-targets', '--', '-D', 'warnings', '-D', 'clippy::pedantic', '-D', 'clippy::nursery');
+  assert.equal(lintAfter.status, 0, lintAfter.stderr);
+  assert.equal(cargo('fmt', '--all', '--', '--check').status, 0);
+  const withTest = baseline(1);
+  assert.equal(withTest.status, 1, withTest.stderr);
+  assert.match(withTest.stderr, /1 tests executed, but the baseline has min_tests 0/);
+});
+
 test('the Python case files that must pass lint pass ruff with every rule; case b fails it (skips without ruff)', (t) => {
   const probe = spawnSync('ruff', ['--version'], { encoding: 'utf8' });
   if (probe.error || probe.status !== 0) { t.skip('ruff not on PATH'); return; }
@@ -790,8 +951,9 @@ const checksFrom = (buckets) => [
   { name: 'Analyze (actions)', bucket: 'fail', state: 'FAILURE', workflow: 'CodeQL' },
 ];
 
-for (const shape of ['typescript', 'docs-repo', 'python']) {
-  const testRunner = shape === 'python' ? 'pytest' : 'vitest';
+const RUNNER = { typescript: 'vitest', 'docs-repo': 'vitest', python: 'pytest', rust: 'nextest' };
+for (const shape of ['typescript', 'docs-repo', 'python', 'rust']) {
+  const testRunner = RUNNER[shape];
   for (const layout of [LAYOUTS.PUBLIC, LAYOUTS.PRIVATE]) {
     for (const id of caseIdsFor(shape)) {
       test(`assert case ${id} on ${shape} ${layout}`, (t) => {
@@ -1122,12 +1284,13 @@ test('cases: slice-1 ids, shapes and expectations per layout', () => {
   assert.deepEqual(caseIdsFor('typescript'), ['a', 'b', 'd', 'e', 'f']);
   assert.deepEqual(caseIdsFor('docs-repo'), ['a', 'b', 'e']);
   assert.deepEqual(caseIdsFor('python'), ['a', 'b', 'd', 'e', 'f']);
+  assert.deepEqual(caseIdsFor('rust'), ['a', 'b', 'd', 'e', 'f']);
   for (const id of OUT_OF_SLICE) assert.throws(() => buildCase(id, { shape: 'typescript', layout: LAYOUTS.PUBLIC }), /out of slice 1/);
   assert.throws(() => buildCase('d', { shape: 'docs-repo', layout: LAYOUTS.PUBLIC }), /does not apply/);
-  for (const shape of ['typescript', 'docs-repo', 'python']) {
+  for (const shape of ['typescript', 'docs-repo', 'python', 'rust']) {
     for (const layout of [LAYOUTS.PUBLIC, LAYOUTS.PRIVATE]) {
       for (const id of caseIdsFor(shape)) {
-        const b = buildCase(id, { shape, layout, testRunner: shape === 'python' ? 'pytest' : 'vitest' });
+        const b = buildCase(id, { shape, layout, testRunner: RUNNER[shape] });
         assert.deepEqual(Object.keys(b.expect), JOBS[shape][layout]);
         assert.ok(b.changes.length > 0);
       }
@@ -1162,7 +1325,7 @@ test('cases: slice-1 ids, shapes and expectations per layout', () => {
     assert.match(buildCase(id, { shape: 'typescript', layout: LAYOUTS.PRIVATE, testRunner: 'vitest', forcedOffFlags: ['code'] }).notRun, /code flag off/);
   }
   // Case a: a source change skips the workflows job in every shape.
-  for (const shape of ['typescript', 'docs-repo', 'python']) assert.equal(buildCase('a', { shape, layout: LAYOUTS.PUBLIC }).expect.workflows, 'skipping', shape);
+  for (const shape of ['typescript', 'docs-repo', 'python', 'rust']) assert.equal(buildCase('a', { shape, layout: LAYOUTS.PUBLIC }).expect.workflows, 'skipping', shape);
   // Case f proves the workflows job in a dormant stack too: the code jobs skip, and the step
   // that needs the code flag must conclude skipped.
   const steps = (b) => b.expectSteps.map((s) => `${s.job}/${s.step}/${s.conclusion}`);
@@ -1180,6 +1343,13 @@ test('cases: slice-1 ids, shapes and expectations per layout', () => {
   assert.deepEqual(compareSteps(fPriv, ran), ['step "check:stack (install, lint)" of job check: expected skipped, got success']);
   assert.deepEqual(compareSteps(fPriv, [{ ...ran[0], steps: [ran[0].steps[0], { ...ran[0].steps[1], conclusion: 'skipped' }] }]), []);
   assert.deepEqual(steps(buildCase('f', { shape: 'typescript', layout: LAYOUTS.PRIVATE })), ['check/check:base/success', 'check/check:stack/success']);
+  // A dormant Rust stack: the same expectations in both layouts.
+  const rf = (layout, opts = {}) => buildCase('f', { shape: 'rust', layout, testRunner: 'nextest', ...opts });
+  assert.equal(rf(LAYOUTS.PUBLIC, dormant).notRun, null);
+  assert.deepEqual(rf(LAYOUTS.PUBLIC, dormant).expect, { classify: 'pass', lint: 'pass', test: 'skipping', workflows: 'pass', 'ci-ok': 'pass' });
+  assert.deepEqual(steps(rf(LAYOUTS.PUBLIC, dormant)), ['workflows/workflow lint/success']);
+  assert.deepEqual(steps(rf(LAYOUTS.PRIVATE, dormant)), ['check/check:base/success', 'check/check:stack/skipped']);
+  assert.deepEqual(steps(rf(LAYOUTS.PRIVATE)), ['check/check:base/success', 'check/check:stack/success']);
   assert.equal(buildCase('b', { shape: 'docs-repo', layout: LAYOUTS.PUBLIC, forcedOffFlags: ['code'] }).notRun !== null, true);
   const noE2e = buildCase('f', { shape: 'typescript', layout: LAYOUTS.PUBLIC, jobs: ['classify', 'lint', 'test', 'workflows', 'ci-ok'] });
   assert.ok(!('e2e' in noE2e.expect));
@@ -1187,6 +1357,57 @@ test('cases: slice-1 ids, shapes and expectations per layout', () => {
   assert.equal(buildCase('b', { shape: 'docs-repo', layout: LAYOUTS.PRIVATE }).expect.check, 'fail');
   assert.equal(buildCase('e', { shape: 'typescript', layout: LAYOUTS.PRIVATE }).expect.e2e, 'skipping');
   assert.equal(compareBuckets(buildCase('a', { shape: 'docs-repo', layout: LAYOUTS.PUBLIC }), {}).ok, false);
+});
+
+test('cases: rust files, crate placement and step expectations', () => {
+  const rs = (id, opts = {}) => buildCase(id, { shape: 'rust', layout: LAYOUTS.PUBLIC, testRunner: 'nextest', ...opts });
+  // Each case file is its own integration test target under tests/, so cases never share a path.
+  assert.deepEqual(['a', 'b', 'd'].map((id) => rs(id).changes[0].path),
+    ['tests/ci_setup_canary.rs', 'tests/ci_setup_canary_lint.rs', 'tests/ci_setup_canary_fails.rs']);
+  assert.deepEqual(['a', 'b', 'd'].map((id) => rs(id, { crate: 'crates/core' }).changes[0].path),
+    ['crates/core/tests/ci_setup_canary.rs', 'crates/core/tests/ci_setup_canary_lint.rs', 'crates/core/tests/ci_setup_canary_fails.rs']);
+  assert.equal(rs('d', { crate: './crates/core' }).changes[0].path, 'crates/core/tests/ci_setup_canary_fails.rs');
+  // Docs and workflow files stay at the repo root.
+  assert.equal(rs('e', { crate: 'crates/core' }).changes[0].path, 'docs/ci-setup-canary.md');
+  assert.equal(rs('f', { crate: 'crates/core' }).changes[0].path, '.github/workflows/ci.yml');
+  // The files that must pass lint keep their tests in a #[cfg(test)] module, and case d fails
+  // through Err, not a panic or an assertion.
+  for (const id of ['a', 'd']) assert.match(rs(id).changes[0].content, /^\/\/! ci-setup canary: [^\n]+\.\n\n#\[cfg\(test\)\]\nmod ci_setup_canary \{\n/, id);
+  assert.doesNotMatch(rs('d').changes[0].content, /panic!|assert/);
+  assert.match(rs('b').changes[0].content, /^use std::collections::HashMap;$/m);
+  // No crate takes the case files: a, b and d are not run and push nothing; e and f still run.
+  for (const id of ['a', 'b', 'd']) {
+    assert.match(rs(id, { crate: null }).notRun, /autotests/, id);
+    assert.deepEqual(rs(id, { crate: null }).changes, []);
+  }
+  for (const id of ['e', 'f']) assert.equal(rs(id, { crate: null }).notRun, null, id);
+  assert.match(rs('d', { testRunner: 'pytest' }).notRun, /plants no pytest test in a rust repo/);
+  // Steps: lint fails in clippy and rustfmt; case d passes the unit step and fails integration.
+  const steps = (b) => b.expectSteps.map((s) => `${s.job}/${s.step}/${s.conclusion}`);
+  assert.deepEqual(steps(rs('b')), ['lint/install/success', 'lint/clippy and rustfmt/failure']);
+  assert.deepEqual(steps(rs('d')), ['test/install/success', 'test/unit/success', 'test/integration/failure']);
+  assert.deepEqual(steps(rs('d', { layout: LAYOUTS.PRIVATE })), ['check/check:base/success', 'check/check:stack/failure']);
+  assert.deepEqual(Object.keys(rs('a').expect), JOBS.rust[LAYOUTS.PUBLIC]);
+  assert.equal(rs('d').expect.test, 'fail');
+  assert.match(rs('b', { forcedOffFlags: ['code'] }).notRun, /code flag off/);
+  // A zero test baseline: case a plants a target without a test; above 0 or unknown, a test.
+  assert.doesNotMatch(rs('a', { minTests: 0 }).changes[0].content, /#\[test\]/);
+  for (const minTests of [1, null]) assert.match(rs('a', { minTests }).changes[0].content, /#\[test\]/);
+  assert.equal(rs('d', { minTests: 0 }).changes[0].content, rs('d').changes[0].content);
+});
+
+test('rustCaseCrate picks the root package or the first member with autotests on', () => {
+  const m = (p, autotests = true) => ({ path: p, autotests });
+  assert.equal(rustCaseCrate({ root_manifest: 'package', members: [m('.'), m('crates/a')] }), '.');
+  assert.equal(rustCaseCrate({ root_manifest: 'package-workspace', members: [m('.', false), m('crates/a', false), m('crates/b')] }), 'crates/b');
+  assert.equal(rustCaseCrate({ root_manifest: 'virtual', members: [m('crates/a', false)] }), null);
+  assert.equal(rustCaseCrate({ root_manifest: 'virtual', members: [] }), null);
+  // No Cargo.toml yet (a Declared rust stack): the root, while the code flag stays off.
+  assert.equal(rustCaseCrate(null), '.');
+  // What discover records for such a repo (discover.test.mjs checks the real output).
+  assert.equal(rustCaseCrate({ root_manifest: null, members: [] }), '.');
+  for (const bad of ['', '/abs', '../x', 'a/../b', 'a/', 'a\\b']) assert.throws(() => checkCrateDir(bad), /bad crate directory/, bad);
+  assert.equal(checkCrateDir('./crates/core'), 'crates/core');
 });
 
 test('the Canary PR body has the ship-pr shape and at most 250 words', () => {

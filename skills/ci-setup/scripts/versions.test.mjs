@@ -56,6 +56,41 @@ test('prereleases, drafts and deprecated versions are skipped', async () => {
   assert.equal((await resolveKey({ key: 'npm:y', now: NOW, source: src(registry) })).entry.version, '2.0.0');
 });
 
+test('ghrelease with tag_prefix: only the tags of that product count, and the version drops the prefix', async () => {
+  const key = 'ghrelease:nextest-rs/nextest?tag_prefix=cargo-nextest-';
+  // One release list holds several products and prereleases (nextest-rs/nextest, 2026-11).
+  const registry = {
+    [key]: [
+      { version: 'nextest-runner-0.130.0', published: '2026-10-01T00:00:00Z' },
+      { version: 'cargo-nextest-0.9.152', published: '2026-11-13T22:31:46Z' },
+      { version: 'cargo-nextest-0.9.152-b.1', published: '2026-11-01T00:00:00Z', prerelease: true },
+      // A -b.N tag counts as a prerelease also when its release is not marked as one.
+      { version: 'cargo-nextest-0.9.151-b.2', published: '2026-10-30T00:00:00Z' },
+      { version: 'nextest-filtering-0.23.0', published: '2026-10-08T00:00:00Z' },
+      { version: 'cargo-nextest-0.9.150', published: '2026-10-26T18:31:35Z' },
+      { version: 'cargo-nextest-0.9.99', published: '2026-09-01T00:00:00Z' },
+      // A plain tag without the prefix belongs to no product of the key.
+      { version: '1.0.0', published: '2026-09-01T00:00:00Z' },
+    ],
+  };
+  const r = await resolveKey({ key, now: NOW, source: src(registry) });
+  assert.deepEqual(r.entry, { version: '0.9.150', published: '2026-10-26T18:31:35Z' });
+  assert.deepEqual(r.too_new.versions, ['0.9.152']);
+  // Without the option only the plain tag is a version.
+  const plain = await resolveKey({ key: 'ghrelease:nextest-rs/nextest', now: NOW, source: src({ 'ghrelease:nextest-rs/nextest': registry[key] }) });
+  assert.equal(plain.entry.version, '1.0.0');
+});
+
+test('parseKey: tag_prefix is an option of ghrelease keys only, with a plain prefix', () => {
+  assert.deepEqual(parseKey('ghrelease:nextest-rs/nextest?tag_prefix=cargo-nextest-'),
+    { kind: 'ghrelease', name: 'nextest-rs/nextest', tagPrefix: 'cargo-nextest-' });
+  assert.deepEqual(parseKey('ghrelease:EmbarkStudios/cargo-deny'), { kind: 'ghrelease', name: 'EmbarkStudios/cargo-deny' });
+  for (const bad of ['ghrelease:o/r?tag_prefix=', 'ghrelease:o/r?other=x', 'ghrelease:o/r?tag_prefix=a/b',
+    'action:o/r?tag_prefix=v', 'ghrelease:o?tag_prefix=x']) {
+    assert.equal(parseKey(bad), null, bad);
+  }
+});
+
 test('action keys accept only full semver tags vX.Y.Z', async () => {
   const key = 'action:o/a';
   const registry = {
@@ -134,6 +169,9 @@ test('the fixture registry resolves to the fixture versions.json', async () => {
   assert.deepEqual(out.too_new['action:jdx/mise-action'].versions, ['v5.3.0', 'v5.2.8']);
   assert.equal(out.entries['npm:@biomejs/biome'].version, '2.6.7');
   assert.equal(out.entries['mise:mise'].version, '2026.11.6');
+  assert.equal(out.entries['ghrelease:nextest-rs/nextest?tag_prefix=cargo-nextest-'].version, '0.9.151');
+  assert.equal(out.entries['ghrelease:rust-lang/rust'].version, '1.99.1');
+  assert.equal(out.entries['ghrelease:EmbarkStudios/cargo-deny'].version, '0.20.2');
 });
 
 // A fake gh runner keyed on the API path. `--paginate --slurp` gets an array of pages.
@@ -174,6 +212,10 @@ test('the network source reads paginated releases and resolves the action sha', 
     '/repos/jdx/mise/releases?per_page=100': [
       [{ tag_name: 'v2026.11.6', published_at: '2026-11-10T00:00:00Z', prerelease: false, draft: false }],
     ],
+    '/repos/nextest-rs/nextest/releases?per_page=100': [
+      [{ tag_name: 'nextest-runner-0.129.0', published_at: '2026-11-02T23:44:35Z', prerelease: false, draft: false },
+        { tag_name: 'cargo-nextest-0.9.151', published_at: '2026-11-03T00:00:41Z', prerelease: false, draft: false }],
+    ],
   });
   const source = makeNetworkSource({ gh, fetchImpl: () => { throw new Error('no network in tests'); } });
   const r = await resolveKey({ key: 'action:o/a', now: NOW, source });
@@ -181,6 +223,9 @@ test('the network source reads paginated releases and resolves the action sha', 
   assert.equal(r.too_new.latest, 'v2.0.0');
   const m = await resolveKey({ key: 'mise:mise', now: NOW, source });
   assert.equal(m.entry.version, '2026.11.6');
+  // A tag_prefix key reads the releases of the repo without the option.
+  const n = await resolveKey({ key: 'ghrelease:nextest-rs/nextest?tag_prefix=cargo-nextest-', now: NOW, source });
+  assert.equal(n.entry.version, '0.9.151');
 });
 
 test('npm uses the time map and skips hyphen and deprecated versions', async () => {
