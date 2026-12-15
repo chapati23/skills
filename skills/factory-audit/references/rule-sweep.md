@@ -102,6 +102,19 @@ An agent hook or a permission rule works in one agent runtime. When
 `enforced`, or an existing subset of `partial`, rests on one, add the
 note "one runtime:" with the name of the runtime.
 
+Some cloud agent sessions skip the hooks and permission rules of the
+repository: a Claude Code cloud thread in a project, and a cloud session with
+several repositories, do not apply them; a cloud session on this one
+repository does. When the request or a rule file says that agents also work
+in such a session, a rule
+that only a hook or a permission rule decides is `partial`, not
+`enforced`, with the gap "cloud sessions skip hooks". An agent that runs
+in a CI workflow is not such evidence: it can load the same settings. Name a
+CI workflow line as the mechanism for the rest only when the change that
+reaches CI shows the violation; when the harm happens before a commit, name
+the gap only. When you cannot tell where agents work, keep the verdict and
+add the note "cloud sessions: not known".
+
 `enforced` says that a check runs and fails on the violation. It does not
 say that GitHub requires the check before a merge; the scorecard says that,
 from the GitHub facts of step 3 (`references/github-facts.md`).

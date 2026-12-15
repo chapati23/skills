@@ -502,19 +502,46 @@ export const CHECKS = [
     ],
   },
   // ---------------------------------------------------------------------------------- formal methods
+  // A model or proof file alone gives configured: nothing shows that it is checked, and a model that
+  // nothing runs drifts from the code. A line that runs the checker gives in-task or in-workflow.
   {
-    id: 'model-checking', group: 'formal-methods', tier: 'advanced', kind: 'property',
+    id: 'model-checking', group: 'formal-methods', tier: 'advanced', kind: 'tool',
     title: 'Model checking',
-    catches: 'A design flaw in a protocol or state machine that no test of the code would find.',
+    catches: 'A bug that appears only in one order of events, such as a restart between a step and its save.',
     languages: ['any'],
-    variants: [{ label: 'TLA+, Quint or Alloy models', language: 'any', files: [/\.tla$/, /\.qnt$/, /\.als$/] }],
+    variants: [
+      {
+        label: 'TLA+, Quint or Alloy models', language: 'any', files: [/\.tla$/, /\.qnt$/, /\.als$/],
+        commands: [
+          // A Make recipe may start with "@", "-" or "+", which Make removes before the shell runs
+          // the line, so the patterns of this check accept them; "@" after a word is an npm scope.
+          // TLC: the tlc wrapper in command position (not "make tlc", a task name that this module
+          // does not follow), the tlc2.TLC class, or "java -jar tla2tools.jar", whose main class is
+          // TLC. Not a download of the jar, and not another class of it such as tlc2.SANY (parser).
+          /(?:^|[;&|({"'`]|\brun:|\b(?:then|do|else|exec|sudo|env|npx))\s*[@+-]*(?:[^\s;&|"'`]*\/)?tlc(?=$|[\s"'`;&|)])/,
+          /(?<![\w.-]|[\w.]@)tlc2\.TLC(?![\w.-])/, /(?<![\w.-]|[\w.]@)java\s(?:[^\n]*\s)?-jar\s+(?:[^\s;&|]*\/)?tla2tools\.jar(?![\w.-])/,
+          /(?<![\w.-]|[\w.]@)apalache(?:-mc)?\s+(?:check|simulate)(?![\w-])/,
+          /(?<![\w.-]|[\w.]@)quint\s+(?:verify|run|test)(?![\w-])/,
+        ],
+      },
+    ],
   },
   {
-    id: 'proofs', group: 'formal-methods', tier: 'advanced', kind: 'property',
+    id: 'proofs', group: 'formal-methods', tier: 'advanced', kind: 'tool',
     title: 'Machine-checked proofs',
-    catches: 'A claim about the code that is true only by assertion.',
+    catches: 'A claim about the code, such as a cap that is never exceeded, that is true only by assertion.',
     languages: ['any'],
-    variants: [{ label: 'Lean, Coq or Dafny', language: 'any', files: [/(?:^|\/)lakefile\.(?:lean|toml)$/, /\.lean$/, /(?:^|\/)_CoqProject$/, /\.dfy$/] }],
+    variants: [
+      {
+        label: 'Lean, Coq or Dafny', language: 'any', files: [/(?:^|\/)lakefile\.(?:lean|toml)$/, /\.lean$/, /(?:^|\/)_CoqProject$/, /\.dfy$/],
+        commands: [
+          // "lake exe cache get" downloads Mathlib build files; it checks nothing
+          /(?<![\w.-]|[\w.]@)lake\s+(?:build|test|exe\s+(?!cache(?![\w-]))[\w-]+)(?![\w-])/, /\buses:\s*leanprover\/lean-action(?:@|\s|$)/,
+          /(?<![\w.-]|[\w.]@)lean\s+(?:-\S+\s+)*[^\s;&|]+\.lean(?![\w-])/,
+          /(?<![\w.-]|[\w.]@)coqc(?![\w-]|\.\w)/, /(?<![\w.-]|[\w.]@)dafny\s+(?:verify|build|test)(?![\w-])/,
+        ],
+      },
+    ],
   },
   {
     id: 'smt', group: 'formal-methods', tier: 'advanced', kind: 'property',
@@ -712,6 +739,16 @@ export const CHECKS = [
     ],
   },
   {
+    id: 'check-integrity', group: 'feedback-loop', tier: 'advanced', kind: 'property',
+    title: 'Checks guarded from the change they judge',
+    catches: 'A change that passes because it also weakened the test, workflow or config that judges it.',
+    languages: ['any'],
+    variants: [
+      { label: 'CODEOWNERS', language: 'any', probe: 'codeowners-guard' },
+      { label: 'Claude Code deny rules', language: 'any', probe: 'claude-deny' },
+    ],
+  },
+  {
     id: 'evals', group: 'feedback-loop', tier: 'advanced', kind: 'property',
     title: 'Evals for AI behavior',
     catches: 'A prompt, model or agent change that makes the output worse and nobody measures it.',
@@ -755,6 +792,22 @@ export const CHECKS = [
     languages: ['any'],
     variants: [
       { label: 'skills and commands', language: 'any', files: [/(?:^|\/)\.claude\/(?:skills\/[^/]+\/SKILL\.md|commands\/[^/]+\.md)$/, /^\.agents\/skills\//, /^[^/]+\/SKILL\.md$/, /(?:^|\/)skills\/[^/]+\/SKILL\.md$/] },
+    ],
+  },
+  {
+    id: 'agent-verify', group: 'agent-judgment', tier: 'advanced', kind: 'property',
+    title: 'Agent can run the app',
+    catches: 'A change that passes the tests but breaks a state that only a person who runs the app would see.',
+    languages: ['any'],
+    variants: [
+      {
+        label: 'verify skill or command', language: 'any',
+        // "verify" as a word of the name: verify, verify-app, ui-verify; not unverified or verifying
+        files: [
+          /(?:^|\/)\.claude\/(?:skills\/(?:[^/]*[-_])?verify(?:[-_][^/]*)?\/SKILL\.md|commands\/(?:[^/]+\/)*(?:[^/]*[-_])?verify(?:[-_][^/]*)?\.md)$/i,
+          /^\.agents\/skills\/(?:[^/]*[-_])?verify(?:[-_][^/]*)?\/SKILL\.md$/i,
+        ],
+      },
     ],
   },
   {

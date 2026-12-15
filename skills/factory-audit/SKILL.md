@@ -3,7 +3,7 @@ name: factory-audit
 description: Audit an existing repository for the machine checks that catch a bad change before it reaches the default branch. A script reports for each check whether a GitHub workflow line names it, only a local task, or only configuration. The agent then confirms the wiring of the baseline checks by reading the cited files, and ranks the next checks to add from the repository's own history (review findings, fix commits, incident notes). A second script reads GitHub settings (branch rules, required checks) and CI run durations through gh with GET requests only. A rule sweep then says which prose rules of AGENTS.md, CLAUDE.md and the review guide a tool could decide. Read-only. Use for "factory audit", "is this repo ready for agents", "what checks are we missing", "what should we automate next", "which rules could be checks" or "is main protected". Excludes building CI for a new repository (ci-setup), judging test quality (test-audit), security review (red-team) and applying the fixes.
 metadata:
   short-description: Score a repository's checks and rank what to automate next
-  version: "0.3.0"
+  version: "0.4.0"
 ---
 
 # Factory audit
@@ -228,6 +228,15 @@ file. `<dir>` is the root of the audited repository.
      count of fixes or reverts alone supports no specific check. An
      `advanced` check with no such evidence is not recommended. When none
      has evidence, say so.
+   - For the checks of the group "Formal methods" and for
+     `property-based`, follow the ladder of `references/techniques.md`:
+     route by the class of the bug, and recommend the cheaper rung first
+     when it is absent. Their "First step" is the repro rule there. A
+     `model-checking` or `proofs` status of `configured` means that no
+     line of a pattern the catalogue knows runs the checker. Read the
+     workflow and task files, as in step 2, before you say that nothing
+     checks the model; when nothing does, recommend wiring it before a new
+     one.
 6. Sweep the rules. Read `references/rule-sweep.md` first: it defines a
    rule, the coverage limit, the verdicts, the refutation questions and the
    mechanisms. This step does not change the ranking of step 5.
@@ -319,7 +328,8 @@ or setting that would answer it; or "None.">
      was found in this repository.">
    - Where to wire it: <the gate command, and the CI workflow that runs it>
    - Cost: <setup>; <run time>; <false alarms>
-   - First step: <one action>
+   - First step: <one action; for a formal-methods check or
+     property-based, the repro rule of references/techniques.md>
 <for branch-rules, which is not a catalogue check and has no gate command:
 "<n>. branch-rules: <case (a) or (b)> on <branch of the facts>", then the
 same four lines, where "Where to wire it" names the GitHub setting and the

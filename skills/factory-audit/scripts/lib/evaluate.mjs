@@ -72,6 +72,12 @@
 // Claude Code hooks: .claude/settings.json with a "hooks" object that has at least one non-empty
 // array, and no "disableAllHooks": true. Invalid JSON gives unknown and the file goes to unread.
 // The evidence names event names and counts only.
+//
+// check-integrity: the files that judge a change (workflows, tests, gate config) that a code owner
+// guards in the CODEOWNERS file that GitHub uses, or that a Claude Code "permissions.deny" rule
+// that stops an edit covers (Edit or Read). Present when at least one such file is guarded. The evidence counts
+// the guarded files of each class; no pattern, owner or rule reaches the report. Whether a branch
+// rule requires code-owner review is not read.
 
 import { CHECKS, DEP_ECOSYSTEMS, matchTextLines } from './catalogue.mjs';
 import { normalisePythonName } from './deps.mjs';
@@ -176,23 +182,44 @@ function pinnedActions(ctx) {
   return { matched: true, evidence: [{ kind: 'text', path: '.github', note: total + ' third-party uses: lines, all pinned (' + counts + ')' }] };
 }
 
-// .claude/settings.json holds a "hooks" object with at least one non-empty array, and does not
-// set "disableAllHooks". The evidence names the events and the number of entries of each. It never
-// holds a value of another key.
-function claudeHooks(ctx) {
-  const path = '.claude/settings.json';
-  if (!ctx.files.includes(path)) return { matched: false, evidence: [] };
+const CLAUDE_SETTINGS = '.claude/settings.json';
+
+// The parsed .claude/settings.json: { data } with an object or null (no file, not read, not an
+// object), or { invalid: true }. Parsed once: a second check that reads it adds no second warning,
+// but each check that asks is told that the file was not read.
+function claudeSettings(ctx) {
+  const path = CLAUDE_SETTINGS;
+  if (!ctx.files.includes(path)) return { data: null };
+  if (ctx.memo.settings) {
+    if (ctx.memo.settings.invalid || ctx.memo.settings.unread) ctx.markUnread(path);
+    return ctx.memo.settings;
+  }
   const { text } = ctx.read(path);
-  if (text === null) return { matched: false, evidence: [] };
+  if (text === null) {
+    ctx.memo.settings = { data: null, unread: true };
+    return ctx.memo.settings;
+  }
   let data;
   try {
     data = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
   } catch {
     ctx.warnings.push(path + ': not valid JSON');
     ctx.markUnread(path);
-    return { matched: false, unknown: true, evidence: [] };
+    ctx.memo.settings = { data: null, invalid: true };
+    return ctx.memo.settings;
   }
-  if (data === null || typeof data !== 'object' || Array.isArray(data)) return { matched: false, evidence: [] };
+  ctx.memo.settings = { data: data !== null && typeof data === 'object' && !Array.isArray(data) ? data : null };
+  return ctx.memo.settings;
+}
+
+// .claude/settings.json holds a "hooks" object with at least one non-empty array, and does not
+// set "disableAllHooks". The evidence names the events and the number of entries of each. It never
+// holds a value of another key.
+function claudeHooks(ctx) {
+  const path = CLAUDE_SETTINGS;
+  const { data, invalid } = claudeSettings(ctx);
+  if (invalid) return { matched: false, unknown: true, evidence: [] };
+  if (data === null) return { matched: false, evidence: [] };
   const hooks = data.hooks;
   if (data.disableAllHooks === true) return { matched: false, definite: true, evidence: [] };
   if (hooks === null || typeof hooks !== 'object' || Array.isArray(hooks)) return { matched: false, evidence: [] };
@@ -208,7 +235,289 @@ function claudeHooks(ctx) {
   return { matched: true, evidence: [{ kind: 'text', path, note }] };
 }
 
-const PROBES = { 'pinned-actions': pinnedActions, 'claude-hooks': claudeHooks };
+// ---- check-integrity --------------------------------------------------------------------------
+// Which files that judge a change are guarded from that change: by a code owner (CODEOWNERS) or by
+// a Claude Code permission rule that denies edits. The evidence counts the guarded files of each
+// class; it holds no pattern, owner or rule text.
+
+// The files that judge a change, in three classes. Gate config: the CODEOWNERS file and the agent
+// settings themselves, local actions, the gate script and the root task files and manifests that
+// define the gate, and lint, type, format, coverage and hook config.
+const GUARD_CLASSES = [
+  { name: 'workflows', re: [WORKFLOW_FILE] },
+  {
+    name: 'tests',
+    re: [
+      /(?:^|\/)(?:tests?|__tests__|spec)\//, /\.(?:test|spec)\.[cm]?[jt]sx?$/, /(?:^|\/)test_[^/]+\.py$/,
+      /_test\.(?:py|go|rs)$/, /\.test\.sh$/, /\.bats$/,
+    ],
+  },
+  {
+    name: 'gate config',
+    re: [
+      /^(?:\.github\/|docs\/)?CODEOWNERS$/, /^\.claude\/settings\.json$/, /^\.codex\/hooks\.json$/, ACTION_FILE,
+      /^scripts\/check\.sh$/, /^(?:Makefile|GNUmakefile|[Jj]ustfile|\.?mise\.toml|package\.json|pyproject\.toml)$/,
+      /(?:^|\/)(?:eslint\.config\.[cm]?[jt]s|\.eslintrc(?:\.[a-z]+)?|biome\.jsonc?|\.oxlintrc\.json|tsconfig[^/]*\.json)$/,
+      /(?:^|\/)(?:\.prettierrc[^/]*|prettier\.config\.[cm]?[jt]s|dprint\.jsonc?)$/,
+      /(?:^|\/)(?:ruff\.toml|\.ruff\.toml|mypy\.ini|pyrightconfig\.json|\.coveragerc|codecov\.ya?ml|\.shellcheckrc|\.?rustfmt\.toml|\.?clippy\.toml)$/,
+      /(?:^|\/)(?:vitest|jest)\.config\.[cm]?[jt]s$/, /^\.trunk\/trunk\.ya?ml$/, /^\.pre-commit-config\.ya?ml$/, /^lefthook\.ya?ml$/,
+    ],
+  },
+];
+
+// A CODEOWNERS or permission path pattern as a matcher over repo-relative paths ({ test(path) }),
+// with gitignore rules as GitHub applies them to CODEOWNERS: a pattern with a "/" at its start or
+// middle is anchored at the root, otherwise it matches at any depth; "*" and "?" stay inside one
+// path segment, a whole "**" segment matches any number of segments, and "\" escapes a character.
+// A trailing "/" matches everything below a directory; a last segment without a wildcard matches a
+// file or everything below a directory of that name; a last segment with a wildcard matches that
+// path only ("docs/*" matches docs/a.md, not docs/x/b.md), as GitHub documents for CODEOWNERS;
+// with dirContents it also matches everything below a directory that it matches, as gitignore and
+// Claude Code do. Null for an empty pattern.
+// The patterns come from the audited repository, so the matcher builds no regular expression: a
+// segment is matched with the two-pointer wildcard method and the segments with a table, so the
+// time is bounded by the product of the lengths whatever the pattern holds.
+const ANY_SEGMENTS = Symbol('**');
+
+// A gitignore character class at segment[i] ("[abc]", "[a-z]", "[!x]" or "[^x]"): the token and the
+// index of its closing "]", or null when the class does not close (then "[" is a literal).
+function classToken(segment, i) {
+  let j = i + 1;
+  const negate = segment[j] === '!' || segment[j] === '^';
+  if (negate) j += 1;
+  const items = [];
+  // A "]" right after the opening (or after "!") is a member, as in gitignore.
+  for (let first = true; j < segment.length && (first || segment[j] !== ']'); first = false) {
+    let c = segment[j];
+    if (c === '\\' && j + 1 < segment.length) c = segment[++j];
+    if (segment[j + 1] === '-' && j + 2 < segment.length && segment[j + 2] !== ']') {
+      items.push([c, segment[j + 2]]);
+      j += 3;
+    } else {
+      items.push([c, c]);
+      j += 1;
+    }
+  }
+  if (j >= segment.length) return null;
+  return { token: { cls: items, negate }, end: j };
+}
+
+function segmentTokens(segment, classes = false) {
+  if (segment === '**') return ANY_SEGMENTS;
+  const tokens = [];
+  for (let i = 0; i < segment.length; i += 1) {
+    const c = segment[i];
+    const cls = classes && c === '[' ? classToken(segment, i) : null;
+    if (cls !== null) {
+      tokens.push(cls.token);
+      i = cls.end;
+    } else if (c === '\\' && i + 1 < segment.length) tokens.push({ lit: segment[++i] });
+    else if (c === '*') {
+      if (tokens.at(-1)?.star !== true) tokens.push({ star: true });
+    } else if (c === '?') tokens.push({ one: true });
+    else tokens.push({ lit: c });
+  }
+  return tokens;
+}
+
+const inClass = (tok, ch) => tok.cls.some(([lo, hi]) => ch >= lo && ch <= hi) !== tok.negate;
+
+// One segment: "*" is any run of characters, "?" one character, a class one character of the class.
+function wildMatch(tokens, text) {
+  let t = 0;
+  let s = 0;
+  let star = -1;
+  let mark = 0;
+  while (s < text.length) {
+    const tok = tokens[t];
+    if (tok !== undefined && (tok.one || tok.lit === text[s] || (tok.cls !== undefined && inClass(tok, text[s])))) {
+      t += 1;
+      s += 1;
+    } else if (tok !== undefined && tok.star) {
+      star = t;
+      mark = s;
+      t += 1;
+    } else if (star !== -1) {
+      t = star + 1;
+      mark += 1;
+      s = mark;
+    } else {
+      return false;
+    }
+  }
+  while (tokens[t]?.star) t += 1;
+  return t === tokens.length;
+}
+
+// The numbers k such that the pattern segments match the first k path segments.
+function prefixMatches(pattern, parts) {
+  // reach[i][k]: the first i pattern segments match the first k path segments.
+  let reach = new Array(parts.length + 1).fill(false);
+  reach[0] = true;
+  for (const seg of pattern) {
+    const next = new Array(parts.length + 1).fill(false);
+    for (let k = 0; k <= parts.length; k += 1) {
+      if (seg === ANY_SEGMENTS) next[k] = reach[k] || (k > 0 && next[k - 1]);
+      else if (k > 0 && reach[k - 1] && wildMatch(seg, parts[k - 1])) next[k] = true;
+    }
+    reach = next;
+  }
+  return reach;
+}
+
+export function guardPattern(pattern, { dirContents = false, classes = false } = {}) {
+  let p = pattern;
+  const anchored = p.startsWith('/') || p.slice(0, -1).includes('/');
+  p = p.replace(/^\/+/, '');
+  const dirOnly = p.endsWith('/');
+  p = p.replace(/\/+$/, '');
+  if (p === '') return null;
+  const raw = p.split('/').filter((x) => x !== '');
+  // A trailing "/**" matches everything inside a directory, not a file of that name.
+  if (raw.length > 1 && raw.at(-1) === '**') {
+    raw.pop();
+    return guardPattern((anchored ? '/' : '') + raw.join('/') + '/', { dirContents, classes });
+  }
+  const segments = raw.map((seg) => segmentTokens(seg, classes));
+  if (!anchored) segments.unshift(ANY_SEGMENTS);
+  const lastWild = (classes ? /[*?[]/ : /[*?]/).test(raw.at(-1).replace(/\\./g, ''));
+  return {
+    test(path) {
+      const parts = path.split('/');
+      const reach = prefixMatches(segments, parts);
+      // reach[0] is the empty prefix, which is no file and no directory.
+      if (dirOnly) return reach.slice(1, parts.length).some(Boolean);
+      if (lastWild && !dirContents) return reach[parts.length];
+      return reach.slice(1).some(Boolean);
+    },
+  };
+}
+
+// The note of a guard: the guarded share of each class that has files, such as
+// "workflows 2 of 2, tests 0 of 5". Null when no class has a file.
+function guardNote(prefix, isGuarded, ctx) {
+  let guarded = 0;
+  const parts = [];
+  for (const cls of GUARD_CLASSES) {
+    const files = ctx.files.filter((f) => cls.re.some((re) => re.test(f)));
+    if (files.length === 0) continue;
+    const n = files.filter(isGuarded).length;
+    guarded += n;
+    parts.push(cls.name + ' ' + n + ' of ' + files.length);
+  }
+  return { guarded, note: parts.length === 0 ? null : prefix + parts.join(', ') };
+}
+
+const CODEOWNERS_FILES = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS'];
+// An owner: @user (an Enterprise Managed User has an underscore: @handle_short), @org/team, or
+// an e-mail address.
+const VALID_OWNER = /^(?:@[A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+)?|[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+)$/;
+
+// The CODEOWNERS file that GitHub uses (the first of .github/, the root, docs/). A file is guarded
+// when the last entry whose pattern matches it names at least one owner; an entry without an owner
+// takes the ownership away. Whether a branch rule requires code-owner review is not read here.
+function codeownersGuard(ctx) {
+  const path = CODEOWNERS_FILES.find((p) => ctx.files.includes(p));
+  if (path === undefined) return { matched: false, evidence: [] };
+  const { lines } = ctx.read(path);
+  if (lines === null) return { matched: false, evidence: [] };
+  const rules = [];
+  let catchAll = null;
+  lines.forEach((raw, i) => {
+    const t = raw.replace(/(?:^|\s)#.*$/, '').trim();
+    if (!t) return;
+    const [pattern, ...owners] = t.split(/(?<!\\)\s+/);
+    // GitHub skips a line with an invalid owner; a line with no owner takes the ownership away.
+    if (!owners.every((o) => VALID_OWNER.test(o))) return;
+    const re = guardPattern(pattern);
+    if (re === null) return;
+    const owned = owners.length > 0;
+    rules.push({ re, owned });
+    if (owned && /^(?:\*|\*\*|\/\*\*)$/.test(pattern)) catchAll = i + 1;
+  });
+  const isGuarded = (file) => {
+    const rule = rules.findLast((r) => r.re.test(file));
+    return rule !== undefined && rule.owned;
+  };
+  const { guarded, note } = guardNote('owners for ', isGuarded, ctx);
+  if (note === null) return { matched: false, evidence: [] };
+  const item = { kind: 'text', path, note: note + (catchAll !== null ? '; a catch-all entry at line ' + catchAll : '') };
+  return { matched: guarded > 0, evidence: guarded > 0 ? [item] : [] };
+}
+
+// Claude Code "permissions.deny" rules of .claude/settings.json that stop an edit, read as the
+// Claude Code permission documentation describes them:
+// - Edit(path) and Read(path) rules match a path; a Read rule also blocks Edit and Write there.
+// - Write, NotebookEdit and MultiEdit rules guard nothing: bare, they remove one tool and Edit still
+//   changes the file; with a path, Claude Code accepts the rule but never matches it.
+// - Paths use gitignore rules: "/path" is anchored at the project root (the settings source);
+//   "path" and "./path" are read from the current directory, taken here to be the root; a bare
+//   name matches at any depth; in a deny rule "dir/**" with one directory name matches a directory
+//   of that name at any depth; a pattern that matches a directory covers the files below it.
+//   "//path" (absolute) and "~/path" (home) are outside the repository and are skipped.
+// - A rule that starts with "!" carves its paths out of the "path" and "./path" rules of the same
+//   tool before it, except out of a rule that blocks a directory as a whole ("dir/**" or "dir/").
+// - A path may hold gitignore character classes ("[jt]", "[a-z]", "[!x]"); a CODEOWNERS pattern
+//   may not, so guardPattern reads them only for deny rules.
+// The rules work in Claude Code only, on its own file tools and the shell commands it recognises;
+// a script that writes the file itself is not stopped (techniques.md says so).
+const DENY_RULE = /^(Edit|Read|Write|MultiEdit|NotebookEdit)(?:\((.*)\))?$/;
+
+// A matcher for the path of one deny rule, or null for a path outside the repository.
+function denyMatcher(arg) {
+  if (arg === '' || arg === '*' || arg === '**' || arg === '/**' || arg === './**') return { test: () => true, relative: false };
+  if (arg.startsWith('//') || arg.startsWith('~')) return null;
+  if (arg.startsWith('/')) {
+    const m = guardPattern(arg, { dirContents: true, classes: true });
+    return m === null ? null : { test: (p) => m.test(p), relative: false };
+  }
+  let rel = arg.replace(/^\.\/+/, '');
+  if (rel === '') return null;
+  // "dir/**" with one directory name: that directory at any depth.
+  if (/^[^/]+\/\*\*$/.test(rel)) rel = '**/' + rel;
+  const m = guardPattern(rel, { dirContents: true, classes: true });
+  return m === null ? null : { test: (p) => m.test(p), relative: true };
+}
+
+function claudeDeny(ctx) {
+  const { data, invalid } = claudeSettings(ctx);
+  if (invalid) return { matched: false, unknown: true, evidence: [] };
+  const deny = data?.permissions?.deny;
+  if (!Array.isArray(deny)) return { matched: false, evidence: [] };
+  const rules = [];
+  for (const rule of deny) {
+    const m = typeof rule === 'string' ? DENY_RULE.exec(rule.trim()) : null;
+    if (!m) continue;
+    const arg = (m[2] ?? '').trim();
+    const pathRule = m[1] === 'Edit' || m[1] === 'Read';
+    // A bare Write, MultiEdit or NotebookEdit rule removes that one tool; Edit still changes the
+    // file, so it guards nothing. With a path, Claude Code never matches it.
+    if (!pathRule) continue;
+    if (arg.startsWith('!')) {
+      // Claude Code reads a "!" pattern from the current directory, whatever prefix follows it.
+      const carve = denyMatcher(arg.slice(1).replace(/^(?:\/+|~\/?)/, '') || '/');
+      if (carve === null) continue;
+      for (const r of rules) {
+        // A carve-out applies to rules of its own tool only, and cannot reopen a file inside a
+        // directory that a rule blocks as a whole.
+        if (!r.relative || r.wholeDir || r.tool !== m[1]) continue;
+        const before = r.test;
+        r.test = (p) => before(p) && !carve.test(p);
+      }
+      continue;
+    }
+    const matcher = denyMatcher(arg);
+    if (matcher !== null) rules.push({ ...matcher, tool: m[1], wholeDir: /\/(?:\*\*)?$/.test(arg) });
+  }
+  if (rules.length === 0) return { matched: false, evidence: [] };
+  const { guarded, note } = guardNote('edits denied for ', (f) => rules.some((r) => r.test(f)), ctx);
+  if (note === null) return { matched: false, evidence: [] };
+  return { matched: guarded > 0, evidence: guarded > 0 ? [{ kind: 'text', path: CLAUDE_SETTINGS, note }] : [] };
+}
+
+const PROBES = {
+  'pinned-actions': pinnedActions, 'claude-hooks': claudeHooks, 'codeowners-guard': codeownersGuard, 'claude-deny': claudeDeny,
+};
 
 // ---------------------------------------------------------------------------------------------
 // Variants

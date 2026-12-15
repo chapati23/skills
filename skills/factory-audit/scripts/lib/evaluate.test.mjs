@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { CHECKS } from './catalogue.mjs';
-import { MAX_EVIDENCE, STATUSES, baselineGaps, cleanText, evaluate } from './evaluate.mjs';
+import { MAX_EVIDENCE, STATUSES, baselineGaps, cleanText, evaluate, guardPattern } from './evaluate.mjs';
 
 const roots = [];
 after(() => {
@@ -635,4 +635,135 @@ test('Trunk: a disabled linter, no linter of the language, or a nested package l
   const r = run({ spec: { '.trunk/trunk.yaml': nested }, sources: wfSources([wl(5, 'trunk check')]) });
   assert.equal(r.by('lint').status, 'in-workflow');
   assert.equal(r.by('format').status, 'absent');
+});
+
+test('model-checking and proofs: a model or proof file alone is configured; a line that runs the checker is in-task or in-workflow', () => {
+  const lone = run({ spec: { 'specs/A.tla': '', 'Cap.lean': '' }, languages: [] });
+  assert.equal(lone.by('model-checking').status, 'configured');
+  assert.equal(lone.by('proofs').status, 'configured');
+  const ran = run({
+    spec: { 'specs/A.tla': '', 'lakefile.toml': '' }, languages: [],
+    sources: wfSources([wl(5, 'java -cp tla2tools.jar tlc2.TLC specs/A.tla')], [tl('Makefile', 2, 'lake build')]),
+  });
+  assert.equal(ran.by('model-checking').status, 'in-workflow');
+  assert.equal(ran.by('proofs').status, 'in-task');
+  assert.equal(run({ languages: [] }).by('model-checking').status, 'absent');
+});
+
+test('guardPattern follows the CODEOWNERS pattern rules', () => {
+  const cases = [
+    ['*', ['a.js', 'x/y/z.md'], []],
+    ['*.js', ['a.js', 'x/b.js'], ['a.ts']],
+    ['/docs/', ['docs/a.md', 'docs/x/b.md'], ['x/docs/a.md', 'docs']],
+    ['docs/*', ['docs/a.md'], ['docs/x/b.md']],
+    ['apps/', ['apps/a', 'x/apps/b'], ['apps']],
+    ['/.github/workflows/**', ['.github/workflows/ci.yml'], ['.github/CODEOWNERS']],
+    ['**/tests', ['tests/a.py', 'x/tests/b.py'], ['tests.py']],
+    ['/src/**/test_*.py', ['src/test_a.py', 'src/x/y/test_b.py'], ['src/a.py']],
+    ['tests', ['tests', 'tests/a', 'x/tests/b'], ['tests2/a']],
+    ['a?.md', ['ab.md'], ['abc.md', 'a/.md']],
+  ];
+  for (const [pattern, yes, no] of cases) {
+    const re = guardPattern(pattern);
+    for (const p of yes) assert.ok(re.test(p), pattern + ' should match ' + p);
+    for (const p of no) assert.ok(!re.test(p), pattern + ' should not match ' + p);
+  }
+  assert.equal(guardPattern('/'), null);
+  // "**/" names directories only: no file at the root matches.
+  assert.ok(!guardPattern('**/').test('Makefile') && guardPattern('**/').test('a/b'));
+  assert.ok(guardPattern('logs/**').test('logs/a') && !guardPattern('logs/**').test('logs'), 'logs/** is the inside of logs');
+  assert.ok(guardPattern('/a/b/**').test('a/b/c') && !guardPattern('/a/b/**').test('x/a/b/c'));
+  assert.ok(!guardPattern('docs/*').test('docs/x/b.md') && guardPattern('docs/*', { dirContents: true }).test('docs/x/b.md'));
+  assert.ok(guardPattern('foo**bar').test('x/fooZbar'), 'a ** inside a segment is a *');
+  assert.ok(!guardPattern('foo**bar').test('foo/bar'));
+  // CODEOWNERS reads "[" as a literal; deny rules read a class.
+  assert.ok(guardPattern('/a[b].md').test('a[b].md') && !guardPattern('/a[b].md').test('ab.md'));
+  assert.ok(guardPattern('/a[b-d].md', { classes: true }).test('ac.md') && !guardPattern('/a[!b-d].md', { classes: true }).test('ac.md'));
+  assert.ok(guardPattern('/a[b.md', { classes: true }).test('a[b.md'), 'an unclosed class is a literal');
+  assert.ok(guardPattern('a\\*b').test('a*b') && !guardPattern('a\\*b').test('axb'), 'an escaped * is a literal');
+});
+
+test('guardPattern takes bounded time on a pattern built to make a backtracking matcher stall', () => {
+  const pattern = '/' + Array(30).fill('**/a*a*a*a*a*').join('/') + 'b';
+  const paths = Array.from({ length: 200 }, (_, i) => Array(40).fill('a'.repeat(60)).join('/') + i);
+  const started = performance.now();
+  const re = guardPattern(pattern);
+  for (const p of paths) assert.equal(re.test(p), false);
+  assert.ok(performance.now() - started < 5000, 'took ' + (performance.now() - started) + ' ms');
+});
+
+test('check-integrity: CODEOWNERS counts guarded files per class, the last entry wins, and no pattern or owner is printed', () => {
+  const spec = {
+    '.github/workflows/ci.yml': '', 'tests/a.test.ts': '', 'src/b.spec.ts': '', 'tsconfig.json': '{}',
+    'CODEOWNERS': '# x\n*  @octo/all\n/* @octo/root\n*.ts\n/.github/ @octo/ci # inline\n/tests/ not-an-owner\n',
+  };
+  const c = run({ spec }).by('check-integrity');
+  assert.equal(c.status, 'present');
+  assert.deepEqual(c.evidence, [{
+    kind: 'text', label: 'CODEOWNERS', path: 'CODEOWNERS',
+    note: 'owners for workflows 1 of 1, tests 0 of 2, gate config 2 of 2; a catch-all entry at line 2',
+  }]);
+  assert.doesNotMatch(JSON.stringify(c), /octo/);
+  // .github/CODEOWNERS comes before the root file, as on GitHub.
+  const first = run({ spec: { ...spec, '.github/CODEOWNERS': '/tests/ @octo/t\n' } }).by('check-integrity');
+  assert.equal(first.evidence[0].path, '.github/CODEOWNERS');
+  assert.match(first.evidence[0].note, /^owners for workflows 0 of 1, tests 1 of 2, gate config 0 of 3$/);
+  const emu = run({ spec: { '.github/workflows/ci.yml': '', 'CODEOWNERS': '/.github/ @alice_acme\n' } }).by('check-integrity');
+  assert.equal(emu.status, 'present', 'an Enterprise Managed User owner is valid');
+  const root = run({ spec: { '.github/workflows/ci.yml': '', 'CODEOWNERS': '/* @octo/all\n' } }).by('check-integrity');
+  // /* owns root files only (here the CODEOWNERS file itself), and the note calls it no catch-all.
+  assert.equal(root.evidence[0].note, 'owners for workflows 0 of 1, gate config 1 of 1');
+  const none = run({ spec: { '.github/workflows/ci.yml': '', 'CODEOWNERS': '/docs/ @octo/docs\n' } }).by('check-integrity');
+  assert.equal(none.status, 'absent');
+  assert.deepEqual(none.evidence, []);
+  assert.equal(run({ spec: { 'tests/a.test.ts': '' } }).by('check-integrity').status, 'absent');
+});
+
+test('check-integrity: Claude Code deny rules that stop an edit count, read as Claude Code reads them', () => {
+  const spec = { '.github/workflows/ci.yml': '', 'tests/a.test.ts': '', 'pkg/tests/b.test.ts': '', 'pkg/tests/sample.test.ts': '' };
+  const deny = (rules) => run({ spec: { ...spec, '.claude/settings.json': JSON.stringify({ permissions: { deny: rules, allow: ['Edit'] } }) } }).by('check-integrity');
+  const note = (rules) => deny(rules).evidence[0]?.note ?? 'none';
+  // "dir/**" with one name matches that directory at any depth; "/dir/**" only at the root.
+  assert.equal(note(['Edit(tests/**)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
+  assert.equal(note(['Edit(/tests/**)']), 'edits denied for workflows 0 of 1, tests 1 of 3, gate config 0 of 1');
+  // A Read deny rule also blocks Edit and Write.
+  assert.equal(note(['Read(./tests/**)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
+  // A bare name matches at any depth; a wildcard segment covers the files below the directories it matches.
+  assert.equal(note(['Edit(*.test.ts)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
+  assert.equal(note(['Edit(/.github/*)']), 'edits denied for workflows 1 of 1, tests 0 of 3, gate config 0 of 1');
+  // A "!" rule carves its paths out of the path and ./path rules before it, not out of "/" rules,
+  // and not out of a rule that blocks a directory as a whole.
+  assert.equal(note(['Edit(*.test.ts)', 'Edit(!sample.test.ts)']), 'edits denied for workflows 0 of 1, tests 2 of 3, gate config 0 of 1');
+  assert.equal(note(['Edit(tests/**)', 'Edit(!pkg/tests/sample.test.ts)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
+  assert.equal(note(['Edit(/tests/**)', 'Edit(!a.test.ts)']), 'edits denied for workflows 0 of 1, tests 1 of 3, gate config 0 of 1');
+  // A carve-out stays within its tool: an Edit carve-out leaves a Read rule whole.
+  assert.equal(note(['Read(*.test.ts)', 'Edit(!*.test.ts)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
+  // Deny paths read gitignore character classes.
+  assert.equal(note(['Edit(/tests/*.[jt]s)']), 'edits denied for workflows 0 of 1, tests 1 of 3, gate config 0 of 1');
+  assert.equal(note(['Edit(*.test.[!j]s)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
+  assert.equal(note(['Edit(/pkg/[st]ests/**)']), 'edits denied for workflows 0 of 1, tests 2 of 3, gate config 0 of 1');
+  // A bare Edit denies every edit; Write, MultiEdit and NotebookEdit guard nothing, bare or with a path.
+  assert.equal(note(['Edit']), 'edits denied for workflows 1 of 1, tests 3 of 3, gate config 1 of 1');
+  assert.equal(deny(['Write', 'Write(*)', 'MultiEdit', 'NotebookEdit', 'Write(/.github/workflows/*.yml)', 'MultiEdit(tests/**)']).status, 'absent');
+  assert.equal(deny(['Bash(rm:*)', 'Grep(tests/**)', 'Edit(//etc/**)', 'Edit(~/x/**)', 'Edit(!tests/**)', 42]).status, 'absent');
+  assert.equal(deny([]).status, 'absent');
+});
+
+test('an invalid .claude/settings.json makes agent-hooks and check-integrity unknown, with one warning', () => {
+  const bad = run({ spec: { '.claude/settings.json': '{not json', '.github/workflows/ci.yml': '' } });
+  assert.equal(bad.by('agent-hooks').status, 'unknown');
+  assert.equal(bad.by('check-integrity').status, 'unknown');
+  assert.deepEqual(bad.warnings, ['.claude/settings.json: not valid JSON']);
+  assert.deepEqual(bad.unread, ['.claude/settings.json']);
+});
+
+test('agent-verify: a verify skill or command', () => {
+  assert.equal(run({ spec: { '.claude/commands/verify.md': '' } }).by('agent-verify').status, 'present');
+  assert.equal(run({ spec: { '.claude/commands/qa/verify-ui.md': '' } }).by('agent-verify').status, 'present');
+  assert.equal(run({ spec: { '.claude/skills/verify-app/SKILL.md': '' } }).by('agent-verify').status, 'present');
+  assert.equal(run({ spec: { '.agents/skills/verify/SKILL.md': '' } }).by('agent-verify').status, 'present');
+  assert.equal(run({ spec: { '.claude/commands/deploy.md': '' } }).by('agent-verify').status, 'absent');
+  for (const path of ['.claude/commands/unverified.md', '.claude/skills/verifying-signatures/SKILL.md']) {
+    assert.equal(run({ spec: { [path]: '' } }).by('agent-verify').status, 'absent', path);
+  }
 });

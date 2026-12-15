@@ -73,7 +73,7 @@ test('detector fields have the right types, and the patterns have no g or y flag
           patterns.push(t.section);
         }
       }
-      if (v.probe !== undefined) assert.ok(['pinned-actions', 'claude-hooks'].includes(v.probe), c.id + ': probe');
+      if (v.probe !== undefined) assert.ok(['pinned-actions', 'claude-hooks', 'codeowners-guard', 'claude-deny'].includes(v.probe), c.id + ': probe');
     }
   }
   for (const re of patterns) assert.ok(!re.global && !re.sticky, String(re) + ' has a g or y flag');
@@ -102,9 +102,10 @@ test('the catalogue covers the checks that the contract names', () => {
     'tests', 'e2e', 'snapshot', 'property-based', 'fuzz', 'contract', 'mutation', 'coverage-threshold',
     'model-checking', 'proofs', 'smt', 'contracts', 'runtime-validation', 'simulation', 'record-replay',
     'observability', 'feature-flags', 'ci', 'gate-command', 'lockfile', 'pinned-toolchain', 'pinned-actions',
-    'dev-environment', 'pre-commit', 'evals', 'agent-rules', 'agent-hooks', 'agent-skills', 'review-guide',
+    'dev-environment', 'pre-commit', 'check-integrity', 'evals', 'agent-rules', 'agent-hooks', 'agent-skills', 'agent-verify',
+    'review-guide',
   ]) assert.ok(ids.has(id), id);
-  assert.equal(CHECKS.length, 37);
+  assert.equal(CHECKS.length, 39);
 });
 
 test('baseline checks are the ones named by the contract', () => {
@@ -457,4 +458,21 @@ test('tsconfig detectors ignore comments with state across lines, and keep comme
   assert.deepEqual(hits(['{', '  /* note */ "compilerOptions": { "strict": true }', '}']), [2]);
   assert.deepEqual(hits(['{ "x": "http://a//b /* c", "compilerOptions": { "strict": true } }']), [1]);
   assert.deepEqual(hits(['{ "x": "a\\"//b", "compilerOptions": { "strict": true } }']), [1]);
+});
+
+test('formal methods: checker runs match, and a download or a file name alone does not', () => {
+  const cmds = (id) => CHECKS.find((c) => c.id === id).variants.flatMap((v) => v.commands ?? []);
+  const hit = (id, text) => cmds(id).some((re) => re.test(text));
+  for (const t of ['tlc specs/A.tla', 'run: tlc -workers 4 A', 'cd specs && tlc A', '"model": "tlc A"', './bin/tlc A', 'java -cp tla2tools.jar tlc2.TLC A', 'java -XX:+UseParallelGC -jar lib/tla2tools.jar A.tla', 'apalache-mc check A.tla', 'quint verify a.qnt', 'npx quint run a.qnt', 'quint test a.qnt']) {
+    assert.ok(hit('model-checking', t), t);
+  }
+  for (const t of ['curl -LO https://example.com/tla2tools.jar', 'java -cp tla2tools.jar tlc2.SANY A.tla', 'make tlc', 'quint typecheck a.qnt', 'cat specs/tlc.cfg', 'name: tlc-check']) {
+    assert.ok(!hit('model-checking', t), t);
+  }
+  for (const t of ['@tlc A.tla', '-@java -jar tla2tools.jar A']) assert.ok(hit('model-checking', t), t);
+  assert.ok(!hit('proofs', 'npm i @lake/build'));
+  for (const t of ['lake build', '@lake build', '@coqc A.v', '+dafny verify a.dfy', 'cd proofs && lake exe check', 'uses: leanprover/lean-action@v1', 'lean Cap.lean', 'coqc A.v', 'dafny verify a.dfy']) {
+    assert.ok(hit('proofs', t), t);
+  }
+  for (const t of ['lake update', 'lake exe cache get', 'uses: leanprover/lean-action-fork@v1', 'cat Cap.lean', 'dafny format a.dfy', 'elan install leanprover/lean4']) assert.ok(!hit('proofs', t), t);
 });
