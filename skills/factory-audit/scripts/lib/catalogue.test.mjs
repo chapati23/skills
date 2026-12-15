@@ -463,10 +463,10 @@ test('tsconfig detectors ignore comments with state across lines, and keep comme
 test('formal methods: checker runs match, and a download or a file name alone does not', () => {
   const cmds = (id) => CHECKS.find((c) => c.id === id).variants.flatMap((v) => v.commands ?? []);
   const hit = (id, text) => cmds(id).some((re) => re.test(text));
-  for (const t of ['tlc specs/A.tla', 'java -cp tla2tools.jar tlc2.TLC A', 'java -jar tla2tools.jar A.tla', 'apalache-mc check A.tla', 'quint verify a.qnt', 'npx quint run a.qnt', 'quint test a.qnt']) {
+  for (const t of ['tlc specs/A.tla', 'run: tlc -workers 4 A', 'cd specs && tlc A', '"model": "tlc A"', './bin/tlc A', 'java -cp tla2tools.jar tlc2.TLC A', 'java -XX:+UseParallelGC -jar lib/tla2tools.jar A.tla', 'apalache-mc check A.tla', 'quint verify a.qnt', 'npx quint run a.qnt', 'quint test a.qnt']) {
     assert.ok(hit('model-checking', t), t);
   }
-  for (const t of ['curl -LO https://example.com/tla2tools.jar', 'quint typecheck a.qnt', 'cat specs/tlc.cfg', 'name: tlc-check']) {
+  for (const t of ['curl -LO https://example.com/tla2tools.jar', 'java -cp tla2tools.jar tlc2.SANY A.tla', 'make tlc', 'quint typecheck a.qnt', 'cat specs/tlc.cfg', 'name: tlc-check']) {
     assert.ok(!hit('model-checking', t), t);
   }
   for (const t of ['lake build', 'cd proofs && lake exe check', 'uses: leanprover/lean-action@v1', 'lean Cap.lean', 'coqc A.v', 'dafny verify a.dfy']) {

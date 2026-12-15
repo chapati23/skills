@@ -195,9 +195,10 @@ when the ladder brings it, is the repro rule:
    test.
 3. Fix the code only then.
 
-A model or proof file that no task or workflow line checks reads
-`configured`. A model that nothing runs drifts from the code: wiring it into
-CI comes before a new one.
+A model or proof file with no line that runs a checker the catalogue knows
+reads `configured`. Confirm by reading the workflow and task files. A model
+that nothing runs drifts from the code: wiring it into CI comes before a new
+one.
 
 ### model-checking
 

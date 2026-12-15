@@ -513,8 +513,11 @@ export const CHECKS = [
       {
         label: 'TLA+, Quint or Alloy models', language: 'any', files: [/\.tla$/, /\.qnt$/, /\.als$/],
         commands: [
-          // TLC: the tlc wrapper, the tlc2.TLC class, or java with tla2tools.jar (not a download of it)
-          word('tlc'), /(?<![\w@.-])tlc2\.TLC(?![\w-])/, /(?<![\w@.-])java\s[^\n]*\btla2tools\.jar\b/,
+          // TLC: the tlc wrapper in command position (not "make tlc", a task name that this module
+          // does not follow), the tlc2.TLC class, or "java -jar tla2tools.jar", whose main class is
+          // TLC. Not a download of the jar, and not another class of it such as tlc2.SANY (parser).
+          /(?:^|[;&|({"'`]|\brun:|\b(?:then|do|else|exec|sudo|env|npx))\s*(?:[^\s;&|"'`]*\/)?tlc(?=$|[\s"'`;&|)])/,
+          /(?<![\w@.-])tlc2\.TLC(?![\w.-])/, /(?<![\w@.-])java\s(?:[^\n]*\s)?-jar\s+(?:[^\s;&|]*\/)?tla2tools\.jar(?![\w.-])/,
           /(?<![\w@.-])apalache(?:-mc)?\s+(?:check|simulate)(?![\w-])/,
           /(?<![\w@.-])quint\s+(?:verify|run|test)(?![\w-])/,
         ],
@@ -796,7 +799,7 @@ export const CHECKS = [
     variants: [
       {
         label: 'verify skill or command', language: 'any',
-        files: [/(?:^|\/)\.claude\/(?:skills\/[^/]*verify[^/]*\/SKILL\.md|commands\/[^/]*verify[^/]*\.md)$/i, /^\.agents\/skills\/[^/]*verify[^/]*\/SKILL\.md$/i],
+        files: [/(?:^|\/)\.claude\/(?:skills\/[^/]*verify[^/]*\/SKILL\.md|commands\/(?:[^/]+\/)*[^/]*verify[^/]*\.md)$/i, /^\.agents\/skills\/[^/]*verify[^/]*\/SKILL\.md$/i],
       },
     ],
   },

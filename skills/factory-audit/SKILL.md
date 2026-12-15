@@ -233,8 +233,10 @@ file. `<dir>` is the root of the audited repository.
      route by the class of the bug, and recommend the cheaper rung first
      when it is absent. Their "First step" is the repro rule there. A
      `model-checking` or `proofs` status of `configured` means that no
-     task or workflow line checks the model: recommend wiring it before a
-     new one.
+     line of a pattern the catalogue knows runs the checker. Read the
+     workflow and task files, as in step 2, before you say that nothing
+     checks the model; when nothing does, recommend wiring it before a new
+     one.
 6. Sweep the rules. Read `references/rule-sweep.md` first: it defines a
    rule, the coverage limit, the verdicts, the refutation questions and the
    mechanisms. This step does not change the ranking of step 5.
