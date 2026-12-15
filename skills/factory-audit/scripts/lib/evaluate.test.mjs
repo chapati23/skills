@@ -669,12 +669,24 @@ test('guardPattern follows the CODEOWNERS pattern rules', () => {
     for (const p of no) assert.ok(!re.test(p), pattern + ' should not match ' + p);
   }
   assert.equal(guardPattern('/'), null);
+  assert.ok(guardPattern('foo**bar').test('x/fooZbar'), 'a ** inside a segment is a *');
+  assert.ok(!guardPattern('foo**bar').test('foo/bar'));
+  assert.ok(guardPattern('a\\*b').test('a*b') && !guardPattern('a\\*b').test('axb'), 'an escaped * is a literal');
+});
+
+test('guardPattern takes bounded time on a pattern built to make a backtracking matcher stall', () => {
+  const pattern = '/' + Array(30).fill('**/a*a*a*a*a*').join('/') + 'b';
+  const paths = Array.from({ length: 200 }, (_, i) => Array(40).fill('a'.repeat(60)).join('/') + i);
+  const started = performance.now();
+  const re = guardPattern(pattern);
+  for (const p of paths) assert.equal(re.test(p), false);
+  assert.ok(performance.now() - started < 5000, 'took ' + (performance.now() - started) + ' ms');
 });
 
 test('check-integrity: CODEOWNERS counts guarded files per class, the last entry wins, and no pattern or owner is printed', () => {
   const spec = {
     '.github/workflows/ci.yml': '', 'tests/a.test.ts': '', 'src/b.spec.ts': '', 'tsconfig.json': '{}',
-    'CODEOWNERS': '# x\n*  @octo/all\n*.ts\n/.github/ @octo/ci # inline\n',
+    'CODEOWNERS': '# x\n*  @octo/all\n*.ts\n/.github/ @octo/ci # inline\n/tests/ not-an-owner\n',
   };
   const c = run({ spec }).by('check-integrity');
   assert.equal(c.status, 'present');
@@ -714,6 +726,7 @@ test('an invalid .claude/settings.json makes agent-hooks and check-integrity unk
 
 test('agent-verify: a verify skill or command', () => {
   assert.equal(run({ spec: { '.claude/commands/verify.md': '' } }).by('agent-verify').status, 'present');
+  assert.equal(run({ spec: { '.claude/commands/qa/verify-ui.md': '' } }).by('agent-verify').status, 'present');
   assert.equal(run({ spec: { '.claude/skills/verify-app/SKILL.md': '' } }).by('agent-verify').status, 'present');
   assert.equal(run({ spec: { '.agents/skills/verify/SKILL.md': '' } }).by('agent-verify').status, 'present');
   assert.equal(run({ spec: { '.claude/commands/deploy.md': '' } }).by('agent-verify').status, 'absent');

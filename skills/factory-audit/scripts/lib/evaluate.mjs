@@ -241,8 +241,8 @@ function claudeHooks(ctx) {
 // class; it holds no pattern, owner or rule text.
 
 // The files that judge a change, in three classes. Gate config: the CODEOWNERS file and the agent
-// settings themselves, local actions, the gate script and task files, and lint, type, format,
-// coverage and hook config.
+// settings themselves, local actions, the gate script and the root task files and manifests that
+// define the gate, and lint, type, format, coverage and hook config.
 const GUARD_CLASSES = [
   { name: 'workflows', re: [WORKFLOW_FILE] },
   {
@@ -256,7 +256,7 @@ const GUARD_CLASSES = [
     name: 'gate config',
     re: [
       /^(?:\.github\/|docs\/)?CODEOWNERS$/, /^\.claude\/settings\.json$/, /^\.codex\/hooks\.json$/, ACTION_FILE,
-      /^scripts\/check\.sh$/, /^(?:Makefile|GNUmakefile|[Jj]ustfile|\.?mise\.toml)$/,
+      /^scripts\/check\.sh$/, /^(?:Makefile|GNUmakefile|[Jj]ustfile|\.?mise\.toml|package\.json|pyproject\.toml)$/,
       /(?:^|\/)(?:eslint\.config\.[cm]?[jt]s|\.eslintrc(?:\.[a-z]+)?|biome\.jsonc?|\.oxlintrc\.json|tsconfig[^/]*\.json)$/,
       /(?:^|\/)(?:\.prettierrc[^/]*|prettier\.config\.[cm]?[jt]s|dprint\.jsonc?)$/,
       /(?:^|\/)(?:ruff\.toml|\.ruff\.toml|mypy\.ini|pyrightconfig\.json|\.coveragerc|codecov\.ya?ml|\.shellcheckrc|\.?rustfmt\.toml|\.?clippy\.toml)$/,
@@ -265,12 +265,75 @@ const GUARD_CLASSES = [
   },
 ];
 
-// A CODEOWNERS or permission path pattern as a RegExp over repo-relative paths, with gitignore
-// rules as GitHub applies them to CODEOWNERS: a pattern with a "/" at its start or middle is
-// anchored at the root, otherwise it matches at any depth; "*" stays inside one path segment, "**"
-// crosses segments, "?" is one character. A trailing "/" matches everything below a directory; a
-// last segment without a wildcard matches a file or everything below a directory of that name; a
-// last segment with a wildcard matches files of that directory only ("docs/*").
+// A CODEOWNERS or permission path pattern as a matcher over repo-relative paths ({ test(path) }),
+// with gitignore rules as GitHub applies them to CODEOWNERS: a pattern with a "/" at its start or
+// middle is anchored at the root, otherwise it matches at any depth; "*" and "?" stay inside one
+// path segment, a whole "**" segment matches any number of segments, and "\" escapes a character.
+// A trailing "/" matches everything below a directory; a last segment without a wildcard matches a
+// file or everything below a directory of that name; a last segment with a wildcard matches that
+// path only ("docs/*" matches docs/a.md, not docs/x/b.md). Null for an empty pattern.
+// The patterns come from the audited repository, so the matcher builds no regular expression: a
+// segment is matched with the two-pointer wildcard method and the segments with a table, so the
+// time is bounded by the product of the lengths whatever the pattern holds.
+const ANY_SEGMENTS = Symbol('**');
+
+function segmentTokens(segment) {
+  if (segment === '**') return ANY_SEGMENTS;
+  const tokens = [];
+  for (let i = 0; i < segment.length; i += 1) {
+    const c = segment[i];
+    if (c === '\\' && i + 1 < segment.length) tokens.push({ lit: segment[++i] });
+    else if (c === '*') {
+      if (tokens.at(-1)?.star !== true) tokens.push({ star: true });
+    } else if (c === '?') tokens.push({ one: true });
+    else tokens.push({ lit: c });
+  }
+  return tokens;
+}
+
+// One segment: "*" is any run of characters, "?" one character.
+function wildMatch(tokens, text) {
+  let t = 0;
+  let s = 0;
+  let star = -1;
+  let mark = 0;
+  while (s < text.length) {
+    const tok = tokens[t];
+    if (tok !== undefined && (tok.one || tok.lit === text[s])) {
+      t += 1;
+      s += 1;
+    } else if (tok !== undefined && tok.star) {
+      star = t;
+      mark = s;
+      t += 1;
+    } else if (star !== -1) {
+      t = star + 1;
+      mark += 1;
+      s = mark;
+    } else {
+      return false;
+    }
+  }
+  while (tokens[t]?.star) t += 1;
+  return t === tokens.length;
+}
+
+// The numbers k such that the pattern segments match the first k path segments.
+function prefixMatches(pattern, parts) {
+  // reach[i][k]: the first i pattern segments match the first k path segments.
+  let reach = new Array(parts.length + 1).fill(false);
+  reach[0] = true;
+  for (const seg of pattern) {
+    const next = new Array(parts.length + 1).fill(false);
+    for (let k = 0; k <= parts.length; k += 1) {
+      if (seg === ANY_SEGMENTS) next[k] = reach[k] || (k > 0 && next[k - 1]);
+      else if (k > 0 && reach[k - 1] && wildMatch(seg, parts[k - 1])) next[k] = true;
+    }
+    reach = next;
+  }
+  return reach;
+}
+
 export function guardPattern(pattern) {
   let p = pattern;
   const anchored = p.startsWith('/') || p.slice(0, -1).includes('/');
@@ -278,22 +341,19 @@ export function guardPattern(pattern) {
   const dirOnly = p.endsWith('/');
   p = p.replace(/\/+$/, '');
   if (p === '') return null;
-  let re = '';
-  for (let i = 0; i < p.length; i += 1) {
-    if (p.startsWith('**/', i)) {
-      re += '(?:.*/)?';
-      i += 2;
-    } else if (p.startsWith('**', i)) {
-      re += '.*';
-      i += 1;
-    } else if (p[i] === '*') re += '[^/]*';
-    else if (p[i] === '?') re += '[^/]';
-    else if (p[i] === '\\' && i + 1 < p.length) re += p[++i].replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-    else re += p[i].replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-  }
-  const last = p.slice(p.lastIndexOf('/') + 1);
-  const suffix = dirOnly ? '/.*' : /[*?]/.test(last) ? '' : '(?:/.*)?';
-  return new RegExp('^' + (anchored ? '' : '(?:.*/)?') + re + suffix + '$');
+  const raw = p.split('/').filter((x) => x !== '');
+  const segments = raw.map(segmentTokens);
+  if (!anchored) segments.unshift(ANY_SEGMENTS);
+  const lastWild = /[*?]/.test(raw.at(-1).replace(/\\./g, ''));
+  return {
+    test(path) {
+      const parts = path.split('/');
+      const reach = prefixMatches(segments, parts);
+      if (dirOnly) return reach.slice(0, parts.length).some(Boolean);
+      if (lastWild) return reach[parts.length];
+      return reach.some(Boolean);
+    },
+  };
 }
 
 // The note of a guard: the guarded share of each class that has files, such as
@@ -312,6 +372,8 @@ function guardNote(prefix, isGuarded, ctx) {
 }
 
 const CODEOWNERS_FILES = ['.github/CODEOWNERS', 'CODEOWNERS', 'docs/CODEOWNERS'];
+// An owner: @user, @org/team, or an e-mail address.
+const VALID_OWNER = /^(?:@[A-Za-z0-9-]+(?:\/[A-Za-z0-9._-]+)?|[^@\s]+@[^@\s.]+(?:\.[^@\s.]+)+)$/;
 
 // The CODEOWNERS file that GitHub uses (the first of .github/, the root, docs/). A file is guarded
 // when the last entry whose pattern matches it names at least one owner; an entry without an owner
@@ -327,9 +389,11 @@ function codeownersGuard(ctx) {
     const t = raw.replace(/(?:^|\s)#.*$/, '').trim();
     if (!t) return;
     const [pattern, ...owners] = t.split(/(?<!\\)\s+/);
+    // GitHub skips a line with an invalid owner; a line with no owner takes the ownership away.
+    if (!owners.every((o) => VALID_OWNER.test(o))) return;
     const re = guardPattern(pattern);
     if (re === null) return;
-    const owned = owners.some((o) => o.includes('@'));
+    const owned = owners.length > 0;
     rules.push({ re, owned });
     if (owned && /^\/?\*\*?$/.test(pattern)) catchAll = i + 1;
   });
@@ -359,7 +423,7 @@ function claudeDeny(ctx) {
     if (!m) continue;
     const arg = (m[1] ?? '').trim();
     if (arg === '' || arg === '**' || arg === '/**' || arg === './**') {
-      patterns.push(/^/);
+      patterns.push({ test: () => true });
       continue;
     }
     if (arg.startsWith('//') || arg.startsWith('~')) continue;
