@@ -513,13 +513,15 @@ export const CHECKS = [
       {
         label: 'TLA+, Quint or Alloy models', language: 'any', files: [/\.tla$/, /\.qnt$/, /\.als$/],
         commands: [
+          // A Make recipe may start with "@", "-" or "+", which Make removes before the shell runs
+          // the line, so the patterns of this check accept them; "@" after a word is an npm scope.
           // TLC: the tlc wrapper in command position (not "make tlc", a task name that this module
           // does not follow), the tlc2.TLC class, or "java -jar tla2tools.jar", whose main class is
           // TLC. Not a download of the jar, and not another class of it such as tlc2.SANY (parser).
-          /(?:^|[;&|({"'`]|\brun:|\b(?:then|do|else|exec|sudo|env|npx))\s*(?:[^\s;&|"'`]*\/)?tlc(?=$|[\s"'`;&|)])/,
-          /(?<![\w@.-])tlc2\.TLC(?![\w.-])/, /(?<![\w@.-])java\s(?:[^\n]*\s)?-jar\s+(?:[^\s;&|]*\/)?tla2tools\.jar(?![\w.-])/,
-          /(?<![\w@.-])apalache(?:-mc)?\s+(?:check|simulate)(?![\w-])/,
-          /(?<![\w@.-])quint\s+(?:verify|run|test)(?![\w-])/,
+          /(?:^|[;&|({"'`]|\brun:|\b(?:then|do|else|exec|sudo|env|npx))\s*[@+-]*(?:[^\s;&|"'`]*\/)?tlc(?=$|[\s"'`;&|)])/,
+          /(?<![\w.-]|[\w.]@)tlc2\.TLC(?![\w.-])/, /(?<![\w.-]|[\w.]@)java\s(?:[^\n]*\s)?-jar\s+(?:[^\s;&|]*\/)?tla2tools\.jar(?![\w.-])/,
+          /(?<![\w.-]|[\w.]@)apalache(?:-mc)?\s+(?:check|simulate)(?![\w-])/,
+          /(?<![\w.-]|[\w.]@)quint\s+(?:verify|run|test)(?![\w-])/,
         ],
       },
     ],
@@ -534,9 +536,9 @@ export const CHECKS = [
         label: 'Lean, Coq or Dafny', language: 'any', files: [/(?:^|\/)lakefile\.(?:lean|toml)$/, /\.lean$/, /(?:^|\/)_CoqProject$/, /\.dfy$/],
         commands: [
           // "lake exe cache get" downloads Mathlib build files; it checks nothing
-          /(?<![\w@.-])lake\s+(?:build|test|exe\s+(?!cache(?![\w-]))[\w-]+)(?![\w-])/, /\buses:\s*leanprover\/lean-action(?:@|\s|$)/,
-          /(?<![\w@.-])lean\s+(?:-\S+\s+)*[^\s;&|]+\.lean(?![\w-])/,
-          word('coqc'), /(?<![\w@.-])dafny\s+(?:verify|build|test)(?![\w-])/,
+          /(?<![\w.-]|[\w.]@)lake\s+(?:build|test|exe\s+(?!cache(?![\w-]))[\w-]+)(?![\w-])/, /\buses:\s*leanprover\/lean-action(?:@|\s|$)/,
+          /(?<![\w.-]|[\w.]@)lean\s+(?:-\S+\s+)*[^\s;&|]+\.lean(?![\w-])/,
+          /(?<![\w.-]|[\w.]@)coqc(?![\w-]|\.\w)/, /(?<![\w.-]|[\w.]@)dafny\s+(?:verify|build|test)(?![\w-])/,
         ],
       },
     ],

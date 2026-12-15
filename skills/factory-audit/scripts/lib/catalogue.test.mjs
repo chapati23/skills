@@ -469,7 +469,9 @@ test('formal methods: checker runs match, and a download or a file name alone do
   for (const t of ['curl -LO https://example.com/tla2tools.jar', 'java -cp tla2tools.jar tlc2.SANY A.tla', 'make tlc', 'quint typecheck a.qnt', 'cat specs/tlc.cfg', 'name: tlc-check']) {
     assert.ok(!hit('model-checking', t), t);
   }
-  for (const t of ['lake build', 'cd proofs && lake exe check', 'uses: leanprover/lean-action@v1', 'lean Cap.lean', 'coqc A.v', 'dafny verify a.dfy']) {
+  for (const t of ['@tlc A.tla', '-@java -jar tla2tools.jar A']) assert.ok(hit('model-checking', t), t);
+  assert.ok(!hit('proofs', 'npm i @lake/build'));
+  for (const t of ['lake build', '@lake build', '@coqc A.v', '+dafny verify a.dfy', 'cd proofs && lake exe check', 'uses: leanprover/lean-action@v1', 'lean Cap.lean', 'coqc A.v', 'dafny verify a.dfy']) {
     assert.ok(hit('proofs', t), t);
   }
   for (const t of ['lake update', 'lake exe cache get', 'uses: leanprover/lean-action-fork@v1', 'cat Cap.lean', 'dafny format a.dfy', 'elan install leanprover/lean4']) assert.ok(!hit('proofs', t), t);
