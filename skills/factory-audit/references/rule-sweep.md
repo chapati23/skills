@@ -1,9 +1,10 @@
 # Rule sweep
 
 Step 6 of `SKILL.md` reads the prose rules of the audited repository and
-says which of them a tool could decide. Rules and skills are for what no tool
-can decide. This file defines the terms of that step, the coverage limit, the
-verdicts, the refutation questions and the mechanisms.
+says which of them a tool could decide, and which should go. Rules and skills
+are for what no tool can decide. This file defines the terms of that step,
+the coverage limit, the verdicts, stale and contradictory rules, the
+refutation questions, the mechanisms and the ablation candidates.
 
 ## Rule
 
@@ -73,6 +74,10 @@ Cite a rule at the line of its instruction, not at the line of its heading.
   "existing".
 - `keep`: the rule needs judgment. No script can decide a useful part of
   it.
+- `delete`: the rule should go, not become a check. It names a path,
+  script, command or package script that does not exist in the repository;
+  or it contradicts another rule; or it only repeats a rule whose verdict is
+  `enforced`. The section "Stale and contradictory rules" says how to decide.
 
 `enforced` needs a line that you read in one of these files: a workflow
 file or task-chain file of step 2; a test or checker file that such a chain
@@ -153,6 +158,33 @@ and the permissions of GitHub Actions. Add the note "enforced by a
 repository setting: not read" in its row. List the rule in the table even
 when its verdict is `keep`.
 
+## Stale and contradictory rules
+
+A stale rule costs every agent that reads it, and it teaches the agent to
+distrust the file. Give `delete` only for one of these three reasons, and
+name it in the Mechanism cell:
+
+- **missing**: the rule depends on a path, script, command or package script
+  that does not exist. The `rule_paths` block of the audit lists each line of
+  a rule file where a named repository path or root package script does not
+  exist, as path:line and "missing". Open each listed line. A name that the
+  rule gives only as an example is not stale. A name that a build or a script
+  creates (generated code, build output) is not missing: check the task chain
+  of step 2 before you decide. For a name that the block does not check, such
+  as a Make target or a command of a tool, look for its definition in the
+  files that step 6 may read. When you cannot settle it, keep the other
+  verdict, and add the note "name not found".
+- **contradicts**: the rule and another rule cannot both hold for one change.
+  Cite the other rule at path:line. Mark for `delete` the rule that the
+  checks or the code do not follow. When you cannot tell which, delete
+  neither: list the pair under "Questions".
+- **duplicate**: the rule only repeats another rule whose verdict is
+  `enforced`. Cite that rule. A rule that adds a condition or a reason is
+  not a duplicate.
+
+`delete` is a proposal: no rule is removed. A rule whose effect was measured
+needs a new measurement before its prose goes.
+
 ## Refutation questions
 
 First verdicts are often too strong. In an earlier manual sweep, a second pass
@@ -204,6 +236,28 @@ Mechanism cell.
 
 Mechanisms 6 and 7 work in one agent runtime only.
 
+## Ablation candidates
+
+A rule costs context on every task, and its effect is often a guess. Choose
+one to three rules whose effect is in doubt: a long rule (a list item of more
+than about 60 words, or a section on one topic), or a `keep` rule whose
+reason is weak. Do not choose a rule that an "Incident" line or a
+review-finding class that repeats supports. A rule with the verdict
+`delete` needs no test.
+
+For each, write a test with and without the rule, for the `eval-creator`
+skill:
+
+- Tasks: two to five representative tasks of this repository that the rule
+  bears on, each named in at most 12 words of your own.
+- Arms: the rule files as they are, and the same files without the rule.
+- Metric: one measure that the rule should move, such as a check failure,
+  a review finding of its class, or a rubric score; and the trials per task
+  in each arm (at least three).
+- Decision: the result that keeps the rule, and the result that removes it.
+
+The audit runs no eval.
+
 ## Worked examples
 
 These examples are invented.
@@ -228,3 +282,8 @@ These examples are invented.
   Gap: the size of a migration. Verdict: `partial`. Mechanism:
   `tests/migrations.test.js:14`, existing. Stays in prose: keep migrations
   small.
+- Rule: "Seed the database with `scripts/seed.sh` before the tests." The
+  `rule_paths` block lists the line as a missing path, and no task chain of
+  step 2 creates the file. The tests seed themselves in a setup file.
+  Verdict: `delete`. Mechanism: missing, `rule_paths` line. Stays in prose:
+  nothing.

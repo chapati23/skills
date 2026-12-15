@@ -23,8 +23,9 @@ TypeScript, `"strict": true` in a tsconfig file outside a comment, or an
 `extends` that names `@tsconfig/strictest`. Python, `strict = true` in
 `[tool.mypy]` or `[mypy]`, pyright `typeCheckingMode` `"strict"`, or
 a ty or pyrefly config file or table. Cost: one setting, but an old codebase
-can show many errors at first. When it pays: fix commits for null or undefined values,
-or review findings about wrong or missing types.
+shows many errors at first; each type suppression that the script counts is
+one more to fix. When it pays: fix commits for null or undefined values, or
+review findings about wrong or missing types.
 
 ### codemods
 
@@ -53,8 +54,9 @@ Decides whether a linter runs. Detected: TypeScript, ESLint, Biome
 and action, flake8, pylint. Rust, `cargo clippy`. Shell, ShellCheck and its
 action. Trunk, when `.trunk/trunk.yaml` enables the linter and `trunk
 check` or the trunk-action runs. Cost: fast; a new rule on an old codebase
-needs a fix pass or a baseline. When it pays: review findings of a
-known bug pattern, and shell scripts that CI runs.
+needs a fix pass or a baseline, and each lint suppression that the script
+counts is a violation to fix. When it pays: review findings of a known bug
+pattern, and shell scripts that CI runs.
 
 ### format
 
@@ -73,8 +75,8 @@ eslint-plugin-rulesdir, an `eslint-rules/` directory), ast-grep rules,
 Semgrep rule files, Biome GritQL plugins (`.grit`), Clippy `disallowed-`
 lists, Dylint, and a script under `scripts/` with "lint" in its name. Cost:
 each rule is code to write and test; false alarms cost trust. When it pays: a
-review-finding class that repeats, or an incident whose pattern a parser can
-see.
+review-finding class that repeats, an incident whose pattern a parser can
+see, or a hot file with many suppressions.
 
 ### import-boundaries
 
@@ -200,35 +202,56 @@ reads `configured`. Confirm by reading the workflow and task files. A model
 that nothing runs drifts from the code: wiring it into CI comes before a new
 one.
 
+Skip formal methods for simple CRUD or UI code: a test or a type catches its
+bugs at a lower cost. For a UI flow, a statechart drawn from the user's view
+(the screens, and the events between them) is a review aid next to a
+state-machine model. It is not a check.
+
+The catalogue detects these files and commands. A run gives `in-task` or
+`in-workflow`; a file alone gives `configured`.
+
+- `model-checking`: TLA+ (`.tla`; TLC as `tlc`, `tlc2.TLC` or java with
+  `tla2tools.jar`; Apalache `check` or `simulate`), Quint (`.qnt`; `quint
+  verify`, `run` or `test`), Alloy (`.als`), P (a `.pproj` file with a `.p`
+  file in its directory or below; `p check`), Kani for Rust (a
+  `metadata.kani` table or `cfg(kani)` in Cargo.toml; `cargo kani`, `kani`
+  on a `.rs` file, the Kani action), and CBMC (`cbmc` as a command).
+- `proofs`: Lean (`lakefile`, `.lean`; `lake build`, `exe` or `test`, the
+  lean-action, `lean` on a file), Rocq or Coq (`_RocqProject`,
+  `_CoqProject`; `rocq compile`, `coqc`), Dafny (`.dfy`; `dafny verify`,
+  `build` or `test`), Isabelle (a `ROOT` file with a `.thy` file in its
+  directory or below; `isabelle build`), and Verus for Rust (the `vstd`
+  crate; `cargo verus`, `verus` on a `.rs` file).
+
+A `.p` file, a `ROOT` file and a `.thy` file alone count for nothing: the
+names are too common.
+
 ### model-checking
 
-Decides whether a model of a design is checked in every reachable order of
-events. Detected: TLA+ (`.tla`), Quint (`.qnt`) and Alloy (`.als`) files
-give `configured`. TLC (`tlc`, `tlc2.TLC`, java with `tla2tools.jar`),
-Apalache `check` or `simulate`, and `quint verify`, `run` or `test` give
-`in-task` or `in-workflow`. Cost: an agent writes the model; keeping it in
-step with the code and reading its rules stay. When it pays: fix commits or
-incidents about cancel, restart, retry, pause, timeout, stale or lost saves,
-races or sync.
+Decides whether a model of a design, or bounded code, is checked in every
+reachable order of events. Detected: TLA+, Quint, Alloy and P models, Kani
+and CBMC; the list above names the files and commands. Cost: an agent writes
+the model; keeping it in step with the code and reading its rules stay. When
+it pays: fix commits or incidents about cancel, restart, retry, pause,
+timeout, stale or lost saves, races or sync. Not for simple CRUD or UI code.
 
 ### proofs
 
 Decides whether a machine proves a claim about the code for every input.
-Detected: Lean (`lakefile`, `.lean`), Coq (`_CoqProject`) and Dafny
-(`.dfy`) files give `configured`. `lake build`, `exe` or `test`, the
-lean-action, `lean` on a file, `coqc`, and `dafny verify`, `build` or
-`test` give `in-task` or `in-workflow`. Cost: an agent writes the proof;
-keeping it in step with the code and reading its statements stay. When it
-pays: a costly bug in a bound or arithmetic rule, such as a cap, limit,
-refund or balance.
+Detected: Lean, Rocq (Coq), Dafny, Isabelle and Verus; the list above names
+the files and commands. Cost: an agent writes the proof; keeping it in step
+with the code and reading its statements stay. When it pays: a costly bug in
+a bound or arithmetic rule, such as a cap, limit, refund or balance. Not for
+simple CRUD or UI code.
 
 ### smt
 
 Decides whether a solver checks constraints that have too many cases to list
-by hand. Detected: z3-solver (npm and PyPI), the z3 crate, pysmt, cvc5. Cost:
-encoding the problem, and solver run times that are hard to predict. When it
-pays: permission policies, configuration rules or schedules with fix commits
-for a missed case.
+by hand. Detected: z3-solver (npm and PyPI), the z3 crate, pysmt, cvc5.
+Kani, CBMC and Verus call a solver themselves; they count under
+`model-checking` and `proofs`. Cost: encoding the problem, and solver run
+times that are hard to predict. When it pays: permission policies,
+configuration rules or schedules with fix commits for a missed case.
 
 ### contracts
 
@@ -398,12 +421,14 @@ agents repeat and do differently each time.
 
 ### agent-verify
 
-Decides whether an agent can start the app and reach a given state, to see
-its own change work. Detected: a skill or command with the word "verify" in
-its name under `.claude/skills/`, `.claude/commands/` or `.agents/skills/`. It works
-best with seeded randomness, a clock that a test can step, and a headless
-mode. Cost: the skill and these seams must follow the app. When it pays:
-fix commits for bugs found by hand, and UI regressions.
+Decides whether an agent can run the app to a given state and see its change
+work. Detected: a skill or command with "verify" in its name under
+`.claude/skills/`, `.claude/commands/` or `.agents/skills/`.
+Cost: seams that follow the app (seeded randomness, a steppable clock, a
+headless mode), and proof that fits the domain: video or screenshots and a
+trace for UI, golden input/output fixtures for a pipeline or compiler, a
+telemetry query for a service. When it pays: fix commits for bugs found by
+hand, and UI regressions.
 
 ### review-guide
 

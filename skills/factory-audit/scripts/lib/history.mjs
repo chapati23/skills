@@ -39,7 +39,7 @@ import { runGit } from '../../../ci-setup/scripts/lib/signals.mjs';
 import { readCapped } from './read.mjs';
 
 const HOT_FILES = 10;
-const REVIEW_GUIDES = ['docs/review.md', 'REVIEW.md', 'docs/REVIEW.md'];
+export const REVIEW_GUIDES = ['docs/review.md', 'REVIEW.md', 'docs/REVIEW.md'];
 const REVERT_SUBJECT = [/^Revert "/, /^revert(\(.*\))?!?:/i];
 const FIX_SUBJECT = [/^(fix|hotfix|bugfix)(\(.*\))?!?:/i, /^fix(es|ed)?\b/i];
 

@@ -246,8 +246,10 @@ test('formal: a model that a workflow checks, a proof that a task builds, guards
 
 test('the report has the contract shape, in group and catalogue order', () => {
   const r = fixtureReport('ts-wired');
-  assert.deepEqual(Object.keys(r), ['schema', 'tool', 'repo', 'languages', 'workflows', 'other_ci', 'coverage', 'summary', 'groups', 'gaps', 'history']);
-  assert.equal(r.schema, 2);
+  assert.deepEqual(Object.keys(r), [
+    'schema', 'tool', 'repo', 'languages', 'workflows', 'other_ci', 'coverage', 'summary', 'groups', 'gaps', 'history', 'suppressions', 'rule_paths',
+  ]);
+  assert.equal(r.schema, 3);
   assert.equal(r.tool, 'factory-audit');
   assert.deepEqual(r.groups.map((g) => g.id), GROUPS.map((g) => g.id));
   assert.deepEqual(allChecks(r).map((c) => c.id), CHECKS.map((c) => c.id));
@@ -595,7 +597,7 @@ test('CLI: --format md prints a Markdown table, and json is the default', () => 
   const json = run(['--repo-dir', dir, '--no-history']);
   const viaFlag = run(['--repo-dir', dir, '--no-history', '--json']);
   assert.equal(json.stdout, viaFlag.stdout);
-  assert.equal(JSON.parse(json.stdout).schema, 2);
+  assert.equal(JSON.parse(json.stdout).schema, 3);
 });
 
 test('CLI: the script writes no file anywhere: the working directory is unchanged', () => {
@@ -779,6 +781,40 @@ test('a path in history.hot_files passes cleanText: no control, ANSI or format c
   assert.doesNotMatch(JSON.stringify(report), /u001b|[\u{202e}]/iu);
   const md = run(['--repo-dir', dir, '--format', 'md']).stdout;
   assert.doesNotMatch(md, /[\x1b\u{202e}]/u);
+});
+
+test('suppressions: the report counts them per kind and file, and joins them with the hot files of fix commits', () => {
+  const dir = copyFixture('suppressions');
+  git(dir, 'init', '-q', '-b', 'main');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'feat: init');
+  writeFileSync(join(dir, 'src', 'a.ts'), readFileSync(join(dir, 'src', 'a.ts'), 'utf8') + 'export const more = 1;\n');
+  git(dir, 'add', '-A');
+  git(dir, 'commit', '-q', '-m', 'fix: the helper');
+  const r = audit({ repoDir: dir });
+  assert.equal(r.suppressions.total, 15);
+  assert.equal(r.suppressions.complete, true);
+  assert.deepEqual(r.suppressions.hot_overlap, [{ path: 'src/a.ts', fix_commits: 1, suppressions: 6 }]);
+  assert.ok(!r.coverage.not_read.some((l) => l.startsWith('suppression comments')));
+  assert.deepEqual(r.rule_paths.missing.map((m) => [m.path, m.line, m.kind]), [['AGENTS.md', 4, 'package script'], ['AGENTS.md', 6, 'path'], ['AGENTS.md', 6, 'path']]);
+  const md = run(['--repo-dir', dir, '--format', 'md']);
+  assert.equal(md.status, 0, md.stderr);
+  assert.match(md.stdout, /\n## Suppressions\n\n15 suppression comments in 5 of 5 source files scanned \(lint 10, types 5\)\.\n/);
+  assert.match(md.stdout, /\| `src\/a\.ts` \| 6 \| eslint-disable 2, biome-ignore 1, oxlint-disable 1, ts-expect-error 1, and 1 more kinds \|/);
+  assert.match(md.stdout, /Hot files with suppressions:\n\n\| File \| Fix commits \| Suppressions \|\n\| --- \| --- \| --- \|\n\| `src\/a\.ts` \| 1 \| 6 \|/);
+  assert.match(md.stdout, /\n## Names in rule files\n\n7 paths and package scripts named in 1 rule files checked; 3 missing\.\n\n- `AGENTS\.md:4`: package script missing\n/);
+  assert.doesNotMatch(md.stdout, /no-console|lint:all|gate\.sh/);
+});
+
+test('suppressions: a source file that is too large makes the count incomplete, without a change to the exit code', () => {
+  const dir = tree({ 'package.json': '{}', 'src/a.ts': '/' + '/ @ts-ignore\n', 'src/big.js': 'x'.repeat(300000) });
+  const r = audit({ repoDir: dir, history: false });
+  assert.equal(r.suppressions.complete, false);
+  assert.equal(r.suppressions.hot_overlap, null);
+  assert.ok(r.coverage.not_read.includes('suppression comments in some source files: 1 too large (the counts are a floor)'), r.coverage.not_read.join('\n'));
+  assert.deepEqual(r.repo.unread, []);
+  const out = mainOut(['--repo-dir', dir, '--no-history']);
+  assert.equal(out.code, 0);
 });
 
 function statusOf(report, id) {

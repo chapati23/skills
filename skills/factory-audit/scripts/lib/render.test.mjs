@@ -9,7 +9,7 @@ const check = (over) => ({
 
 function report(over = {}) {
   return {
-    schema: 2, tool: 'factory-audit',
+    schema: 3, tool: 'factory-audit',
     repo: { files_scanned: 12, source: 'walk', truncated: false, unread: [] },
     languages: ['typescript'],
     workflows: [],

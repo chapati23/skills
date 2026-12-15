@@ -37,7 +37,17 @@
 //
 // The file list comes from listFiles in ci-setup/scripts/lib/signals.mjs, sorted by code unit.
 // The report has no timestamp, no absolute path and no line of text from the audited repository,
-// so the same tree gives the same bytes. Paths in the report pass cleanText.
+// so the same tree gives the same bytes, except when the suppression count meets its time limit.
+// Paths in the report pass cleanText.
+//
+// suppressions counts the comments that silence a linter, a type checker or the compiler, per file
+// and per kind, and the overlap with history.hot_files (lib/suppressions.mjs). It reads at most
+// 20000 source files within 20 seconds. A file that it could not scan makes the block incomplete
+// and adds a "Not read" line; it does not change a check status or the exit code.
+// rule_paths lists the lines of the rule files where a named repository path or package script
+// does not exist (lib/rule-paths.mjs): the rule file and line only, never the name. It checks
+// the rule files that the agent-rules evidence lists (at most ten) and the review guide;
+// files_omitted counts the rule files beyond that limit.
 //
 // repo.github is OWNER/REPO of the "origin" remote when its URL (the first one, which git fetches
 // from, when it has several) is a github.com URL and the
@@ -52,9 +62,11 @@ import { SKIP_DIRS, listFiles, runGit } from '../../ci-setup/scripts/lib/signals
 import { GROUPS, IGNORED_TEXT, LANGUAGES, isIgnoredPath } from './lib/catalogue.mjs';
 import { collectDeps } from './lib/deps.mjs';
 import { STATUSES, baselineGaps, cleanText, evaluate } from './lib/evaluate.mjs';
-import { readHistory, reviewGuide } from './lib/history.mjs';
+import { REVIEW_GUIDES, readHistory, reviewGuide } from './lib/history.mjs';
 import { renderMarkdown } from './lib/render.mjs';
+import { checkRulePaths } from './lib/rule-paths.mjs';
 import { collectSources } from './lib/sources.mjs';
+import { countSuppressions } from './lib/suppressions.mjs';
 
 export const EXIT = { OK: 0, FAIL: 1, USAGE: 2, NO_DIR: 3 };
 export const DEFAULT_MAX_COMMITS = 2000;
@@ -157,7 +169,7 @@ function historySection(root, files, { maxCommits, history }) {
 
 // The report for a file listing: { files, truncated, source, limit }. Exported so that a test can
 // pass the same files in another order.
-export function buildReport({ root, tree, maxCommits = DEFAULT_MAX_COMMITS, history = true }) {
+export function buildReport({ root, tree, maxCommits = DEFAULT_MAX_COMMITS, history = true, suppressionOptions = {} }) {
   const files = [...tree.files].sort(byCode).filter(isProjectPath);
   const languages = detectLanguages(files);
   const sources = collectSources(root, files);
@@ -165,21 +177,67 @@ export function buildReport({ root, tree, maxCommits = DEFAULT_MAX_COMMITS, hist
   const warnings = [...sources.warnings, ...deps.warnings];
   const unread = [];
   const checks = evaluate({ root, files, languages, sources, deps, truncated: tree.truncated, warnings, unread });
+  const historyBlock = historySection(root, files, { maxCommits, history });
+  const suppressions = suppressionSection(root, files, { hotFiles: history ? historyBlock.hot_files : null, truncated: tree.truncated, ...suppressionOptions });
+  const notReadLines = notRead({ sources, tree, ignored: tree.files.length - files.length });
+  if (!suppressions.complete) notReadLines.push(suppressionGap(suppressions, tree));
+  const rulePaths = rulePathSection(root, files, checks);
+  if (rulePaths.not_read.some((n) => /time limit/.test(n.reason))) notReadLines.push('names in rule files after the time limit of the rule-path check');
   return {
-    schema: 2,
+    schema: 3,
     tool: 'factory-audit',
     repo: { files_scanned: tree.files.length, source: tree.source, truncated: tree.truncated, unread: unread.map((p) => cleanText(p)), github: githubRepo(root) },
     languages,
     workflows: sources.workflows.map((w) => ({ path: cleanText(w.path), events: w.events })),
     other_ci: sources.other_ci.map((p) => cleanText(p)),
     coverage: {
-      not_read: notRead({ sources, tree, ignored: tree.files.length - files.length }),
+      not_read: notReadLines,
       warnings: unique(warnings.map((w) => cleanText(w))),
     },
     summary: summarize(checks),
     groups: GROUPS.map((g) => ({ id: g.id, title: g.title, checks: checks.filter((c) => c.group === g.id) })),
     gaps: baselineGaps(checks),
-    history: historySection(root, files, { maxCommits, history }),
+    history: historyBlock,
+    suppressions,
+    rule_paths: rulePaths,
+  };
+}
+
+// The suppression comments of the source files (lib/suppressions.mjs). Paths pass cleanText.
+function suppressionSection(root, files, options) {
+  const s = countSuppressions(root, files, options);
+  return {
+    ...s,
+    top_files: s.top_files.map((f) => ({ ...f, path: cleanText(f.path) })),
+    hot_overlap: s.hot_overlap === null ? null : s.hot_overlap.map((f) => ({ ...f, path: cleanText(f.path) })),
+  };
+}
+
+// The "Not read" line of a suppression count that did not cover every source file.
+function suppressionGap(s, tree) {
+  const n = s.not_scanned;
+  const parts = [];
+  if (n.too_large > 0) parts.push(n.too_large + ' too large');
+  if (n.unreadable > 0) parts.push(n.unreadable + ' unreadable');
+  if (n.over_limit > 0) parts.push(n.over_limit + ' over the limit of source files');
+  if (n.after_deadline > 0) parts.push(n.after_deadline + ' after the time limit');
+  if (tree.truncated) parts.push('files beyond the scan limit');
+  return 'suppression comments in some source files: ' + parts.join(', ') + ' (the counts are a floor)';
+}
+
+// The rule files of the agent-rules check (its evidence files, nearest the root first), then the
+// review guide, checked for names that do not exist (lib/rule-paths.mjs).
+function rulePathSection(root, files, checks) {
+  const rules = checks.find((c) => c.id === 'agent-rules');
+  const ruleFiles = (rules?.evidence ?? []).filter((e) => e.kind === 'file').map((e) => e.path).filter((p) => files.includes(p));
+  const guide = REVIEW_GUIDES.find((p) => files.includes(p));
+  const r = checkRulePaths(root, guide === undefined ? ruleFiles : [...ruleFiles, guide], files);
+  return {
+    ...r,
+    // Rule files that the agent-rules evidence did not list (its limit), and so were not checked.
+    files_omitted: rules?.evidence_omitted ?? 0,
+    missing: r.missing.map((m) => ({ ...m, path: cleanText(m.path) })),
+    not_read: r.not_read.map((m) => ({ path: cleanText(m.path), reason: cleanText(m.reason) })),
   };
 }
 

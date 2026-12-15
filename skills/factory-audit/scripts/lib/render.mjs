@@ -121,6 +121,45 @@ function guideLines(guide) {
   return ['Review guide ' + code(guide.path) + ', bullets per class: ' + (shown || 'no class tags') + more + '.', ''];
 }
 
+const KIND_LIMIT = 4;
+
+function kindsText(kinds) {
+  const list = Object.entries(kinds).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  const shown = list.slice(0, KIND_LIMIT).map(([k, n]) => plain(k) + ' ' + n);
+  return shown.join(', ') + (list.length > KIND_LIMIT ? ', and ' + (list.length - KIND_LIMIT) + ' more kinds' : '');
+}
+
+function suppressionLines(s) {
+  if (!s) return [];
+  const lines = [s.total + ' suppression comments in ' + s.files_with_suppressions + ' of ' + s.files_scanned + ' source files scanned'
+    + ' (lint ' + s.by_category.lint + ', types ' + s.by_category.types + ')' + (s.complete ? '.' : '; incomplete, so the counts are a floor.'), ''];
+  if (s.total === 0) return lines;
+  lines.push('By kind: ' + s.by_kind.map((k) => plain(k.kind) + ' ' + k.count).join(', ') + '.', '');
+  lines.push('| File | Suppressions | Kinds |', '| --- | --- | --- |');
+  for (const f of s.top_files) lines.push('| ' + code(f.path) + ' | ' + f.total + ' | ' + kindsText(f.kinds) + ' |');
+  lines.push('');
+  if (s.hot_overlap === null) lines.push('Hot files: history not read.', '');
+  else if (s.hot_overlap.length === 0) lines.push('No hot file of the history has a suppression.', '');
+  else {
+    lines.push('Hot files with suppressions:', '', '| File | Fix commits | Suppressions |', '| --- | --- | --- |');
+    for (const f of s.hot_overlap) lines.push('| ' + code(f.path) + ' | ' + f.fix_commits + ' | ' + f.suppressions + ' |');
+    lines.push('');
+  }
+  return lines;
+}
+
+function rulePathLines(r) {
+  if (!r) return [];
+  const lines = [r.names_checked + ' paths and package scripts named in ' + r.files_checked + ' rule files checked; '
+    + (r.missing.length + r.missing_omitted) + ' missing'
+    + (r.files_omitted > 0 ? '; ' + r.files_omitted + ' more rule files not checked (the agent-rules evidence limit)' : '') + '.', ''];
+  for (const m of r.missing) lines.push('- ' + code(m.path + ':' + m.line) + ': ' + plain(m.kind) + ' missing');
+  if (r.missing_omitted > 0) lines.push('- and ' + r.missing_omitted + ' more');
+  for (const n of r.not_read) lines.push('- ' + code(n.path) + ': not read (' + plain(n.reason) + ')');
+  if (r.missing.length > 0 || r.not_read.length > 0) lines.push('');
+  return lines;
+}
+
 export function renderMarkdown(report) {
   const s = report.summary;
   const unread = report.repo.unread ?? [];
@@ -138,5 +177,7 @@ export function renderMarkdown(report) {
   for (const group of report.groups) out.push(...groupTable(group));
   out.push('## Baseline checks to confirm', '', ...gapLines(report.gaps));
   out.push('## History', '', ...historyLines(report.history));
+  if (report.suppressions) out.push('## Suppressions', '', ...suppressionLines(report.suppressions));
+  if (report.rule_paths) out.push('## Names in rule files', '', ...rulePathLines(report.rule_paths));
   return out.join('\n').replace(/\n+$/, '') + '\n';
 }

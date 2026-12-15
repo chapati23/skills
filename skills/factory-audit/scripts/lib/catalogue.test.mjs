@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { CHECKS, DEP_ECOSYSTEMS, GROUPS, IGNORED_DIRS, LANGUAGES, isIgnoredPath, matchTextLines } from './catalogue.mjs';
 
 const GROUP_ORDER = ['codebase-shape', 'static-analysis', 'testing', 'formal-methods', 'runtime', 'feedback-loop', 'agent-judgment'];
-const DETECTORS = ['deps', 'files', 'commands', 'text', 'probe', 'trunk'];
+const DETECTORS = ['deps', 'files', 'pairs', 'commands', 'text', 'probe', 'trunk'];
 
 test('GROUPS are the seven groups in order', () => {
   assert.deepEqual(GROUPS.map((g) => g.id), GROUP_ORDER);
@@ -72,6 +72,10 @@ test('detector fields have the right types, and the patterns have no g or y flag
           assert.ok(t.section instanceof RegExp, c.id + ': section');
           patterns.push(t.section);
         }
+      }
+      for (const pair of v.pairs ?? []) {
+        assert.ok(pair.file instanceof RegExp && pair.with instanceof RegExp, c.id + ': pairs detector');
+        patterns.push(pair.file, pair.with);
       }
       if (v.probe !== undefined) assert.ok(['pinned-actions', 'claude-hooks', 'codeowners-guard', 'claude-deny'].includes(v.probe), c.id + ': probe');
     }
@@ -475,4 +479,36 @@ test('formal methods: checker runs match, and a download or a file name alone do
     assert.ok(hit('proofs', t), t);
   }
   for (const t of ['lake update', 'lake exe cache get', 'uses: leanprover/lean-action-fork@v1', 'cat Cap.lean', 'dafny format a.dfy', 'elan install leanprover/lean4']) assert.ok(!hit('proofs', t), t);
+});
+
+test('formal methods: P, Kani, CBMC, Rocq, Isabelle and Verus runs match; a path or another subcommand does not', () => {
+  const cmds = (id) => CHECKS.find((c) => c.id === id).variants.flatMap((v) => v.commands ?? []);
+  const hit = (id, text) => cmds(id).some((re) => re.test(text));
+  for (const t of ['p check', 'run: p check -tc tcSingleClient', 'cd model && p check', 'cargo kani', 'cargo +nightly kani --harness h', 'kani src/lib.rs', 'uses: model-checking/kani-github-action@v1', 'cbmc main.c --bounds-check', 'cd proofs && cbmc harness.c']) {
+    assert.ok(hit('model-checking', t), t);
+  }
+  for (const t of ['p compile', 'cd proofs/cbmc', 'cat cbmc.log', 'make cbmc', 'rm -rf p check', 'kani-version', 'echo kani']) {
+    assert.ok(!hit('model-checking', t), t);
+  }
+  for (const t of ['rocq compile A.v', 'rocq c A.v', 'isabelle build -D .', 'cargo verus verify', 'verus src/main.rs']) assert.ok(hit('proofs', t), t);
+  for (const t of ['rocq makefile -f _RocqProject', 'isabelle jedit', 'verus --version', 'cat ROOT']) assert.ok(!hit('proofs', t), t);
+});
+
+test('formal methods: a Kani table or cfg in Cargo.toml counts; a .p, ROOT or .thy file alone has no file detector', () => {
+  const kani = CHECKS.find((c) => c.id === 'model-checking').variants.find((v) => v.label === 'Kani');
+  const hits = (lines) => kani.text.flatMap((d) => matchTextLines(d, lines));
+  assert.deepEqual(hits(['[package]', 'name = "x"', '[package.metadata.kani]', 'flags = {}']), [3]);
+  assert.deepEqual(hits(['[lints.rust]', "unexpected_cfgs = { level = 'warn', check-cfg = ['cfg(kani)'] }"]), [2]);
+  assert.deepEqual(hits(['[dependencies]', 'kanidm = "1"']), []);
+  const files = CHECKS.filter((c) => c.group === 'formal-methods').flatMap((c) => c.variants.flatMap((v) => v.files ?? []));
+  for (const path of ['src/main.p', 'ROOT', 'thy/A.thy', 'docs/ROOT']) assert.ok(!files.some((re) => re.test(path)), path);
+  for (const path of ['_RocqProject', 'theories/_CoqProject']) assert.ok(files.some((re) => re.test(path)), path);
+});
+
+test('formal methods: a Make recipe prefix before a new formal tool still counts', () => {
+  const cmds = (id) => CHECKS.find((c) => c.id === id).variants.flatMap((v) => v.commands ?? []);
+  const hit = (id, text) => cmds(id).some((re) => re.test(text));
+  for (const t of ['@p check', '-cbmc main.c', '@kani src/lib.rs']) assert.ok(hit('model-checking', t), t);
+  for (const t of ['@rocq compile A.v', '@isabelle build -D .', '@verus src/main.rs']) assert.ok(hit('proofs', t), t);
+  assert.ok(!hit('proofs', 'npx @x.y@rocq compile'), 'a word before "@"');
 });

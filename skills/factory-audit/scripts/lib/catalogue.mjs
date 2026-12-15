@@ -28,6 +28,10 @@
 //               .trunk/trunk.yaml) that give this check, and the command patterns that run Trunk.
 //               A match counts as configured; commands that match on a workflow line make it
 //               in-workflow, and on a task line in-task.
+//     pairs     [{ file, with }]: a path that matches "file" counts only when a path in its
+//               directory or below matches "with", for a file name or extension that is too common
+//               to count alone (a P project file with its .p files, an Isabelle ROOT with its .thy
+//               files). The evidence is the "file" path.
 //     probe     the name of a function in evaluate.mjs for a check that no pattern can express
 //     countLines  true: the evidence of the variant's files carries each file's line count
 // A 'typescript' variant also covers JavaScript. A variant of a language that the repository does
@@ -155,6 +159,13 @@ const word = (source) => new RegExp('(?<![\\w@.-])(?:' + source + ')(?![\\w-]|\\
 // "cargo [+toolchain] <source>"; the source ends at a word boundary.
 const CARGO = 'cargo(?:\\s+\\+[\\w.-]+)?';
 const cargo = (source) => new RegExp('(?<![\\w@.-])' + CARGO + '\\s+(?:' + source + ')(?![\\w-])');
+
+// A tool name in command position: at the start of a command, after a separator or one of the
+// words then, do, else, exec, sudo, env or npx, after an optional Make recipe prefix (@, -, +), with
+// an optional directory. Not a task name after
+// "make", and not a directory part such as "proofs/cbmc/". "source" is a regular expression source.
+const atCommand = (source) => new RegExp('(?:^|[;&|({"\'`]|\\brun:|\\b(?:then|do|else|exec|sudo|env|npx))\\s*[@+-]*(?:[^\\s;&|"\'`]*\\/)?(?:'
+  + source + ')(?=$|[\\s"\'`;&|)])');
 
 // Trunk (trunk.io) runs the linters that .trunk/trunk.yaml enables. "trunk check" runs linters and
 // formatters; "trunk fmt" runs formatters only.
@@ -518,12 +529,28 @@ export const CHECKS = [
           // TLC: the tlc wrapper in command position (not "make tlc", a task name that this module
           // does not follow), the tlc2.TLC class, or "java -jar tla2tools.jar", whose main class is
           // TLC. Not a download of the jar, and not another class of it such as tlc2.SANY (parser).
-          /(?:^|[;&|({"'`]|\brun:|\b(?:then|do|else|exec|sudo|env|npx))\s*[@+-]*(?:[^\s;&|"'`]*\/)?tlc(?=$|[\s"'`;&|)])/,
+          atCommand('tlc'),
           /(?<![\w.-]|[\w.]@)tlc2\.TLC(?![\w.-])/, /(?<![\w.-]|[\w.]@)java\s(?:[^\n]*\s)?-jar\s+(?:[^\s;&|]*\/)?tla2tools\.jar(?![\w.-])/,
           /(?<![\w.-]|[\w.]@)apalache(?:-mc)?\s+(?:check|simulate)(?![\w-])/,
           /(?<![\w.-]|[\w.]@)quint\s+(?:verify|run|test)(?![\w-])/,
         ],
       },
+      {
+        // ".p" alone is too common (Pascal, Prolog, gnuplot), so a P model counts only as a P
+        // project file with a .p file in its directory or below. "p check" runs the checker;
+        // "p compile" only compiles.
+        label: 'P models', language: 'any', pairs: [{ file: /(?:^|\/)[^/]+\.pproj$/, with: /\.p$/ }],
+        commands: [atCommand('p\\s+check')],
+      },
+      {
+        // Kani, a bounded model checker for Rust: its metadata table or the kani cfg in
+        // Cargo.toml, "cargo kani", "kani <file>.rs", or the Kani action
+        label: 'Kani', language: 'rust',
+        text: [{ file: /(?:^|\/)Cargo\.toml$/, match: /^\s*\[(?:package|workspace)\.metadata\.kani\b|cfg\(kani\)/ }],
+        commands: [cargo('kani'), /(?<![\w.-]|[\w.]@)kani\s+(?:-\S+\s+)*[^\s;&|]+\.rs(?![\w-])/, /\buses:\s*model-checking\/kani-github-action\b/],
+      },
+      // CBMC, a bounded model checker for C and C++, in command position (not a "cbmc/" path)
+      { label: 'CBMC', language: 'any', commands: [atCommand('cbmc')] },
     ],
   },
   {
@@ -533,13 +560,26 @@ export const CHECKS = [
     languages: ['any'],
     variants: [
       {
-        label: 'Lean, Coq or Dafny', language: 'any', files: [/(?:^|\/)lakefile\.(?:lean|toml)$/, /\.lean$/, /(?:^|\/)_CoqProject$/, /\.dfy$/],
+        label: 'Lean, Rocq (Coq) or Dafny', language: 'any',
+        files: [/(?:^|\/)lakefile\.(?:lean|toml)$/, /\.lean$/, /(?:^|\/)_(?:Coq|Rocq)Project$/, /\.dfy$/],
         commands: [
           // "lake exe cache get" downloads Mathlib build files; it checks nothing
           /(?<![\w.-]|[\w.]@)lake\s+(?:build|test|exe\s+(?!cache(?![\w-]))[\w-]+)(?![\w-])/, /\buses:\s*leanprover\/lean-action(?:@|\s|$)/,
           /(?<![\w.-]|[\w.]@)lean\s+(?:-\S+\s+)*[^\s;&|]+\.lean(?![\w-])/,
-          /(?<![\w.-]|[\w.]@)coqc(?![\w-]|\.\w)/, /(?<![\w.-]|[\w.]@)dafny\s+(?:verify|build|test)(?![\w-])/,
+          // "rocq compile" (short "rocq c") checks a file; "rocq makefile" only writes a Makefile
+          /(?<![\w.-]|[\w.]@)coqc(?![\w-]|\.\w)/, /(?<![\w.-]|[\w.]@)rocq\s+(?:compile|c)(?![\w-])/, /(?<![\w.-]|[\w.]@)dafny\s+(?:verify|build|test)(?![\w-])/,
         ],
+      },
+      {
+        // "ROOT" is a common file name, so an Isabelle session counts only as a ROOT file with a
+        // .thy theory in its directory or below
+        label: 'Isabelle', language: 'any', pairs: [{ file: /(?:^|\/)ROOT$/, with: /\.thy$/ }],
+        commands: [/(?<![\w.-]|[\w.]@)isabelle\s+build(?![\w-])/],
+      },
+      {
+        // Verus proves Rust code: the vstd crate, "cargo verus", or "verus <file>.rs"
+        label: 'Verus', language: 'rust', deps: ['vstd'],
+        commands: [cargo('verus'), /(?<![\w.-]|[\w.]@)verus\s+(?:-\S+\s+)*[^\s;&|]+\.rs(?![\w-])/],
       },
     ],
   },

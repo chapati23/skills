@@ -1,0 +1,5 @@
+{
+  "name": "suppressions-fixture",
+  "private": true,
+  "scripts": { "check": "eslint ." }
+}
