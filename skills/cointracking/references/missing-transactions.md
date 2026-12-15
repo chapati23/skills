@@ -88,7 +88,8 @@ Before any explorer work, scan the neighbouring rows in the filtered list. If Co
 connected, search the time window for both assets and wallets; `references/mcp.md` covers setup
 and result coverage. When MCP is unavailable or the lookup is incomplete, use the transaction
 export or **Erweiterte Suche** (advanced search) on the transactions page. Its per-column
-Smart/RegEx filters support date, exchange, currency and type (`references/ui-map.md`).
+Smart/RegEx filters support date, exchange, currency and type (`references/ui-map.md`). After an
+`IP_BLOCKED` error, stop instead; see "Rate limits" in `references/mcp.md`.
 
 CoinTracking shows local account time and explorers usually show UTC; `references/german-reporting.md`
 gives the timezone allowance. A deposit can also precede its withdrawal because of an exchange

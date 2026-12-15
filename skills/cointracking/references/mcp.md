@@ -60,12 +60,14 @@ CoinTracking support stated these limits for the MCP connector (December 2026):
 
 Apply them as follows:
 
-- Page sequentially. Plan for at most about 10 tool calls per minute, because
-  one call can count several times.
+- Run one connector call at a time, and page sequentially. Plan for at most
+  about 10 tool calls per minute, because one call can count several times.
 - Never fan the connector out across subagents or parallel workers.
-- On an `IP_BLOCKED` error, stop. Do not retry, and do not try another route.
-  Tell the user. The block applies to the user's IP address and can also lock
-  the user out of the CoinTracking website.
+- Never retry `submit_feedback`. A retry can send the same message twice.
+- On an `IP_BLOCKED` error, stop. Tell the user. The block applies to the
+  user's IP address and can also lock the user out of the CoinTracking
+  website. Do not retry, and do not use the website, another network or
+  another source until the user confirms that the block has ended.
 - For the full ledger, use an export from the website. Do not page through it
   with the connector.
 
