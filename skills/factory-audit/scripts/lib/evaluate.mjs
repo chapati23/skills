@@ -376,7 +376,7 @@ export function guardPattern(pattern, { dirContents = false, classes = false } =
   // A trailing "/**" matches everything inside a directory, not a file of that name.
   if (raw.length > 1 && raw.at(-1) === '**') {
     raw.pop();
-    return guardPattern((anchored ? '/' : '') + raw.join('/') + '/', { dirContents });
+    return guardPattern((anchored ? '/' : '') + raw.join('/') + '/', { dirContents, classes });
   }
   const segments = raw.map((seg) => segmentTokens(seg, classes));
   if (!anchored) segments.unshift(ANY_SEGMENTS);

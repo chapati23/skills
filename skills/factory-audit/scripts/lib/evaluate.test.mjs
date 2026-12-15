@@ -741,6 +741,7 @@ test('check-integrity: Claude Code deny rules that stop an edit count, read as C
   // Deny paths read gitignore character classes.
   assert.equal(note(['Edit(/tests/*.[jt]s)']), 'edits denied for workflows 0 of 1, tests 1 of 3, gate config 0 of 1');
   assert.equal(note(['Edit(*.test.[!j]s)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
+  assert.equal(note(['Edit(/pkg/[st]ests/**)']), 'edits denied for workflows 0 of 1, tests 2 of 3, gate config 0 of 1');
   // A bare Edit denies every edit; Write, MultiEdit and NotebookEdit guard nothing, bare or with a path.
   assert.equal(note(['Edit']), 'edits denied for workflows 1 of 1, tests 3 of 3, gate config 1 of 1');
   assert.equal(deny(['Write', 'Write(*)', 'MultiEdit', 'NotebookEdit', 'Write(/.github/workflows/*.yml)', 'MultiEdit(tests/**)']).status, 'absent');
