@@ -22,6 +22,7 @@ Agent skills for Claude Code, Codex and other runtimes that read the `SKILL.md` 
 - [onchain-reconcile](skills/onchain-reconcile/SKILL.md): Cross-check crypto accounting records against on-chain balances and transactions.
 - [prune-memory](skills/prune-memory/SKILL.md): Compact a Claude Code project memory store: drop stale entries, merge duplicates, and keep the index under the load caps.
 - [show-me](skills/show-me/SKILL.md): Explain the current topic visually with diagrams, code-shape sketches and focused HTML pages.
+- [skill-shelf](skills/skill-shelf/README.md): Bookmark skill repositories without installing them, and pull one skill in, at a pinned commit, when a task needs it.
 - [teach](skills/teach/SKILL.md): Teach the user a new skill or concept over several sessions in a teaching workspace.
 - [typefully](skills/typefully/SKILL.md): Create, schedule, list, edit and delete Typefully drafts, with media uploads.
 - [wait-what](skills/wait-what/SKILL.md): Re-pitch the last message when it did not land.
