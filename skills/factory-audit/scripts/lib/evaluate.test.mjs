@@ -676,6 +676,10 @@ test('guardPattern follows the CODEOWNERS pattern rules', () => {
   assert.ok(!guardPattern('docs/*').test('docs/x/b.md') && guardPattern('docs/*', { dirContents: true }).test('docs/x/b.md'));
   assert.ok(guardPattern('foo**bar').test('x/fooZbar'), 'a ** inside a segment is a *');
   assert.ok(!guardPattern('foo**bar').test('foo/bar'));
+  // CODEOWNERS reads "[" as a literal; deny rules read a class.
+  assert.ok(guardPattern('/a[b].md').test('a[b].md') && !guardPattern('/a[b].md').test('ab.md'));
+  assert.ok(guardPattern('/a[b-d].md', { classes: true }).test('ac.md') && !guardPattern('/a[!b-d].md', { classes: true }).test('ac.md'));
+  assert.ok(guardPattern('/a[b.md', { classes: true }).test('a[b.md'), 'an unclosed class is a literal');
   assert.ok(guardPattern('a\\*b').test('a*b') && !guardPattern('a\\*b').test('axb'), 'an escaped * is a literal');
 });
 
@@ -732,6 +736,11 @@ test('check-integrity: Claude Code deny rules that stop an edit count, read as C
   assert.equal(note(['Edit(*.test.ts)', 'Edit(!sample.test.ts)']), 'edits denied for workflows 0 of 1, tests 2 of 3, gate config 0 of 1');
   assert.equal(note(['Edit(tests/**)', 'Edit(!pkg/tests/sample.test.ts)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
   assert.equal(note(['Edit(/tests/**)', 'Edit(!a.test.ts)']), 'edits denied for workflows 0 of 1, tests 1 of 3, gate config 0 of 1');
+  // A carve-out stays within its tool: an Edit carve-out leaves a Read rule whole.
+  assert.equal(note(['Read(*.test.ts)', 'Edit(!*.test.ts)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
+  // Deny paths read gitignore character classes.
+  assert.equal(note(['Edit(/tests/*.[jt]s)']), 'edits denied for workflows 0 of 1, tests 1 of 3, gate config 0 of 1');
+  assert.equal(note(['Edit(*.test.[!j]s)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
   // A bare Edit denies every edit; Write, MultiEdit and NotebookEdit guard nothing, bare or with a path.
   assert.equal(note(['Edit']), 'edits denied for workflows 1 of 1, tests 3 of 3, gate config 1 of 1');
   assert.equal(deny(['Write', 'Write(*)', 'MultiEdit', 'NotebookEdit', 'Write(/.github/workflows/*.yml)', 'MultiEdit(tests/**)']).status, 'absent');

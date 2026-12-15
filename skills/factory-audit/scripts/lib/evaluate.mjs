@@ -279,12 +279,39 @@ const GUARD_CLASSES = [
 // time is bounded by the product of the lengths whatever the pattern holds.
 const ANY_SEGMENTS = Symbol('**');
 
-function segmentTokens(segment) {
+// A gitignore character class at segment[i] ("[abc]", "[a-z]", "[!x]" or "[^x]"): the token and the
+// index of its closing "]", or null when the class does not close (then "[" is a literal).
+function classToken(segment, i) {
+  let j = i + 1;
+  const negate = segment[j] === '!' || segment[j] === '^';
+  if (negate) j += 1;
+  const items = [];
+  // A "]" right after the opening (or after "!") is a member, as in gitignore.
+  for (let first = true; j < segment.length && (first || segment[j] !== ']'); first = false) {
+    let c = segment[j];
+    if (c === '\\' && j + 1 < segment.length) c = segment[++j];
+    if (segment[j + 1] === '-' && j + 2 < segment.length && segment[j + 2] !== ']') {
+      items.push([c, segment[j + 2]]);
+      j += 3;
+    } else {
+      items.push([c, c]);
+      j += 1;
+    }
+  }
+  if (j >= segment.length) return null;
+  return { token: { cls: items, negate }, end: j };
+}
+
+function segmentTokens(segment, classes = false) {
   if (segment === '**') return ANY_SEGMENTS;
   const tokens = [];
   for (let i = 0; i < segment.length; i += 1) {
     const c = segment[i];
-    if (c === '\\' && i + 1 < segment.length) tokens.push({ lit: segment[++i] });
+    const cls = classes && c === '[' ? classToken(segment, i) : null;
+    if (cls !== null) {
+      tokens.push(cls.token);
+      i = cls.end;
+    } else if (c === '\\' && i + 1 < segment.length) tokens.push({ lit: segment[++i] });
     else if (c === '*') {
       if (tokens.at(-1)?.star !== true) tokens.push({ star: true });
     } else if (c === '?') tokens.push({ one: true });
@@ -293,7 +320,9 @@ function segmentTokens(segment) {
   return tokens;
 }
 
-// One segment: "*" is any run of characters, "?" one character.
+const inClass = (tok, ch) => tok.cls.some(([lo, hi]) => ch >= lo && ch <= hi) !== tok.negate;
+
+// One segment: "*" is any run of characters, "?" one character, a class one character of the class.
 function wildMatch(tokens, text) {
   let t = 0;
   let s = 0;
@@ -301,7 +330,7 @@ function wildMatch(tokens, text) {
   let mark = 0;
   while (s < text.length) {
     const tok = tokens[t];
-    if (tok !== undefined && (tok.one || tok.lit === text[s])) {
+    if (tok !== undefined && (tok.one || tok.lit === text[s] || (tok.cls !== undefined && inClass(tok, text[s])))) {
       t += 1;
       s += 1;
     } else if (tok !== undefined && tok.star) {
@@ -336,7 +365,7 @@ function prefixMatches(pattern, parts) {
   return reach;
 }
 
-export function guardPattern(pattern, { dirContents = false } = {}) {
+export function guardPattern(pattern, { dirContents = false, classes = false } = {}) {
   let p = pattern;
   const anchored = p.startsWith('/') || p.slice(0, -1).includes('/');
   p = p.replace(/^\/+/, '');
@@ -349,9 +378,9 @@ export function guardPattern(pattern, { dirContents = false } = {}) {
     raw.pop();
     return guardPattern((anchored ? '/' : '') + raw.join('/') + '/', { dirContents });
   }
-  const segments = raw.map(segmentTokens);
+  const segments = raw.map((seg) => segmentTokens(seg, classes));
   if (!anchored) segments.unshift(ANY_SEGMENTS);
-  const lastWild = /[*?]/.test(raw.at(-1).replace(/\\./g, ''));
+  const lastWild = (classes ? /[*?[]/ : /[*?]/).test(raw.at(-1).replace(/\\./g, ''));
   return {
     test(path) {
       const parts = path.split('/');
@@ -426,8 +455,10 @@ function codeownersGuard(ctx) {
 //   name matches at any depth; in a deny rule "dir/**" with one directory name matches a directory
 //   of that name at any depth; a pattern that matches a directory covers the files below it.
 //   "//path" (absolute) and "~/path" (home) are outside the repository and are skipped.
-// - A rule that starts with "!" carves its paths out of the "path" and "./path" rules before it,
-//   except out of a rule that blocks a directory as a whole ("dir/**" or "dir/").
+// - A rule that starts with "!" carves its paths out of the "path" and "./path" rules of the same
+//   tool before it, except out of a rule that blocks a directory as a whole ("dir/**" or "dir/").
+// - A path may hold gitignore character classes ("[jt]", "[a-z]", "[!x]"); a CODEOWNERS pattern
+//   may not, so guardPattern reads them only for deny rules.
 // The rules work in Claude Code only, on its own file tools and the shell commands it recognises;
 // a script that writes the file itself is not stopped (techniques.md says so).
 const DENY_RULE = /^(Edit|Read|Write|MultiEdit|NotebookEdit)(?:\((.*)\))?$/;
@@ -437,14 +468,14 @@ function denyMatcher(arg) {
   if (arg === '' || arg === '*' || arg === '**' || arg === '/**' || arg === './**') return { test: () => true, relative: false };
   if (arg.startsWith('//') || arg.startsWith('~')) return null;
   if (arg.startsWith('/')) {
-    const m = guardPattern(arg, { dirContents: true });
+    const m = guardPattern(arg, { dirContents: true, classes: true });
     return m === null ? null : { test: (p) => m.test(p), relative: false };
   }
   let rel = arg.replace(/^\.\/+/, '');
   if (rel === '') return null;
   // "dir/**" with one directory name: that directory at any depth.
   if (/^[^/]+\/\*\*$/.test(rel)) rel = '**/' + rel;
-  const m = guardPattern(rel, { dirContents: true });
+  const m = guardPattern(rel, { dirContents: true, classes: true });
   return m === null ? null : { test: (p) => m.test(p), relative: true };
 }
 
@@ -467,15 +498,16 @@ function claudeDeny(ctx) {
       const carve = denyMatcher(arg.slice(1).replace(/^(?:\/+|~\/?)/, '') || '/');
       if (carve === null) continue;
       for (const r of rules) {
-        // A carve-out cannot reopen a file inside a directory that a rule blocks as a whole.
-        if (!r.relative || r.wholeDir) continue;
+        // A carve-out applies to rules of its own tool only, and cannot reopen a file inside a
+        // directory that a rule blocks as a whole.
+        if (!r.relative || r.wholeDir || r.tool !== m[1]) continue;
         const before = r.test;
         r.test = (p) => before(p) && !carve.test(p);
       }
       continue;
     }
     const matcher = denyMatcher(arg);
-    if (matcher !== null) rules.push({ ...matcher, wholeDir: /\/(?:\*\*)?$/.test(arg) });
+    if (matcher !== null) rules.push({ ...matcher, tool: m[1], wholeDir: /\/(?:\*\*)?$/.test(arg) });
   }
   if (rules.length === 0) return { matched: false, evidence: [] };
   const { guarded, note } = guardNote('edits denied for ', (f) => rules.some((r) => r.test(f)), ctx);
