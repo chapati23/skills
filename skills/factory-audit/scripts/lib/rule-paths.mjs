@@ -18,29 +18,39 @@
 // What is a name. Only the text of inline code spans (`...`) and the targets of Markdown links,
 // outside fenced code blocks, is read. A word of a code span is a path when it has a "/", has
 // only path characters (no glob, variable, placeholder, "~" or ":"), does not start with "/" or
-// "@", has no ".." segment, and ends with a file extension or a "/". A link target is a path under
+// "@", has no ".." segment, and ends with a known file extension (EXTENSIONS) or a "/". A link target is a path under
 // the same conditions, after its "#fragment" is dropped; a target with a scheme is not. A path
 // exists when the file or directory is on disk, either from the root or from the directory of
-// the rule file. A path whose first part looks like a host name (docs.example.com/x.md) and is
+// the rule file. A path that a .gitignore file (at the root, or in a directory above the rule
+// file) ignores is not missing: it is generated or local. A path whose first part looks like a host name (docs.example.com/x.md) and is
 // not on disk is skipped. A path into a directory that the scan skips (.git, node_modules and the
 // like) is skipped.
 // A package script is the name after "npm run", "pnpm run", "yarn run" or "bun run" in a code
 // span without a workspace flag (-w, --workspace, --filter, -C, --prefix, --dir). It is missing
 // when the root package.json, read as JSON, has a "scripts" object without that name. Without a
 // readable root package.json, no package script is checked.
-// Limits: a generated path (build output, a file that a script writes) is missing until it is
-// built; a gitignored file that exists on disk is found. The agent reads each line before it
+// Limits: a generated path that no .gitignore names is missing until it is built. The agent reads each line before it
 // writes "delete".
 
 import { lstatSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { SKIP_DIRS } from '../../../ci-setup/scripts/lib/signals.mjs';
+import { guardPattern } from './evaluate.mjs';
 import { readCapped } from './read.mjs';
 
 export const MAX_MISSING = 50;
 
 const PATH_CHARS = /^[A-Za-z0-9_.@+-][A-Za-z0-9_./@+-]*$/;
-const HAS_EXT = /\.[A-Za-z0-9]{1,10}$/;
+// File extensions that a rule names in practice. A dotted name with another ending, such as a
+// cloud role (roles/logging.logWriter), is not a path.
+const EXTENSIONS = new Set(('md mdx txt rst adoc json jsonc json5 yaml yml toml ini cfg conf env lock js mjs cjs ts mts cts tsx jsx '
+  + 'vue svelte astro css scss html py pyi rs sh bash zsh fish go java kt rb php c h cc cpp hpp swift sql graphql gql proto tf '
+  + 'hcl nix xml svg png jpg csv lean tla qnt als dfy v thy pproj p sol').split(' '));
+const hasExtension = (w) => {
+  const name = w.slice(w.lastIndexOf('/') + 1);
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && EXTENSIONS.has(name.slice(dot + 1));
+};
 const HOST = /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,24}$/i;
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const RUN = /(?<![\w@.-])(?:npm|pnpm|yarn|bun)\s+run(?:-script)?\s+([A-Za-z0-9_:.-]+)(?![\w:.$<-])/;
@@ -66,7 +76,7 @@ export function pathCandidate(word) {
   if (w.startsWith('/') || w.startsWith('@') || w.includes('//')) return null;
   const parts = w.split('/').filter(Boolean);
   if (parts.includes('..') || parts.includes('.')) return null;
-  if (!w.endsWith('/') && !HAS_EXT.test(w)) return null;
+  if (!w.endsWith('/') && !hasExtension(w)) return null;
   if (parts.some((p) => SKIP_DIRS.includes(p))) return null;
   return w;
 }
@@ -105,10 +115,44 @@ function packageScripts(root) {
   }
 }
 
-function pathMissing(root, ruleFile, value) {
+// The ignore rules of the .gitignore files at the root and in each directory above the rule
+// file: [{ base, matcher }]. A negation ("!") line is skipped, so a path reads as ignored more
+// often, never less: an ignored name is generated or local, not missing.
+function ignoreRules(root, ruleFile, cache) {
+  const dirs = [''];
+  const parts = ruleFile.split('/').slice(0, -1);
+  for (let i = 1; i <= parts.length; i += 1) dirs.push(parts.slice(0, i).join('/') + '/');
+  const rules = [];
+  for (const base of dirs) {
+    if (!cache.has(base)) {
+      const { text } = readCapped(root, base + '.gitignore');
+      const list = [];
+      for (const raw of (text ?? '').split(/\r?\n/)) {
+        const line = raw.trim();
+        if (line === '' || line.startsWith('#') || line.startsWith('!')) continue;
+        const matcher = guardPattern(line, { dirContents: true });
+        if (matcher !== null) list.push(matcher);
+      }
+      cache.set(base, list);
+    }
+    for (const matcher of cache.get(base)) rules.push({ base, matcher });
+  }
+  return rules;
+}
+
+// A directory name ("dist/") is ignored when a file inside it would be.
+function ignored(rules, rel) {
+  const path = rel.endsWith('/') ? rel + 'x' : rel;
+  return rules.some(({ base, matcher }) => path.startsWith(base) && matcher.test(path.slice(base.length)));
+}
+
+function pathMissing(root, ruleFile, value, ignoreCache) {
   if (onDisk(root, value)) return false;
   const dir = posix.dirname(ruleFile);
-  if (dir !== '.' && onDisk(root, posix.normalize(dir + '/' + value))) return false;
+  const local = dir === '.' ? value : posix.join(dir, value);
+  if (dir !== '.' && onDisk(root, local)) return false;
+  const rules = ignoreRules(root, ruleFile, ignoreCache);
+  if (ignored(rules, value) || ignored(rules, local)) return false;
   // A host name, as in docs.example.com/page.md, is not a repository path.
   if (HOST.test(value.split('/')[0])) return false;
   return true;
@@ -118,6 +162,7 @@ export function checkRulePaths(root, ruleFiles) {
   const scripts = packageScripts(root);
   const missing = [];
   const notRead = [];
+  const ignoreCache = new Map();
   let filesChecked = 0;
   let namesChecked = 0;
   for (const ruleFile of [...new Set(ruleFiles)]) {
@@ -147,7 +192,7 @@ export function checkRulePaths(root, ruleFiles) {
           if (!scripts.has(name.value)) missing.push({ path: ruleFile, line: i + 1, kind: name.kind });
         } else {
           namesChecked += 1;
-          if (pathMissing(root, ruleFile, name.value)) missing.push({ path: ruleFile, line: i + 1, kind: name.kind });
+          if (pathMissing(root, ruleFile, name.value, ignoreCache)) missing.push({ path: ruleFile, line: i + 1, kind: name.kind });
         }
       }
     });

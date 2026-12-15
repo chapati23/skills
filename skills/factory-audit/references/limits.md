@@ -70,6 +70,7 @@ apply to one audit. A step number names a step of `SKILL.md`.
 - The rule-path check reads the code spans and link targets of the rule
   files that the `agent-rules` evidence lists and of the review guide. It
   checks repository paths and the scripts of the root package.json. It does
-  not check a Make target, a tool command or a path with a placeholder. A
-  generated file reads as missing until it is built.
+  not check a Make target, a tool command or a path with a placeholder, and
+  it reads a path that a `.gitignore` ignores as present. A generated file
+  that no `.gitignore` names reads as missing until it is built.
 - It applies no fix and writes no file.

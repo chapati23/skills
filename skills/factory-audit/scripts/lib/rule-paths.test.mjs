@@ -81,3 +81,20 @@ test('the missing list stops at MAX_MISSING and counts the rest', () => {
   assert.equal(r.missing.length, MAX_MISSING);
   assert.equal(r.missing_omitted, 3);
 });
+
+test('a path that a .gitignore ignores is not missing, from the root or a directory above the rule file', () => {
+  const root = tree({
+    '.gitignore': '# build\n.cache/\n!keep.md\n',
+    'pkg/.gitignore': 'dist/\n',
+    'pkg/AGENTS.md': 'Never edit `dist/` or `dist/index.js`; previews go to `.cache/docs/`; read `pkg/missing.md`.\n',
+    'AGENTS.md': 'Do not edit `dist/`.\n',
+  });
+  assert.deepEqual(checkRulePaths(root, ['pkg/AGENTS.md']).missing, [{ path: 'pkg/AGENTS.md', line: 1, kind: 'path' }]);
+  // pkg/.gitignore does not reach a rule file at the root
+  assert.deepEqual(checkRulePaths(root, ['AGENTS.md']).missing, [{ path: 'AGENTS.md', line: 1, kind: 'path' }]);
+});
+
+test('a dotted name with an unknown extension is not a path', () => {
+  for (const word of ['roles/logging.logWriter', 'roles/artifactregistry.reader', 'v1/foo.bar']) assert.equal(pathCandidate(word), null, word);
+  for (const word of ['docs/a.mdx', 'src/A.p', 'proofs/x.thy']) assert.ok(pathCandidate(word), word);
+});
