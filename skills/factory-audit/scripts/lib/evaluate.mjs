@@ -687,6 +687,22 @@ function fileHits(variant, ctx, sink) {
   return paths.length > 0;
 }
 
+// A "pairs" detector: a path that matches "file" counts when a path in its directory or below
+// matches "with". One evidence item per counted file.
+function pairHits(variant, ctx, sink) {
+  let found = false;
+  for (const pair of variant.pairs) {
+    for (const path of ctx.files) {
+      if (!pair.file.test(path)) continue;
+      const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : '';
+      if (!ctx.files.some((f) => f !== path && f.startsWith(dir) && pair.with.test(f))) continue;
+      found = true;
+      sink.add({ kind: 'file', path });
+    }
+  }
+  return found;
+}
+
 // One variant: its evidence and which kinds of hit it has.
 function runVariant(variant, ctx) {
   const sink = collector();
@@ -706,6 +722,7 @@ function runVariant(variant, ctx) {
     hit.config ||= found.length > 0;
   }
   if (variant.files) hit.config = fileHits(variant, ctx, sink) || hit.config;
+  if (variant.pairs) hit.config = pairHits(variant, ctx, sink) || hit.config;
   if (variant.text) hit.config = textHits(variant, ctx, sink) || hit.config;
   if (variant.commands) Object.assign(hit, commandHits(variant.commands, ctx, sink));
   if (variant.trunk) {

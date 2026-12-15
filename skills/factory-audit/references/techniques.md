@@ -200,35 +200,56 @@ reads `configured`. Confirm by reading the workflow and task files. A model
 that nothing runs drifts from the code: wiring it into CI comes before a new
 one.
 
+Skip formal methods for simple CRUD or UI code: a test or a type catches its
+bugs at a lower cost. For a UI flow, a statechart drawn from the user's view
+(the screens, and the events between them) is a review aid next to a
+state-machine model. It is not a check.
+
+The catalogue detects these files and commands. A run gives `in-task` or
+`in-workflow`; a file alone gives `configured`.
+
+- `model-checking`: TLA+ (`.tla`; TLC as `tlc`, `tlc2.TLC` or java with
+  `tla2tools.jar`; Apalache `check` or `simulate`), Quint (`.qnt`; `quint
+  verify`, `run` or `test`), Alloy (`.als`), P (a `.pproj` file with a `.p`
+  file in its directory or below; `p check`), Kani for Rust (a
+  `metadata.kani` table or `cfg(kani)` in Cargo.toml; `cargo kani`, `kani`
+  on a `.rs` file, the Kani action), and CBMC (`cbmc` as a command).
+- `proofs`: Lean (`lakefile`, `.lean`; `lake build`, `exe` or `test`, the
+  lean-action, `lean` on a file), Rocq or Coq (`_RocqProject`,
+  `_CoqProject`; `rocq compile`, `coqc`), Dafny (`.dfy`; `dafny verify`,
+  `build` or `test`), Isabelle (a `ROOT` file with a `.thy` file in its
+  directory or below; `isabelle build`), and Verus for Rust (the `vstd`
+  crate; `cargo verus`, `verus` on a `.rs` file).
+
+A `.p` file, a `ROOT` file and a `.thy` file alone count for nothing: the
+names are too common.
+
 ### model-checking
 
-Decides whether a model of a design is checked in every reachable order of
-events. Detected: TLA+ (`.tla`), Quint (`.qnt`) and Alloy (`.als`) files
-give `configured`. TLC (`tlc`, `tlc2.TLC`, java with `tla2tools.jar`),
-Apalache `check` or `simulate`, and `quint verify`, `run` or `test` give
-`in-task` or `in-workflow`. Cost: an agent writes the model; keeping it in
-step with the code and reading its rules stay. When it pays: fix commits or
-incidents about cancel, restart, retry, pause, timeout, stale or lost saves,
-races or sync.
+Decides whether a model of a design, or bounded code, is checked in every
+reachable order of events. Detected: TLA+, Quint, Alloy and P models, Kani
+and CBMC; the list above names the files and commands. Cost: an agent writes
+the model; keeping it in step with the code and reading its rules stay. When
+it pays: fix commits or incidents about cancel, restart, retry, pause,
+timeout, stale or lost saves, races or sync. Not for simple CRUD or UI code.
 
 ### proofs
 
 Decides whether a machine proves a claim about the code for every input.
-Detected: Lean (`lakefile`, `.lean`), Coq (`_CoqProject`) and Dafny
-(`.dfy`) files give `configured`. `lake build`, `exe` or `test`, the
-lean-action, `lean` on a file, `coqc`, and `dafny verify`, `build` or
-`test` give `in-task` or `in-workflow`. Cost: an agent writes the proof;
-keeping it in step with the code and reading its statements stay. When it
-pays: a costly bug in a bound or arithmetic rule, such as a cap, limit,
-refund or balance.
+Detected: Lean, Rocq (Coq), Dafny, Isabelle and Verus; the list above names
+the files and commands. Cost: an agent writes the proof; keeping it in step
+with the code and reading its statements stay. When it pays: a costly bug in
+a bound or arithmetic rule, such as a cap, limit, refund or balance. Not for
+simple CRUD or UI code.
 
 ### smt
 
 Decides whether a solver checks constraints that have too many cases to list
-by hand. Detected: z3-solver (npm and PyPI), the z3 crate, pysmt, cvc5. Cost:
-encoding the problem, and solver run times that are hard to predict. When it
-pays: permission policies, configuration rules or schedules with fix commits
-for a missed case.
+by hand. Detected: z3-solver (npm and PyPI), the z3 crate, pysmt, cvc5.
+Kani, CBMC and Verus call a solver themselves; they count under
+`model-checking` and `proofs`. Cost: encoding the problem, and solver run
+times that are hard to predict. When it pays: permission policies,
+configuration rules or schedules with fix commits for a missed case.
 
 ### contracts
 

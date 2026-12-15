@@ -231,7 +231,8 @@ file. `<dir>` is the root of the audited repository.
    - For the checks of the group "Formal methods" and for
      `property-based`, follow the ladder of `references/techniques.md`:
      route by the class of the bug, and recommend the cheaper rung first
-     when it is absent. Their "First step" is the repro rule there. A
+     when it is absent. Skip them for simple CRUD or UI code. Their
+     "First step" is the repro rule there. A
      `model-checking` or `proofs` status of `configured` means that no
      line of a pattern the catalogue knows runs the checker. Read the
      workflow and task files, as in step 2, before you say that nothing

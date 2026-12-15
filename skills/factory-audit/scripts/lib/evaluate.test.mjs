@@ -650,6 +650,20 @@ test('model-checking and proofs: a model or proof file alone is configured; a li
   assert.equal(run({ languages: [] }).by('model-checking').status, 'absent');
 });
 
+test('pairs: a P project or an Isabelle ROOT counts only with its .p or .thy file in the same directory or below', () => {
+  const p = run({ spec: { 'model/Main.pproj': '', 'model/PSrc/Main.p': '' }, languages: [] });
+  assert.equal(p.by('model-checking').status, 'configured');
+  assert.deepEqual(p.by('model-checking').evidence.map((e) => [e.kind, e.path, e.label]), [['file', 'model/Main.pproj', 'P models']]);
+  assert.equal(run({ spec: { 'model/Main.pproj': '', 'other/Main.p': '' }, languages: [] }).by('model-checking').status, 'absent');
+  assert.equal(run({ spec: { 'src/main.p': '' }, languages: [] }).by('model-checking').status, 'absent');
+  const isa = run({ spec: { 'thy/ROOT': '', 'thy/Cap/Cap.thy': '' }, languages: [] });
+  assert.equal(isa.by('proofs').status, 'configured');
+  assert.equal(run({ spec: { ROOT: '' }, languages: [] }).by('proofs').status, 'absent');
+  assert.equal(run({ spec: { 'a/ROOT': '', 'b/A.thy': '' }, languages: [] }).by('proofs').status, 'absent');
+  const ran = run({ spec: { 'thy/ROOT': '', 'thy/A.thy': '' }, languages: [], sources: wfSources([wl(5, 'isabelle build -D thy')]) });
+  assert.equal(ran.by('proofs').status, 'in-workflow');
+});
+
 test('guardPattern follows the CODEOWNERS pattern rules', () => {
   const cases = [
     ['*', ['a.js', 'x/y/z.md'], []],
