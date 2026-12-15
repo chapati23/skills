@@ -20,17 +20,23 @@ const TIMEOUT_MS = 20_000;
 export class ShelfError extends Error {}
 
 // Parse "owner/repo", "owner/repo@ref", or a GitHub URL (with an optional
-// .git suffix or /tree/<ref>/... path) into { owner, repo, ref }.
+// .git suffix, or a /tree/... or /blob/... path) into
+// { owner, repo, ref, treePath }. treePath holds the segments after /tree/:
+// a ref may itself contain slashes ("feature/design"), so the split between
+// ref and folder is left to resolveTreePath, which asks GitHub.
 export function parseRepo(input) {
 	const text = String(input ?? "").trim();
 	let m = text.match(/^([\w.-]+)\/([\w.-]+?)(?:@([\w./-]+))?$/);
 	if (m && !text.includes("://")) {
-		return { owner: m[1], repo: m[2].replace(/\.git$/, ""), ref: m[3] ?? null };
+		return { owner: m[1], repo: m[2].replace(/\.git$/, ""), ref: m[3] ?? null, treePath: null };
 	}
 	m = text.match(
-		/^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/tree\/([^?#]+?))?\/?(?:[?#].*)?$/,
+		/^(?:https?:\/\/)?(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^?#]+?))?\/?(?:[?#].*)?$/,
 	);
-	if (m) return { owner: m[1], repo: m[2], ref: m[3] ? m[3].split("/")[0] : null };
+	if (m) {
+		const segs = m[3] ? m[3].split("/").filter(Boolean).map(decodeURIComponent) : null;
+		return { owner: m[1], repo: m[2], ref: null, treePath: segs };
+	}
 	throw new ShelfError(
 		`not a GitHub repository: ${text} (use owner/repo or https://github.com/owner/repo)`,
 	);
@@ -68,6 +74,14 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 		return Buffer.from(await res.arrayBuffer());
 	}
 
+	const notFound = (path) => new ShelfError(`not found on GitHub (or private without credentials): ${path}`);
+
+	async function viaGh(path) {
+		const out = await gh(["api", path]);
+		used.add("gh api");
+		return JSON.parse(out);
+	}
+
 	async function api(path) {
 		if (!down.has("api")) {
 			try {
@@ -77,18 +91,19 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 				used.add("api.github.com");
 				return JSON.parse(body.toString("utf8"));
 			} catch (err) {
-				// A 404 is an answer, not a transport failure.
-				if (err.status === 404) throw new ShelfError(`not found on GitHub: ${path}`);
-				down.add("api");
+				// GitHub answers 404 for a private resource asked for without
+				// credentials, so a 404 without a token still tries gh, which
+				// carries its own login. With a token, a 404 is an answer.
+				// 422 is GitHub's answer for an unknown commit-ish.
+				if (err.status === 422 || (err.status === 404 && token)) throw notFound(path);
+				if (err.status !== 404) down.add("api");
 			}
 		}
 		if (!down.has("gh")) {
 			try {
-				const out = await gh(["api", path]);
-				used.add("gh api");
-				return JSON.parse(out);
+				return await viaGh(path);
 			} catch (err) {
-				if (/HTTP 404|Not Found/.test(err.message)) throw new ShelfError(`not found on GitHub: ${path}`);
+				if (/HTTP (404|422)|Not Found|No commit found/.test(err.message)) throw notFound(path);
 				down.add("gh");
 			}
 		}
@@ -108,8 +123,10 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 				used.add("raw.githubusercontent.com");
 				return buf;
 			} catch (err) {
-				if (err.status === 404) throw new ShelfError(`not found at ${commit.slice(0, 7)}: ${path}`);
-				down.add("raw");
+				// raw answers 404 for private repositories; the blob API below
+				// can still read them with credentials. Other errors mean the
+				// host is unusable for this run.
+				if (err.status !== 404) down.add("raw");
 			}
 		}
 		const blob = await api(`repos/${owner}/${repo}/git/blobs/${blobSha}`);
@@ -129,15 +146,48 @@ export async function resolveCommit(transport, { owner, repo, ref }) {
 	return { commit: commit.sha, track, date: commit.commit?.committer?.date ?? null };
 }
 
-// List every blob of the tree at a commit: [{ path, sha, size }].
-export async function listTree(transport, { owner, repo }, commit) {
-	const tree = await transport.api(`repos/${owner}/${repo}/git/trees/${commit}?recursive=1`);
-	if (tree.truncated) {
-		throw new ShelfError(
-			`the tree of ${owner}/${repo} is too large for one GitHub API call; shelve a subfolder with --only`,
-		);
+// List every blob under `only` (a folder path, or "" for the whole tree) at
+// a commit: [{ path, sha, size }], paths from the repository root. One
+// recursive listing of the commit usually covers it. When GitHub truncates
+// that listing, the folder is reached by walking one tree level per path
+// segment, so a very large repository can still be shelved by folder.
+export async function listTree(transport, { owner, repo }, commit, only = "") {
+	const segs = String(only ?? "").split("/").filter(Boolean);
+	const prefix = segs.length ? `${segs.join("/")}/` : "";
+	const blobs = (tree, base) =>
+		tree.filter((e) => e.type === "blob").map((e) => ({ path: base + e.path, sha: e.sha, size: e.size }));
+	const whole = await transport.api(`repos/${owner}/${repo}/git/trees/${commit}?recursive=1`);
+	if (!whole.truncated) return blobs(whole.tree, "").filter((e) => e.path.startsWith(prefix));
+	if (!segs.length) {
+		throw new ShelfError(`the tree of ${owner}/${repo} is too large for one GitHub API call; shelve one folder with --only`);
 	}
-	return tree.tree.filter((e) => e.type === "blob").map((e) => ({ path: e.path, sha: e.sha, size: e.size }));
+	let sha = commit;
+	for (let i = 0; i < segs.length; i++) {
+		const level = await transport.api(`repos/${owner}/${repo}/git/trees/${sha}`);
+		const hit = level.tree.find((e) => e.path === segs[i] && e.type === "tree");
+		if (!hit) throw new ShelfError(`no folder ${segs.slice(0, i + 1).join("/")} in ${owner}/${repo} at ${commit.slice(0, 7)}`);
+		sha = hit.sha;
+	}
+	const sub = await transport.api(`repos/${owner}/${repo}/git/trees/${sha}?recursive=1`);
+	if (sub.truncated) {
+		throw new ShelfError(`the folder ${segs.join("/")} of ${owner}/${repo} is too large for one GitHub API call; pick a smaller folder`);
+	}
+	return blobs(sub.tree, prefix);
+}
+
+// Split /tree/<segments> into a ref and a folder by asking GitHub for the
+// longest leading run of segments that names a commit-ish.
+export async function resolveTreePath(transport, { owner, repo }, segs) {
+	for (let n = segs.length; n >= 1; n--) {
+		const ref = segs.slice(0, n).join("/");
+		try {
+			await transport.api(`repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}`);
+			return { ref, only: segs.slice(n).join("/") };
+		} catch (err) {
+			if (!(err instanceof ShelfError) || !/not found/.test(err.message)) throw err;
+		}
+	}
+	throw new ShelfError(`no branch, tag or commit in ${owner}/${repo} matches ${segs.join("/")}`);
 }
 
 // Read one file at a commit and refuse it unless it hashes to blobSha.

@@ -21,7 +21,7 @@ flowchart LR
     B --> D
     D -->|best match| E["fetch 3d-sky-background/SKILL.md<br/>at f83641b, hash-verified, vetted"]
     E --> F["Agent follows it<br/>for this task only"]
-    F -.->|"pulled 3 times"| G["Suggest: npx skills add …@f83641b<br/>--skill 3d-sky-background"]
+    F -.->|"used on 3 days"| G["Suggest: npx skills add …@f83641b<br/>--skill 3d-sky-background"]
 ```
 
 ## Install
@@ -82,11 +82,11 @@ $ shelf search "build a landing page hero with a 3D sky background" --limit 3
 
 $ shelf fetch MengTo/Skills:3d-sky-background
 using shelved skill 3d-sky-background from MengTo/Skills @ f83641b (not installed)
-  file  /tmp/skill-shelf/MengTo-Skills@f83641b8d988/agent-skills/3d/3d-sky-background/SKILL.md
+  file  ~/.cache/skill-shelf/MengTo-Skills@f83641b8d988/agent-skills/3d/3d-sky-background/SKILL.md
         (4.9 KB, verified against the pinned tree)
   vet   no flags; still read it as untrusted text
   more  REFERENCES.md (387 B), agents/openai.yaml (228 B)
-  used  1× (last 2026-12-15)
+  used  on 1 day(s), last 2026-12-15
 ```
 
 In the Claude Code run behind the picture above, the agent loaded
@@ -103,8 +103,8 @@ built the page.
 | shelve a repo | pins the tip commit, finds every `SKILL.md`, stores name, purpose, "use when" and tags |
 | (any specialist task) | ranks shelved skills against the task; the agent fetches at most three |
 | fetch | copies `SKILL.md` at the pinned commit, checks it against the git blob hash in the pinned tree, and scans it |
-| refresh | lists skills added, changed and removed upstream, with a compare link; re-pins only with `--apply` |
-| promote | prints `npx skills add owner/repo@<commit> --skill <name>` once a skill keeps coming back |
+| refresh | lists skills added, changed and removed upstream, with a compare link; re-pins only with `--apply --to <commit>`, the commit you reviewed |
+| promote | prints `npx skills add owner/repo@<commit> --skill <name>` once a skill was used on three days |
 | list, search, show, tag | browse the shelf and fix entries by hand |
 
 ## Safety
@@ -114,11 +114,16 @@ A shelved skill is someone else's text, so the skill treats it as untrusted:
 - **Pinned.** Every fetch reads the commit you shelved, not the branch tip.
   The bytes must hash to the blob the pinned tree lists, whichever host served
   them.
-- **Vetted.** Each fetched file is scanned for instruction overrides, "don't
-  tell the user", piped remote shells, credential paths, data exfiltration,
-  invisible Unicode, hidden HTML comments and long encoded blobs. Flags are
-  shown to you before the agent follows the skill. The scan is a tripwire,
-  not a guarantee, and the skill tells the agent so.
+- **Vetted.** Each `SKILL.md` is scanned when it is shelved and each fetched
+  file again when it is pulled: instruction overrides, "don't tell the user",
+  piped remote shells, credential paths, data exfiltration, invisible
+  Unicode, hidden HTML comments and long encoded blobs. Search marks flagged
+  skills, and flags are shown to you before the agent follows the skill. The
+  scan is a tripwire, not a guarantee, and the skill tells the agent so.
+- **Contained.** Fetched files land in a cache folder of your own; paths
+  from the repository that could escape it, and symlinks on the way, are
+  refused. Upstream names are checked before they go into the install
+  command that promote prints.
 - **Nothing runs.** Bundled scripts are listed, never fetched by default and
   never run without your approval of that script.
 - **Nothing installs.** Promotion prints a command; you decide.
@@ -143,14 +148,17 @@ into your installed copy.
 | Variable | Default | Purpose |
 |---|---|---|
 | `SKILL_SHELF_FILE` | `~/.skill-shelf/shelf.json` | the shelf; plain JSON you can edit or keep in a dotfiles repo |
-| `SKILL_SHELF_CACHE` | `<os tmp>/skill-shelf` | where fetched files go |
+| `SKILL_SHELF_CACHE` | `$XDG_CACHE_HOME/skill-shelf`, else `~/.cache/skill-shelf` | where fetched files go |
 | `GITHUB_TOKEN` / `GH_TOKEN` | unset | raises the GitHub API limit from 60 calls an hour |
 
 File bytes come from `raw.githubusercontent.com`. When that host is blocked,
 the helper reads blobs through the GitHub API, and when that fails too, through
-`gh api` if the GitHub CLI is installed. Shelving one repository costs three
-API calls plus one per skill only on that fallback path. GitHub repositories
-only for now.
+`gh api` if the GitHub CLI is installed (also for private repositories,
+which GitHub answers with 404 when asked without credentials). Shelving one
+repository costs three API calls, plus one per skill only on that fallback
+path; a fetch costs one. GitHub repositories only for now. A repository too
+large for one tree listing can be shelved by folder with `--only` or a
+`/tree/<branch>/<folder>` URL.
 
 `examples/shelf.example.json` shows the file format with three entries from
 MengTo/Skills (MIT); their purposes quote that repository's descriptions.

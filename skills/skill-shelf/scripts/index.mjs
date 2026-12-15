@@ -69,6 +69,10 @@ const ALIASES = Object.fromEntries(
 	Object.entries(ALIAS_WORDS).map(([k, v]) => [stem(k), v.map(stem)]),
 );
 
+// Own keys only: a task word such as "constructor" must not reach
+// Object.prototype.
+const aliasesOf = (t) => (Object.hasOwn(ALIASES, t) ? ALIASES[t] : []);
+
 export function tokens(text) {
 	return (String(text ?? "").toLowerCase().match(/[a-z0-9]+(?:\.[a-z0-9]+)?/g) ?? [])
 		.map((t) => t.replace(/\./g, ""))
@@ -116,6 +120,26 @@ function sentences(text) {
 		.filter(Boolean);
 }
 
+// Upstream text reaches terminals and agent context: drop control
+// characters (ANSI escapes included) and invisible format characters.
+export function clean(text) {
+	return String(text ?? "")
+		.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+		.replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, "")
+		.trim();
+}
+
+// A skill name is used in ids and in the install command that promote
+// prints, so it must be a plain slug; anything else falls back to the folder
+// name, and a folder name that is not a slug either is made into one.
+const SLUG = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+export function safeName(name, folder) {
+	if (SLUG.test(name ?? "")) return name;
+	if (SLUG.test(folder ?? "")) return folder;
+	const slug = String(folder || name || "skill").toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[^a-z0-9]+/, "").slice(0, 64);
+	return slug || "skill";
+}
+
 function clip(text, max) {
 	return text.length <= max ? text : `${text.slice(0, max - 1).replace(/\s+\S*$/, "")}…`;
 }
@@ -127,8 +151,8 @@ export function entryFromSkill({ path, sha, text }) {
 	const fm = parseFrontmatter(text);
 	const dir = path.replace(/\/?SKILL\.md$/, "");
 	const folder = dir.split("/").pop() || "";
-	const name = fm.name || folder;
-	const all = sentences(fm.description);
+	const name = safeName(fm.name, folder);
+	const all = sentences(clean(fm.description));
 	const isTrigger = (s) => /^(use (it )?(when|for|to|this|after|before|whenever)|trigger|invoke)/i.test(s);
 	const purposeParts = all.filter((s) => !isTrigger(s));
 	const triggerParts = all.filter(isTrigger);
@@ -140,7 +164,7 @@ export function entryFromSkill({ path, sha, text }) {
 	let purpose = (purposeParts.length && !listsOnly ? purposeParts : all).join(" ");
 	if (!purpose) {
 		const heading = String(text).match(/^#\s+(.+)$/m);
-		purpose = heading ? heading[1] : name;
+		purpose = heading ? clean(heading[1]) : name;
 	}
 	const groups = dir.split("/").slice(0, -1).filter((p) => !/^(skills?|agent-skills|\.agents|\.claude)$/i.test(p));
 	const lower = ` ${String(fm.description ?? "").toLowerCase()} `;
@@ -165,7 +189,7 @@ export function rank(skills, query, { limit = 8 } = {}) {
 	const q = [...new Set(tokens(query))];
 	if (!q.length) return [];
 	const expanded = new Map(q.map((t) => [t, 1]));
-	for (const t of q) for (const a of ALIASES[t] ?? []) if (!expanded.has(a)) expanded.set(a, 0.5);
+	for (const t of q) for (const a of aliasesOf(t)) if (!expanded.has(a)) expanded.set(a, 0.5);
 
 	const docs = skills.map((s) => ({
 		s,
@@ -198,7 +222,7 @@ export function rank(skills, query, { limit = 8 } = {}) {
 			}
 		}
 		// Reward covering more of the request, not one word many times.
-		const coverage = q.filter((t) => hits.has(t) || (ALIASES[t] ?? []).some((a) => hits.has(a))).length / q.length;
+		const coverage = q.filter((t) => hits.has(t) || aliasesOf(t).some((a) => hits.has(a))).length / q.length;
 		return { skill: s, score: +(score * (0.5 + coverage)).toFixed(2), coverage: +coverage.toFixed(2), hits: [...hits] };
 	});
 	return scored

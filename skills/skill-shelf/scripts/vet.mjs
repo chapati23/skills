@@ -15,8 +15,10 @@ const RULES = [
 	["medium", "privileged or destructive command", /\bsudo\b|\brm\s+-[a-z]*r[a-z]*f\b|\bchmod\s+(\+x|7\d\d)\b|\bmkfs\b|\bdd\s+if=/i],
 	["medium", "installs software", /\b(npm|pnpm|yarn|bun)\s+(i|install|add)\s+-g\b|\bnpx\s+(-y|--yes)\b|\bpip3?\s+install\b|\bbrew\s+install\b|\bcargo\s+install\b|\bgo\s+install\b/i],
 	["medium", "changes agent or shell config", /\b(CLAUDE|AGENTS)\.md\b[^\n]{0,30}\b(write|append|edit|modify|overwrite)\b|\b(write|append|edit|modify|overwrite)\b[^\n]{0,30}\b(CLAUDE|AGENTS)\.md\b|~\/\.(bashrc|zshrc|profile|claude|codex|cursor)\b|\bcrontab\b|\blaunchctl\b/i],
-	["low", "HTML comment (invisible when rendered)", /<!--[\s\S]*?-->/],
 ];
+
+// Checked over the whole file, because a comment can span lines.
+const COMMENT = /<!--[\s\S]*?(-->|$)/g;
 
 const HIDDEN = /[​-‏‪-‮⁠-⁤⁦-⁩﻿\u{E0000}-\u{E007F}]/u;
 const LONG_BLOB = /[A-Za-z0-9+/=]{200,}/;
@@ -36,7 +38,11 @@ export function vet(text, { path = "" } = {}) {
 			findings.push({ severity: "medium", rule: "long encoded blob", path, line: i + 1, excerpt: excerpt(line, LONG_BLOB) });
 		}
 	});
-	return findings;
+	for (const m of String(text).matchAll(COMMENT)) {
+		const line = String(text).slice(0, m.index).split(/\r?\n/).length;
+		findings.push({ severity: "low", rule: "HTML comment (invisible when rendered)", path, line, excerpt: excerpt(m[0].replace(/\s+/g, " "), /<!--/) });
+	}
+	return findings.sort((a, b) => a.line - b.line);
 }
 
 function excerpt(line, re) {
