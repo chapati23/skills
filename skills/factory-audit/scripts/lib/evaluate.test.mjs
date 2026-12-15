@@ -669,6 +669,9 @@ test('guardPattern follows the CODEOWNERS pattern rules', () => {
     for (const p of no) assert.ok(!re.test(p), pattern + ' should not match ' + p);
   }
   assert.equal(guardPattern('/'), null);
+  // "**/" names directories only: no file at the root matches.
+  assert.ok(!guardPattern('**/').test('Makefile') && guardPattern('**/').test('a/b'));
+  assert.ok(!guardPattern('docs/*').test('docs/x/b.md') && guardPattern('docs/*', { dirContents: true }).test('docs/x/b.md'));
   assert.ok(guardPattern('foo**bar').test('x/fooZbar'), 'a ** inside a segment is a *');
   assert.ok(!guardPattern('foo**bar').test('foo/bar'));
   assert.ok(guardPattern('a\\*b').test('a*b') && !guardPattern('a\\*b').test('axb'), 'an escaped * is a literal');
@@ -686,7 +689,7 @@ test('guardPattern takes bounded time on a pattern built to make a backtracking 
 test('check-integrity: CODEOWNERS counts guarded files per class, the last entry wins, and no pattern or owner is printed', () => {
   const spec = {
     '.github/workflows/ci.yml': '', 'tests/a.test.ts': '', 'src/b.spec.ts': '', 'tsconfig.json': '{}',
-    'CODEOWNERS': '# x\n*  @octo/all\n*.ts\n/.github/ @octo/ci # inline\n/tests/ not-an-owner\n',
+    'CODEOWNERS': '# x\n*  @octo/all\n/* @octo/root\n*.ts\n/.github/ @octo/ci # inline\n/tests/ not-an-owner\n',
   };
   const c = run({ spec }).by('check-integrity');
   assert.equal(c.status, 'present');
@@ -705,14 +708,27 @@ test('check-integrity: CODEOWNERS counts guarded files per class, the last entry
   assert.equal(run({ spec: { 'tests/a.test.ts': '' } }).by('check-integrity').status, 'absent');
 });
 
-test('check-integrity: Claude Code deny rules for edits count; other tools, paths outside the repository and allow rules do not', () => {
-  const deny = (rules, extra = {}) => run({
-    spec: { '.github/workflows/ci.yml': '', 'tests/a.test.ts': '', '.claude/settings.json': JSON.stringify({ permissions: { deny: rules, allow: ['Edit'] } }), ...extra },
-  }).by('check-integrity');
-  assert.equal(deny(['Edit(tests/**)']).evidence[0].note, 'edits denied for workflows 0 of 1, tests 1 of 1, gate config 0 of 1');
-  assert.equal(deny(['Write(/.github/workflows/*.yml)']).evidence[0].note, 'edits denied for workflows 1 of 1, tests 0 of 1, gate config 0 of 1');
-  assert.equal(deny(['Edit']).evidence[0].note, 'edits denied for workflows 1 of 1, tests 1 of 1, gate config 1 of 1');
-  assert.equal(deny(['Bash(rm:*)', 'Read(tests/**)', 'Edit(//etc/**)', 'Edit(~/x/**)', 42]).status, 'absent');
+test('check-integrity: Claude Code deny rules that stop an edit count, read as Claude Code reads them', () => {
+  const spec = { '.github/workflows/ci.yml': '', 'tests/a.test.ts': '', 'pkg/tests/b.test.ts': '', 'pkg/tests/sample.test.ts': '' };
+  const deny = (rules) => run({ spec: { ...spec, '.claude/settings.json': JSON.stringify({ permissions: { deny: rules, allow: ['Edit'] } }) } }).by('check-integrity');
+  const note = (rules) => deny(rules).evidence[0]?.note ?? 'none';
+  // "dir/**" with one name matches that directory at any depth; "/dir/**" only at the root.
+  assert.equal(note(['Edit(tests/**)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
+  assert.equal(note(['Edit(/tests/**)']), 'edits denied for workflows 0 of 1, tests 1 of 3, gate config 0 of 1');
+  // A Read deny rule also blocks Edit and Write.
+  assert.equal(note(['Read(./tests/**)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
+  // A bare name matches at any depth; a wildcard segment covers the files below the directories it matches.
+  assert.equal(note(['Edit(*.test.ts)']), 'edits denied for workflows 0 of 1, tests 3 of 3, gate config 0 of 1');
+  assert.equal(note(['Edit(/.github/*)']), 'edits denied for workflows 1 of 1, tests 0 of 3, gate config 0 of 1');
+  // A "!" rule carves its paths out of the path and ./path rules before it, not out of "/" rules.
+  assert.equal(note(['Edit(tests/**)', 'Edit(!sample.test.ts)']), 'edits denied for workflows 0 of 1, tests 2 of 3, gate config 0 of 1');
+  assert.equal(note(['Edit(/tests/**)', 'Edit(!a.test.ts)']), 'edits denied for workflows 0 of 1, tests 1 of 3, gate config 0 of 1');
+  // Bare tool names deny every edit; Write, MultiEdit and NotebookEdit with a path match nothing.
+  for (const rule of ['Edit', 'Write', 'Write(*)', 'MultiEdit']) {
+    assert.equal(note([rule]), 'edits denied for workflows 1 of 1, tests 3 of 3, gate config 1 of 1', rule);
+  }
+  assert.equal(deny(['Write(/.github/workflows/*.yml)', 'NotebookEdit(tests/**)', 'MultiEdit(tests/**)']).status, 'absent');
+  assert.equal(deny(['Bash(rm:*)', 'Grep(tests/**)', 'Edit(//etc/**)', 'Edit(~/x/**)', 'Edit(!tests/**)', 42]).status, 'absent');
   assert.equal(deny([]).status, 'absent');
 });
 
@@ -730,4 +746,7 @@ test('agent-verify: a verify skill or command', () => {
   assert.equal(run({ spec: { '.claude/skills/verify-app/SKILL.md': '' } }).by('agent-verify').status, 'present');
   assert.equal(run({ spec: { '.agents/skills/verify/SKILL.md': '' } }).by('agent-verify').status, 'present');
   assert.equal(run({ spec: { '.claude/commands/deploy.md': '' } }).by('agent-verify').status, 'absent');
+  for (const path of ['.claude/commands/unverified.md', '.claude/skills/verifying-signatures/SKILL.md']) {
+    assert.equal(run({ spec: { [path]: '' } }).by('agent-verify').status, 'absent', path);
+  }
 });
