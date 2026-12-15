@@ -320,3 +320,15 @@ test('the parsers see what they should', () => {
   assert.equal(stepText(steps, 4), '');
   assert.deepEqual(stepPointers('Step 6 of `SKILL.md` reads; step\n2 of `SKILL.md` and step 3 of README'), [6, 2]);
 });
+
+test('the report format has "Suppressions" before "Recommendations", a Root example line and a column per verdict', () => {
+  const headings = reportHeadings(SKILL);
+  const supp = headings.indexOf('Suppressions');
+  assert.ok(supp !== -1 && supp < headings.indexOf('Recommendations'), 'headings: ' + headings.join(', '));
+  assert.match(SKILL, /\n {3}- Root example: </);
+  const table = SKILL.split('\n').find((l) => l.startsWith('| Rule file | Rules |'));
+  assert.ok(table, 'the rule-file table is missing');
+  const columns = table.split('|').map((c) => c.trim()).filter(Boolean).slice(2);
+  assert.deepEqual(columns, definedVerdicts(RULE_SWEEP));
+  assert.match(SKILL, /\n### Ablation candidates\n/);
+});
