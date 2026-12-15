@@ -181,6 +181,8 @@ export function buildReport({ root, tree, maxCommits = DEFAULT_MAX_COMMITS, hist
   const suppressions = suppressionSection(root, files, { hotFiles: history ? historyBlock.hot_files : null, truncated: tree.truncated, ...suppressionOptions });
   const notReadLines = notRead({ sources, tree, ignored: tree.files.length - files.length });
   if (!suppressions.complete) notReadLines.push(suppressionGap(suppressions, tree));
+  const rulePaths = rulePathSection(root, files, checks);
+  if (rulePaths.not_read.some((n) => /time limit/.test(n.reason))) notReadLines.push('names in rule files after the time limit of the rule-path check');
   return {
     schema: 3,
     tool: 'factory-audit',
@@ -197,7 +199,7 @@ export function buildReport({ root, tree, maxCommits = DEFAULT_MAX_COMMITS, hist
     gaps: baselineGaps(checks),
     history: historyBlock,
     suppressions,
-    rule_paths: rulePathSection(root, files, checks),
+    rule_paths: rulePaths,
   };
 }
 

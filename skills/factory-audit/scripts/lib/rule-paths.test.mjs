@@ -55,6 +55,7 @@ test('names come from code spans and link targets; a workspace flag skips the pa
   assert.deepEqual(namesOnLine('Run `npm run build --workspace web` or `pnpm --filter web run x`.'), []);
   assert.deepEqual(namesOnLine('See [x](docs/a.md#top) and [y](<docs/b c.md>) and [z](mailto:a@b.c).'), [{ kind: 'path', value: 'docs/a.md' }]);
   assert.deepEqual(namesOnLine('Plain text src/a.ts is not read.'), []);
+  assert.deepEqual(namesOnLine('`npm run a && npm run b`').map((n) => n.value), ['a', 'b']);
   assert.deepEqual(namesOnLine('`npm run --silent build` and `npm run -s lint`'), [{ kind: 'package script', value: 'build' }, { kind: 'package script', value: 'lint' }]);
   assert.deepEqual(namesOnLine('`pnpm run -r build` and `pnpm -r run x` and `npm run --workspaces test`'), []);
   assert.deepEqual(namesOnLine('Then `npm run check.` and `npm run x:`'), [{ kind: 'package script', value: 'check' }, { kind: 'package script', value: 'x' }]);
@@ -119,4 +120,19 @@ test('a long line of unclosed link openers takes linear time', () => {
   const start = Date.now();
   assert.deepEqual(namesOnLine(line), []);
   assert.ok(Date.now() - start < 2000, 'took ' + (Date.now() - start) + ' ms');
+});
+
+test('a fence line with an info string opens a block but does not close one', () => {
+  const root = tree({ 'AGENTS.md': '```md\n```js\n`gone/a.md`\n```\n`gone/b.md`\n' });
+  assert.deepEqual(checkRulePaths(root, ['AGENTS.md']).missing, [{ path: 'AGENTS.md', line: 5, kind: 'path' }]);
+});
+
+test('the time limit stops the check, marks it incomplete and names where it stopped', () => {
+  const root = tree({ 'AGENTS.md': '`gone/a.md`\n`gone/b.md`\n`gone/c.md`\n', 'CLAUDE.md': '`gone/d.md`\n' });
+  let t = 0;
+  const r = checkRulePaths(root, ['AGENTS.md', 'CLAUDE.md'], [], { timeoutMs: 10, now: () => (t += 4) });
+  assert.equal(r.complete, false);
+  assert.deepEqual(r.missing.map((m) => m.line), [1]);
+  assert.deepEqual(r.not_read, [{ path: 'AGENTS.md', reason: 'in part: after the time limit at line 2' }, { path: 'CLAUDE.md', reason: 'after the time limit' }]);
+  assert.equal(checkRulePaths(root, ['AGENTS.md']).complete, true);
 });

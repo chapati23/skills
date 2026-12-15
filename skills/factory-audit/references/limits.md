@@ -73,5 +73,6 @@ apply to one audit. A step number names a step of `SKILL.md`.
   each rule file, in at most ten rule files and the review guide. It does
   not check a Make target, a tool command or a path with a placeholder, and
   it reads a path that a `.gitignore` ignores as present. A generated file
-  that no `.gitignore` names reads as missing until it is built.
+  that no `.gitignore` names reads as missing until it is built. It stops
+  after 10 seconds, and the "Not read" list then names where it stopped.
 - It applies no fix and writes no file.

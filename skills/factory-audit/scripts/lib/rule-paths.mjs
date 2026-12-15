@@ -12,7 +12,9 @@
 //     missing         [{ path, line, kind }], kind 'path' or 'package script', in file and line
 //                     order, at most MAX_MISSING items
 //     missing_omitted the count of the rest
-//     not_read        [{ path, reason }]: rule files that were not read
+//     not_read        [{ path, reason }]: rule files that were not read, or read in part
+//     complete        false when a rule file was not read, or the time limit (timeoutMs, one
+//                     deadline for the whole check, default RULE_PATHS_TIMEOUT_MS) stopped it
 //   }
 //
 // What is a name. Only the text of inline code spans (`...`) and the targets of Markdown links,
@@ -58,6 +60,7 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const RUN = /(?<![\w@.-])(?:npm|pnpm|yarn|bun)\s+run(?:-script)?\s+(?:-[\w-]+\s+)*([A-Za-z0-9_:.][A-Za-z0-9_:.-]*)(?![\w:.$<-])/;
 // An inline code span: a run of backticks, text, and a run of the same length (CommonMark).
 const CODE_SPAN = /(?<!`)(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
+const RUN_ALL = new RegExp(RUN.source, 'g');
 const WORKSPACE_FLAG = /(?:^|\s)(?:-w|--workspaces?|--filter|-F|-C|--prefix|--dir|--cwd|-r|--recursive)(?![\w-])/;
 
 function onDisk(root, rel) {
@@ -88,9 +91,10 @@ export function namesOnLine(line) {
   const out = [];
   for (const m of line.matchAll(CODE_SPAN)) {
     const span = m[2].trim();
-    const run = RUN.exec(span);
-    // A full stop or colon that ends a sentence is not part of the name.
-    if (run && !WORKSPACE_FLAG.test(span)) out.push({ kind: 'package script', value: run[1].replace(/[.:]+$/, '') });
+    // Every "run" of the span; a full stop or colon that ends a sentence is not part of the name.
+    if (!WORKSPACE_FLAG.test(span)) {
+      for (const run of span.matchAll(RUN_ALL)) out.push({ kind: 'package script', value: run[1].replace(/[.:]+$/, '') });
+    }
     for (const word of span.split(/\s+/)) {
       const p = pathCandidate(word);
       if (p !== null) out.push({ kind: 'path', value: p });
@@ -176,7 +180,11 @@ function pathMissing(root, ruleFile, value, ignoreCache) {
   return true;
 }
 
-export function checkRulePaths(root, ruleFiles, files = []) {
+export const RULE_PATHS_TIMEOUT_MS = 10000;
+
+export function checkRulePaths(root, ruleFiles, files = [], { timeoutMs = RULE_PATHS_TIMEOUT_MS, now = Date.now } = {}) {
+  const deadline = now() + timeoutMs;
+  let late = false;
   const fileSet = new Set([...files, 'package.json']);
   const scriptCache = new Map();
   const missing = [];
@@ -185,6 +193,11 @@ export function checkRulePaths(root, ruleFiles, files = []) {
   let filesChecked = 0;
   let namesChecked = 0;
   for (const ruleFile of [...new Set(ruleFiles)]) {
+    if (late || now() >= deadline) {
+      late = true;
+      notRead.push({ path: ruleFile, reason: 'after the time limit' });
+      continue;
+    }
     const scripts = nearestScripts(root, ruleFile, fileSet, scriptCache);
     const { text, skipped } = readCapped(root, ruleFile);
     if (text === null) {
@@ -193,14 +206,21 @@ export function checkRulePaths(root, ruleFiles, files = []) {
     }
     filesChecked += 1;
     let fence = null;
-    text.split(/\r?\n/).forEach((line, i) => {
-      const f = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-      if (f) {
-        if (fence === null) fence = f[1];
-        else if (f[1][0] === fence[0] && f[1].length >= fence.length) fence = null;
-        return;
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (now() >= deadline) {
+        late = true;
+        notRead.push({ path: ruleFile, reason: 'in part: after the time limit at line ' + (i + 1) });
+        break;
       }
-      if (fence !== null) return;
+      // An opening fence may carry an info string; a closing fence holds only the fence run.
+      const f = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (f && (fence === null || (f[1][0] === fence[0] && f[1].length >= fence.length && f[2].trim() === ''))) {
+        fence = fence === null ? f[1] : null;
+        continue;
+      }
+      if (fence !== null) continue;
       const seen = new Set();
       for (const name of namesOnLine(line)) {
         const key = name.kind + '\0' + name.value;
@@ -215,9 +235,10 @@ export function checkRulePaths(root, ruleFiles, files = []) {
           if (pathMissing(root, ruleFile, name.value, ignoreCache)) missing.push({ path: ruleFile, line: i + 1, kind: name.kind });
         }
       }
-    });
+    }
   }
   return {
+    complete: !late && notRead.length === 0,
     files_checked: filesChecked,
     names_checked: namesChecked,
     missing: missing.slice(0, MAX_MISSING),
