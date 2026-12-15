@@ -67,7 +67,7 @@ export function isExecutable(path) {
 }
 
 export function isText(path) {
-	return /\.(md|markdown|txt|ya?ml|json|toml|csv|html?|css|svg|xml|ini|cfg|conf|sh|bash|zsh|py|rb|pl|js|mjs|cjs|ts|tsx|jsx|glsl|frag|vert|wgsl)$/i.test(
+	return /\.(md|markdown|txt|ya?ml|json|toml|csv|html?|css|svg|xml|ini|cfg|conf|sh|bash|zsh|py|rb|pl|js|mjs|cjs|ts|tsx|jsx|glsl|frag|vert|wgsl|ps1|psm1|bat|cmd)$/i.test(
 		path,
 	) || !/\.[^/]+$/.test(path);
 }

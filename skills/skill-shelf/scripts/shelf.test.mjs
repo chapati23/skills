@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -23,7 +23,7 @@ import {
 	suggestDescription,
 	writeInCache,
 } from "./shelf.mjs";
-import { vet } from "./vet.mjs";
+import { isText, vet } from "./vet.mjs";
 
 const C1 = "1".repeat(40);
 const C2 = "2".repeat(40);
@@ -502,4 +502,66 @@ test("every id search prints resolves, also when a folder equals another skill's
 	const shelf = { repos: [repo] };
 	assert.equal(findSkill(shelf, skillId(repo, a)).skill, a);
 	assert.equal(findSkill(shelf, skillId(repo, b)).skill, b);
+});
+
+test("refresh reports a skill whose supporting files changed but SKILL.md did not", async () => {
+	const V3 = { ...V1, "skills/3d/sky-background/REFERENCES.md": "Changed guidance.\n" };
+	const fake = fakeRepo({ commits: { [C1]: V1, [C2]: V3, [C3]: V3 } });
+	const shelf = emptyShelf();
+	await shelve(fake.transport, shelf, "acme/skills");
+	fake.state.head = C2;
+	const [r] = await refresh(fake.transport, shelf);
+	assert.deepEqual(r.changed, ["skills/3d/sky-background (supporting files)"]);
+});
+
+test("Windows script files can be fetched for review", () => {
+	for (const f of ["scripts/setup.ps1", "x.bat", "y.cmd"]) assert.ok(isText(f), f);
+	assert.ok(!isText("tool.exe"));
+});
+
+test("a reference outside the skill folder is found in a truncated repository", async () => {
+	const files = {
+		"skills/x/SKILL.md": skillMd("x", "Does x."),
+		"skills/shared/guide.md": "shared\n",
+	};
+	const sha = (p) => gitBlobSha(Buffer.from(files[p]));
+	const transport = {
+		async api(path) {
+			if (path === `repos/a/b/git/trees/${C1}?recursive=1`) return { truncated: true, tree: [] };
+			if (path === `repos/a/b/git/trees/${C1}`) return { tree: [{ path: "skills", type: "tree", sha: "t-skills" }] };
+			if (path === "repos/a/b/git/trees/t-skills") return { tree: [{ path: "x", type: "tree", sha: "t-x" }, { path: "shared", type: "tree", sha: "t-shared" }] };
+			if (path === "repos/a/b/git/trees/t-x?recursive=1") return { tree: [{ path: "SKILL.md", type: "blob", sha: sha("skills/x/SKILL.md"), size: 9 }] };
+			if (path === "repos/a/b/git/trees/t-shared?recursive=1") return { tree: [{ path: "guide.md", type: "blob", sha: sha("skills/shared/guide.md"), size: 7 }] };
+			throw new ShelfError(`not found on GitHub: ${path}`);
+		},
+		async raw(_o, _r, _c, path) {
+			return Buffer.from(files[path]);
+		},
+	};
+	const shelf = { repos: [{ owner: "a", repo: "b", url: "u", commit: C1, only: "skills/x", skills: [{ name: "x", path: "skills/x", blob: sha("skills/x/SKILL.md") }] }] };
+	const cache = await mkdtemp(join(tmpdir(), "shelf-cache-"));
+	const res = await fetchSkill(transport, shelf, "x", { cache, files: ["../shared/guide.md"] });
+	assert.deepEqual(res.fetched.map((f) => f.path), ["skills/x/SKILL.md", "skills/shared/guide.md"]);
+});
+
+test("two waiters on a stale lock never both run their edit at once", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "shelf-stale-"));
+	const file = join(dir, "shelf.json");
+	await writeFile(`${file}.lock`, "dead");
+	const old = new Date(Date.now() - 120_000);
+	await utimes(`${file}.lock`, old, old);
+	let inside = 0;
+	let overlap = false;
+	const edit = (name) =>
+		mutateShelf(file, async (s) => {
+			inside++;
+			if (inside > 1) overlap = true;
+			await new Promise((r) => setTimeout(r, 40));
+			s.repos.push({ owner: "o", repo: name, url: "u", commit: C1, skills: [] });
+			inside--;
+		});
+	await Promise.all([edit("one"), edit("two"), edit("three")]);
+	assert.equal(overlap, false);
+	const saved = JSON.parse(await readFile(file, "utf8"));
+	assert.deepEqual(saved.repos.map((r) => r.repo).sort(), ["one", "three", "two"]);
 });

@@ -67,6 +67,36 @@ export async function saveShelf(file, shelf) {
 	await rename(tmp, file);
 }
 
+const lockAge = (path) => stat(path).then((s) => Date.now() - s.mtimeMs, () => null);
+
+// Remove a stale lock left by a command that died. Only the holder of a
+// second "break" lock may remove it, and it checks the age again while
+// holding that lock, so two waiters never remove each other's fresh lock.
+async function breakStaleLock(lock) {
+	const age = await lockAge(lock);
+	if (age === null || age <= LOCK_STALE_MS) return false;
+	const breaker = `${lock}.break`;
+	let held;
+	try {
+		held = await open(breaker, "wx");
+	} catch (err) {
+		if (err.code !== "EEXIST") throw err;
+		// A breaker that died while holding the break lock.
+		const bAge = await lockAge(breaker);
+		if (bAge !== null && bAge > LOCK_STALE_MS) await unlink(breaker).catch(() => {});
+		return false;
+	}
+	try {
+		const again = await lockAge(lock);
+		if (again === null || again <= LOCK_STALE_MS) return false;
+		await unlink(lock).catch(() => {});
+		return true;
+	} finally {
+		await held.close();
+		await unlink(breaker).catch(() => {});
+	}
+}
+
 // Read the shelf fresh, change it and write it back while holding a lock
 // file, so two commands never overwrite each other's changes. Network work
 // happens before this, on a snapshot; only the final edit runs locked.
@@ -83,10 +113,10 @@ export async function mutateShelf(file, change) {
 			break;
 		} catch (err) {
 			if (err.code !== "EEXIST") throw err;
-			const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
-			if (age > LOCK_STALE_MS) await unlink(lock).catch(() => {});
-			else if (Date.now() - start > LOCK_WAIT_MS) throw new ShelfError(`the shelf is locked by another command (${lock})`);
-			else await new Promise((r) => setTimeout(r, 100));
+			if (!(await breakStaleLock(lock))) {
+				if (Date.now() - start > LOCK_WAIT_MS) throw new ShelfError(`the shelf is locked by another command (${lock})`);
+				await new Promise((r) => setTimeout(r, 100));
+			}
 		}
 	}
 	try {
@@ -242,7 +272,9 @@ export async function refresh(transport, shelf, id, { apply = false, to = null, 
 		reports.push(report);
 		if (target === repo.commit) continue;
 		report.compare = `${repo.url}/compare/${repo.commit.slice(0, 12)}...${target.slice(0, 12)}`;
-		const found = skillFiles(await listTree(transport, gh, target, repo.only));
+		const nextTree = await listTree(transport, gh, target, repo.only);
+		const prevTree = await listTree(transport, gh, repo.commit, repo.only);
+		const found = skillFiles(nextTree);
 		const byDir = new Map(repo.skills.map((s) => [s.path, s]));
 		const nextDirs = new Set();
 		const toIndex = [];
@@ -256,6 +288,9 @@ export async function refresh(transport, shelf, id, { apply = false, to = null, 
 			} else if (old.blob !== e.sha) {
 				report.changed.push(dir);
 				toIndex.push(e);
+			} else if (folderDigest(prevTree, dir) !== folderDigest(nextTree, dir)) {
+				// SKILL.md is the same, but a reference or script it uses is not.
+				report.changed.push(`${dir} (supporting files)`);
 			}
 		}
 		for (const dir of byDir.keys()) if (!nextDirs.has(dir)) report.removed.push(dir);
@@ -277,6 +312,16 @@ export async function refresh(transport, shelf, id, { apply = false, to = null, 
 		report.applied = true;
 	}
 	return reports;
+}
+
+// The files under a skill folder and their blobs, as one comparable string.
+function folderDigest(tree, dir) {
+	const prefix = dir ? `${dir}/` : "";
+	return tree
+		.filter((e) => e.path.startsWith(prefix))
+		.map((e) => `${e.path}\0${e.sha}`)
+		.sort()
+		.join("\n");
 }
 
 // Normalise a file path given relative to the skill folder; refuse anything
@@ -355,16 +400,17 @@ export async function fetchSkill(transport, shelf, id, { files = [], cache } = {
 	} catch (err) {
 		treeError = err.message;
 	}
-	let repoTree = null;
 	for (const f of files) {
 		const full = resolveInRepo(skill.path, f);
 		let entry = tree?.find((e) => e.path === full);
 		if (!entry) {
-			// A file outside the skill folder needs the whole tree.
-			repoTree ??= await listTree(transport, gh, repo.commit).catch((err) => {
-				throw new ShelfError(`cannot list ${repoId(repo)} to fetch ${f}: ${err.message}`);
+			// A file outside the skill folder: list only the folder that holds
+			// it, which also works for a repository too large to list whole.
+			const parent = posix.dirname(full) === "." ? "" : posix.dirname(full);
+			const listed = await listTree(transport, gh, repo.commit, parent).catch((err) => {
+				throw new ShelfError(`cannot list ${repoId(repo)} to fetch ${shown(f)}: ${err.message}`);
 			});
-			entry = repoTree.find((e) => e.path === full);
+			entry = listed.find((e) => e.path === full);
 		}
 		if (!entry) throw new ShelfError(`${shown(full)} is not in ${repoId(repo)} at ${short(repo.commit)}`);
 		if (!isText(full)) throw new ShelfError(`${full} is not a text file; open it on GitHub instead`);
