@@ -95,7 +95,7 @@ For Germany-specific reports, verify FIFO/default country settings with the user
 
 ## Tax-Year Close Gates
 
-To finish a tax year, pass these four gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. Create the tax report only after all four are clean.
+To finish a tax year, pass these four gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. A fix at a later gate can also break an earlier gate, for example a new trade without a price. So when a later fix changes the book, run the earlier gates again. Create the tax report only after all four are clean on the final book.
 
 1. **Missing transactions.** Reconcile every row with `references/missing-transactions.md`. Also look for the gaps that the report does not list (see "Gaps the report does not list" in that file).
 2. **Duplicates.** Eliminate every duplicate in `Duplicate Transactions`. Review the import source of each side before you delete.
@@ -110,7 +110,7 @@ A common cause is a wrong ticker. Several coins can share a name and differ only
 
 1. Pick the variant whose price matches the other side of the trade and the market price at that time.
 2. Prove the choice by the contract address on the explorer (`references/chains.md`, "Token identity").
-3. Change all rows of that coin on that wallet together. A change to one row only splits the balance across two tickers and can make it negative.
+3. Change all rows of that coin on that wallet together. A change to one row only splits the balance across two tickers and can make it negative. Also check the linked transfer legs on other wallets: a deposit left on the old ticker no longer pairs with its withdrawal.
 
 Some notices are harmless: an NFT, or a coin that had no listed price at the time. Leave those, and record why.
 

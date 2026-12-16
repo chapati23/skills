@@ -299,7 +299,7 @@ An importer can save only the network fee of a swap and drop both token sides. S
 - a sale without a purchase, or a negative balance in the Transaction Flow Report,
 - transaction hashes that have only a fee row in the book.
 
-To find these gaps, compare the token transfers on chain with the book, per transaction hash. Add the missing swap as a Trade at the original timestamp. Do not book the fee a second time: the existing fee row already holds it.
+To find these gaps, compare the token transfers on chain with the book, per transaction hash. Propose each missing swap for approval as in step 6, with the type from step 5: a wrap or unwrap is **Swap (steuerfrei)**, a conversion between different assets is a **Trade**. Book it at the original timestamp. Do not book the fee a second time: the existing fee row already holds it.
 
 ## Things worth telling the user
 
