@@ -101,8 +101,30 @@ To finish a tax year, pass these five gates in this order. Each gate must be cle
 1. **Missing transactions.** Reconcile every row with `references/missing-transactions.md`. Also look for the gaps that the report does not list (see "Gaps the report does not list" in that file).
 2. **Duplicates.** Eliminate every duplicate in `Duplicate Transactions`. Review the import source of each side before you delete.
 3. **Validate Transactions.** Resolve every item: errors, warnings and notices. The page hides the notices by default. Set the filter to `Fehler | Warnungen | Hinweise`, or open `/validate_transactions.php?notices=1`. "Mispriced Trades" below covers the most common notice.
-4. **Transaction Flow Report** (`/double_entry_detailed.php`, German `Transaktionsfluss Report`, the detailed double-entry view). It must show no warning and no coin balance that is negative, even for a short time. A negative fiat balance is expected when the book does not track fiat deposits and withdrawals (see `doc-index.md`, "Negative fiat balances"). The report takes depot separation from the most recently generated tax report (CoinTracking's article "Working with the Transaction Flow Report" states this; not checked in the live UI): when that setting must change, generate a draft tax report with the intended settings first. The page shows the date of its last generated version, so press **Refresh** before you read it. **Show warnings only** filters the report to the problem rows. Trace a negative balance with `references/onchain-reconciliation.md`.
+4. **Transaction Flow Report** (`/double_entry_detailed.php`, German `Transaktionsfluss Report`, the detailed double-entry view). It must show no warning and no coin balance that is negative, even for a short time. A negative fiat balance is expected when the book does not track fiat deposits and withdrawals (see `doc-index.md`, "Negative fiat balances"). The report takes depot separation from the most recently generated tax report (confirmed in the live UI on 2026-12-16). Pass this gate with the setting that the final report uses, then run the test in "Per-Wallet Test With Depot Separation" below. The page shows the date of its last generated version, so press **Refresh** before you read it. **Show warnings only** filters the report to the problem rows. Trace a negative balance with `references/onchain-reconciliation.md`.
 5. **Warnings in the tax report itself.** Open the report that you just created. It must show no unexplained sale without a purchase, and every incoming asset with a value of 0 must have a recorded reason. A warning may stay only for a cause that you recorded and the user accepted, for example a gap in a filed year. The first four gates can all be clean while the report still has warnings. See "Tax Report Warnings" below.
+
+## Per-Wallet Test With Depot Separation
+
+Without depot separation (`Depottrennung`), one pool covers all wallets, so a gap in one wallet stays hidden while another wallet holds the same coin. A test run with separation on shows these gaps. Run it once per close, after gate 4 is clean, also when the final report runs without separation.
+
+1. Open the settings at `/tax/` and record them. Turn on **Depottrennung aktivieren**, change nothing else, and create a report. This is a test report: note its number and never use its figures for the return, because the cost basis differs.
+2. Read the warnings of the test report. They cover only its tax year.
+3. Open the Transaction Flow Report, press **Refresh**, wait until `Last generated` shows the new time, then use **Show warnings only**. This list covers all years. The button `Vorschau des Transaktionsfluss Reports` in the tax settings does not replace this step: its settings list does not name depot separation.
+4. Group the rows by wallet and coin, and look at the first row of each group. One gap marks every later row of that wallet: in one book, a single futures account caused 1,228 of 1,264 rows.
+5. Restore the setting. The switch keeps the value of the last created report, so turn it off, check the other settings, and create a new report. Refresh the Transaction Flow Report again and confirm that it has no warning. The new report replaces the earlier final report: compare the figures of both.
+
+| What the first row shows | Usual cause | Action |
+|---|---|---|
+| A sale and the deposit that funds it have the same second | The sale is processed before the deposit | Move the deposit to a time after its withdrawal and before the sale |
+| A shortfall of a few units of the eighth decimal | Rounding | See "Sales without a purchase" below |
+| A withdrawal slightly larger than the balance | A network fee that the wallet did not pay (sponsored gas), or a missing small receipt | Check the sender and the gas payer on chain |
+| The same sale twice in one second | Duplicate that the duplicate report does not list | Compare the trade IDs, then use gate 2 |
+| A balance that stays negative up to today | A missing deposit, also in fiat | Compare with the balance that the exchange reports (`check_data_health` for that account), then go back to gate 1 |
+
+A negative fiat balance on an exchange account with an API connection is a real gap when the exchange reports another balance. Do not dismiss it as untracked fiat. A warning in the test report can also appear for a transfer fee although the wallet never goes below zero; record it, and do not edit the row for it.
+
+Get the user's approval before you edit amounts or delete rows, and before any edit in a filed year.
 
 ## Tax Report Warnings
 
