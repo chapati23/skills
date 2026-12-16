@@ -41,7 +41,7 @@ Use both for reconciliation: browser to obtain current reported state, exports t
    - Review duplicates by source and transaction ID; do not delete all blindly if one side of a transfer may have been skipped.
    - Resolve missing transfers with `references/missing-transactions.md`.
 5. Reconcile balances.
-   - Run "Balance And Price Check" below: the Balance Check page, the project name and price of each held coin, and an external portfolio site when the user agrees.
+   - Run "Balance And Price Check" below: the Balance Check page, the project name and price of each held coin, and an external portfolio site when the user permits it.
    - Compare `API Live Data` reported balances with `Balance by Exchange` calculated balances where the Balance Check page has no live reading.
    - Cross-check important centralized exchange balances directly in the exchange account.
    - Cross-check on-chain wallets with block explorers or chain-specific balance tools.
@@ -138,23 +138,23 @@ This check compares the book of today with the accounts of today, so first bring
 **1. Balance Check page** (`/balancecheck`, German `Bilanzen Check`). Select an account to see the reported balance (`Gemeldete Bilanz`), the calculated balance (`Berechnete Bilanz`) and the difference for each coin.
 
 - Read every account, not only those with an orange dot. The page loads all accounts at once, and switching between them sent no further request when observed on 2026-12-16.
-- Read the label beside the account name. `Letzte Synchronisierung` or `Letzter Import` with a recent time is a live reading. An old time, `Letzte Anpassung` or `Importierte Daten` means that nothing current was compared, so a difference of 0 proves nothing there.
-- The page leaves out some held coins without a notice (on 2026-12-16 a staked token, the largest crypto position of the book, was not on it). Compare the coins of the page with the dashboard. Check each coin that only the dashboard shows on chain.
+- Read the label beside the account name. `Letzte Synchronisierung` or `Letzter Import` with a recent time shows that an import ran. An old time, `Letzte Anpassung` or `Importierte Daten` means that nothing current was compared. A difference of 0 proves nothing there. For each account without a current reading, and for a few accounts with one, read the balance on chain or in a current exchange statement. When neither exists, report the account as not verified; the gate is then open until the user accepts that gap.
+- The page leaves out some held coins without a notice (observed on 2026-12-16 with staked tokens). Compare the coins of the page with the dashboard. Check each coin that only the dashboard shows on chain.
 - A reported balance with a calculated balance of 0 is often spam with a false price, which can make the account total absurdly high. It is not in the book, so leave it out. First confirm that the token is worthless: the same pattern also shows a real receipt that the book does not have.
 - Explain each difference above the materiality limit. Usual harmless causes are one coin under two tickers (`WETH` and `ETH`, `DAI` and `XDAI`), two accounts that share one balance, fiat transfers to a bank that the import does not book, and a position that the live check does not know. Confirm the cause on chain or in the exchange records.
 
 **2. Dashboard** (`/dashboard`). It shows the project name and the price that CoinTracking uses for each held coin.
 
-- For each coin above the materiality limit, confirm that the project name is the token that the wallet holds. Compare the contract, not the symbol. An airdrop or a small token often gets the ticker of a better known project. Example of 2026-12-16: an airdropped token worth nothing appeared as another project with the same symbol and a four-digit value.
+- Take each coin above the materiality limit. Add each coin with no price or a price near 0 when its amount is not dust: estimate its value from an independent price first, because the dashboard hides a valuable coin that it cannot price. Report the coins whose value you could not find. For all of these, confirm that the project name is the token that the wallet holds. Compare the contract, not the symbol. An airdrop or a small token often gets the ticker of a better known project. For example, a worthless airdrop `XMPL` can appear as the listed project `XMPL` with a high value.
 - Compare the price with the price of that exact contract from an independent source (`references/chains.md`, "Historical prices"). Also check the liquidity: a price without a market is not a value.
 - Correct a wrong token with "Find the right variant" and "Rename and recheck" below. When no variant fits, use a ticker that CoinTracking does not know, so that the coin has no automatic price. First search the book for that ticker: it can already belong to an earlier investment in the same project. Then check every sale and every income row of the coin, because a wrong price there changes the tax result.
 - A wrong price on a coin that was received tax-free and never sold changes only the displayed total. A later sale would use the wrong lots, so correct it anyway.
 
 **3. An external portfolio site** (for example Octav or DeBank). It finds deposits in protocols, unclaimed rewards and accounts that the book does not know.
 
-- These sites receive the wallet addresses and can link them to one person. Use one only when the user names it or agrees.
+- These sites receive the wallet addresses and can link them to one person. Before you open one with addresses, get the user's permission to send these addresses to that service. A link with the addresses that the user gives you for this check is that permission.
 - Open each protocol position and find its counterpart in the book: a receipt token, a staked coin or an LP token. The book often holds it without a price, so compare the amounts and not the values.
-- A position without a counterpart is a missing source. Rebuild its history from the first deposit. Do not book only the difference. Find the withdrawal that funded it: the book can have paired that withdrawal with something else. On 2026-12-16 a coin that had funded a futures account was booked as the payment for an NFT, so no check showed a gap.
+- A position without a counterpart is a missing source. Rebuild its history from the first deposit. Do not book only the difference. Find the withdrawal that funded it: the book can have paired that withdrawal with something else. For example, a coin that funded a futures account can be booked as the payment for an NFT, and then no other check shows a gap.
 - Unclaimed rewards are not in the book. List them for the user, because the time of taxation can come before the claim. For Germany, the BMF letter of 6 March 2025 (Rz. 48a) counts unclaimed staking rewards at the end of the year at the latest.
 - The site has gaps too. A coin that it does not show is not proof of an error in the book.
 
