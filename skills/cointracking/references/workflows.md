@@ -96,12 +96,91 @@ For Germany-specific reports, verify FIFO/default country settings with the user
 
 ## Tax-Year Close Gates
 
-To finish a tax year, pass these four gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. A fix at a later gate can also break an earlier gate, for example a new trade without a price. So when a later fix changes the book, run the earlier gates again. Create the tax report only after all four are clean on the final book.
+To finish a tax year, pass these five gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. A fix at a later gate can also break an earlier gate, for example a new trade without a price. So when a later fix changes the book, run the earlier gates again. Create the tax report only after the first four are clean. The year is finished only when that report passes the fifth gate on the final book.
 
-1. **Missing transactions.** Reconcile every row with `references/missing-transactions.md`. Also look for the gaps that the report does not list (see "Gaps the report does not list" in that file).
+1. **Missing transactions.** Reconcile every row with `references/missing-transactions.md`. The page leaves out fiat by default (`Alle Währungen außer FIAT`), so it hides an unpaired USD transfer between two exchange accounts. Run it a second time with `Alle Währungen außer EUR` (or another account currency). Also look for the gaps that the report does not list (see "Gaps the report does not list" in that file).
 2. **Duplicates.** Eliminate every duplicate in `Duplicate Transactions`. Review the import source of each side before you delete.
 3. **Validate Transactions.** Resolve every item: errors, warnings and notices. The page hides the notices by default. Set the filter to `Fehler | Warnungen | Hinweise`, or open `/validate_transactions.php?notices=1`. "Mispriced Trades" below covers the most common notice.
-4. **Transaction Flow Report** (`/double_entry_detailed.php`, German `Transaktionsfluss Report`, the detailed double-entry view). It must show no warning and no coin balance that is negative, even for a short time. A negative fiat balance is expected when the book does not track fiat deposits and withdrawals (see `doc-index.md`, "Negative fiat balances"). The report takes depot separation from the most recently generated tax report (CoinTracking's article "Working with the Transaction Flow Report" states this; not checked in the live UI): when that setting must change, generate a draft tax report with the intended settings first. The page shows the date of its last generated version, so press **Refresh** before you read it. **Show warnings only** filters the report to the problem rows. Trace a negative balance with `references/onchain-reconciliation.md`.
+4. **Transaction Flow Report** (`/double_entry_detailed.php`, German `Transaktionsfluss Report`, the detailed double-entry view). It must show no warning and no coin balance that is negative, even for a short time. A negative fiat balance is expected when the book does not track fiat deposits and withdrawals (see `doc-index.md`, "Negative fiat balances"). The report takes depot separation from the most recently generated tax report (confirmed in the live UI on 2026-12-16). Pass this gate with the setting that the final report uses: when the last report used another setting, create a draft tax report with the intended settings first. Then run the test in "Per-Wallet Test With Depot Separation" below. The page shows the date of its last generated version, so press **Refresh** before you read it. **Show warnings only** filters the report to the problem rows. Trace a negative balance with `references/onchain-reconciliation.md`.
+5. **Warnings in the tax report itself.** Open the report that you just created. It must show no unexplained sale without a purchase, and every incoming asset with a value of 0 must have a recorded reason. A warning may stay only for a cause that you recorded and the user accepted, for example a gap in a filed year. The first four gates can all be clean while the report still has warnings. See "Tax Report Warnings" below.
+
+## Per-Wallet Test With Depot Separation
+
+Without depot separation (`Depottrennung`), one pool covers all wallets, so a gap in one wallet stays hidden while another wallet holds the same coin. A test run with separation on shows these gaps. Run it once per close, after gate 4 is clean. When the final report itself uses separation, gate 4 already covers this test: skip it.
+
+1. Open the settings at `/tax/` and record them. Turn on **Depottrennung aktivieren**, change nothing else, and create a report. This is a test report: note its number and never use its figures for the return, because the cost basis differs.
+2. Read the warnings of the test report. They cover only its tax year.
+3. Open the Transaction Flow Report, press **Refresh**, wait until `Last generated` shows the new time, then use **Show warnings only**. This list covers all years. The button `Vorschau des Transaktionsfluss Reports` in the tax settings does not replace this step: its settings list does not name depot separation.
+4. Group the rows by wallet and coin, and look at the first row of each group. One gap marks every later row until the balance recovers: in one book, a single futures account caused 1,228 of 1,264 rows. A separate gap starts at every row with `Bilanz bevor` at zero or more and `Bilanz danach` below zero. Both columns stay visible with the warning filter on, so check each of these rows.
+5. Restore the setting. The switch keeps the value of the last created report, so set it back to the value that you recorded in step 1, check the other settings, and create a new report. Refresh the Transaction Flow Report again and confirm that it has no warning. The new report replaces the earlier final report: compare the figures of both.
+
+| What the first row shows | Usual cause | Action |
+|---|---|---|
+| A sale and the deposit that funds it have the same second | The sale is processed before the deposit | Move the deposit to a time after its withdrawal and before the sale |
+| A shortfall of a few units of the eighth decimal | Rounding | First confirm that only rounding explains it, as in "Sales without a purchase" below. When the row is a transfer, do not lower it: that moves the gap to the receiving wallet. Raise the last receipt before it that is not a transfer by the shortfall, or lower the last sale. Then check both wallets |
+| A withdrawal slightly larger than the balance | A network fee that the wallet did not pay (sponsored gas), or a missing small receipt | Check the sender and the gas payer on chain |
+| The same sale twice in one second | Duplicate that the duplicate report does not list | Compare the trade IDs, then use gate 2. An automatic import can bring the deleted copy back (observed with Kraken). Then keep the copy, so that the importer recognises its ID, and remove its effect: no leg may change a balance by more than dust. Check every coin of the row, also the bought coin and the fee |
+| A sale in one sub-account of an exchange, the deposit in another | The internal transfer is not imported, or only one leg of it | Confirm the transfer in the exchange records. Add only the legs that the book does not have |
+| A balance that stays negative up to today | A missing deposit or internal transfer, also in fiat, or two accounts that share one balance | See "Compare with the exchange" below |
+
+**Compare with the exchange.** Read the balance that the exchange reports for each of its accounts (`check_data_health` with the account name). The tool returns only the differences, so use the Balance Check page or a statement for the full figures. First find out which accounts share one balance. Compare separate accounts one by one. For accounts that share a balance, add up their book balances and compare the sum with the shared balance once. When the two differ, look for a single row with the amount of the difference. Example (2026): after a user turned on Kraken's Unified Wallet, spot and futures shared one balance. The import booked the incoming amount on spot, but not the withdrawal from futures, so the book held the amount twice. Add the missing withdrawal. The futures account then stays negative in this test, because its later fees and losses draw on the shared balance: record that as the reason.
+
+A warning in the test report can also appear for a transfer fee although the wallet never goes below zero; record it, and do not edit the row for it.
+
+Get the user's approval before you edit amounts or delete rows, and before any edit in a filed year.
+
+## Roll Forward Report
+
+`/roll_forward.php` (German `Roll Forward / Prüfbericht`) lists every movement with its cost, sale price and difference. Tax advisors use it to find wrong lots. It has its own method, price, currency and depot separation settings and does not change the tax report. It shows old data until you press **Daten generieren**. On a book of 74,000 rows this took about 80 seconds.
+
+1. Set the method, price basis, currency selection and depot separation to the values of the tax report. Then press **Daten generieren** and wait until `Zuletzt generiert` shows the new time. Leave the date filter empty, because it can cut off earlier purchases. Keep the rows whose own date lies in the period of the tax report, for example by a search for the year.
+2. Compare the gain per coin with the gains table of the tax report. Most coins must agree.
+3. Expect one difference: this report books the coins received in a `Swap (steuerfrei)` at cost 0 (observed), and the tax report carries the cost over. So wrapped and migrated coins show a gain that is too high here. Do not correct the book for it. Tax-free airdrops also differ when the tax report sets them to cost 0.
+4. List the sales with proceeds below one fifth or above four times the cost. Each one needs a reason: a real price move, checked against an independent price, or an error. A typical error is a `Return LP Token` row with the value 0 although the pool paid out: the whole cost becomes a false loss. Type the value of the coins that the same transaction paid out.
+
+## Sources Without A Daily Import
+
+The other gates cannot see a source that stopped. Before the close, list the last transaction date of each wallet and its import source.
+
+- A wallet that was filled from files (for example Hyperliquid, Polymarket or an exchange without an API connection) ends at the last upload. Fetch the rest from the public interface or a new export. Compare both balances at the same time: book everything up to now and use the live balance, or use a statement of the closing date.
+- CoinTracking stops the daily import of a wallet after a long time without a login. The import page then shows an old `Letzter Check` date. Press **Aktualisieren** for each of these.
+- A book balance that differs from the live balance is not always a book error. The live check can miss a token or mix it with another token of the same name. Read the balance on chain before you book anything.
+
+## Tax Report Warnings
+
+A generated report shows its warnings in these places:
+
+- the report list at `/tax/`: a warning triangle next to the number of sales
+- the top of the report page: a box that counts the sales with a missing cost basis (`Veräußerung(en) mit fehlender Kostenbasis`) and the incoming assets with a value of 0
+- the gains table (`Gewinn- und Verlustbericht`): `Warnungen in diesem Report: <n>`, with the button **Warnungen anzeigen**
+- the CSV of the gains table: `Short (Warnung)` in the column `Short/Long`
+
+### Sales without a purchase
+
+The triangle means that a sale, a fee or a swap uses more of a coin than the purchases that the report sees before it. Check the report settings first: a filter that leaves out a wallet or a type, or a report without the previous trades, causes the same warning on a correct book. Then look at the amount.
+
+**A few units of the eighth decimal** (for example 0.00000001) point to a rounding gap. The book holds amounts rounded to eight decimals (observed) and most tokens have eighteen, so the booked sale can be 0.00000001 larger than the sum of the booked purchases. Confirm it before you edit: the full amounts on chain or in the exchange record must add up, so that only the rounding to eight decimals explains the gap. When they do not add up, treat it as a real gap. A row of type Swap (steuerfrei) carries the cost over and passes the gap on. In a token migration with a fixed rate of 5.5, a gap of 0.00000001 becomes 0.00000006 in the next swap. Get the user's approval for the rows and save their old amounts. Then fix the first confirmed gap of each chain:
+
+1. List the coin's rows in time order. Leave out the amounts of transfers between own wallets, but subtract every fee in that coin, also the fee of a transfer: a transfer fee of 0.00000001 is enough to cause the gap. Use the rows of all wallets when the report runs without depot separation (`Depottrennung`). When it runs with depot separation, use one wallet at a time and keep that wallet's transfers.
+2. Keep a running total. The first row that takes it below zero is the row to fix. When the total never goes below zero, an earlier swap passed the gap on: repeat the steps for the coin that was swapped into this one. When that coin has no gap either, the cause is a report setting.
+3. Lower the sold amount of that row by the shortfall, for example from 12.34567891 to 12.34567890. The shortfall is the amount below zero after the sale and any fee that the row charges in the same coin. Change nothing else in the row. When the row uses the coin only as its fee, lower the fee amount and leave the traded or transferred amount alone. When the row is a transfer between own wallets, do not lower it, because the gap moves to the receiving wallet. Raise the last receipt before it that is not a transfer, or lower the last sale, and check both wallets again.
+4. Follow the swaps from there before you edit a second row. The next warnings in the chain usually disappear with the first one.
+
+On 2026-12-16, three such edits cleared all six warnings of a report.
+
+**A larger amount** is a real gap: a purchase, a deposit or a whole import is missing, or two tickers split one coin. Go back to gate 1 and gate 3. Never lower the sold amount to hide a real gap.
+
+Do not change a row of a year whose tax return is already filed without the user's confirmation. When the first gap lies in a filed year, ask the user whether to correct that row. Do not move the correction to a later row that matches its record. Without the correction, leave the warning and record its cause and its effect in the account currency.
+
+### Incoming assets with a value of 0
+
+Open the list with **Überprüfe Einkommen**. Give every row one outcome: a value that you found and typed, or the reason why 0 is right (no market at receipt, a receipt token whose value is booked elsewhere, dust). A value of 0 understates income when the coin had a price on that day. A typed value changes the taxable income, so get the user's approval first and save the old value.
+
+### After a fix
+
+1. Wait for the recalculation, then run gates 1 to 4 again.
+2. Create a new report with the same settings. A finished report does not change when the book changes.
+3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date and type. Explain every difference. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference.
 
 ## Mispriced Trades
 
@@ -141,7 +220,22 @@ The rename is a bulk edit. Create a backup and get the user's confirmation for t
 
 A manual value is the fallback only when no variant fits the project and the price. Then report each such coin by name: say that no variant exists and which value you typed. Never leave a wrong or missing ticker out of the report.
 
-Some notices stay after the search: an NFT, or a coin for which no priced variant exists. Leave those, and record why.
+### Align both sides of a trade
+
+Some notices stay after the search: an NFT, a coin for which no priced variant exists, or a thin coin whose price differs from the fill. Clear them with a typed value when one side has a reliable price. When neither side has one, leave the notice and record why. In a sale between strangers, the side with the reliable price (fiat, a stablecoin or a major coin) is good evidence of what the other side was worth.
+
+1. First check that the row is a plain trade. These cases also raise the notice, but a typed value would hide a booking error:
+   - a claim where only a fee was paid: find out what the claim returned. Book a reward or an airdrop with its own type and the fee as a fee. Returned principal is a transfer back and not income (`references/classification.md`)
+   - a purchase through a bridge or relay that shows only the refund: book the purchase and the refund as separate rows (`references/transfer-patterns.md`)
+   - a closed loan where collateral and debt differ: both prices are right, so leave the notice and record the reason
+2. Create a backup. Get the user's approval for the list of rows, and save the old values of both sides.
+3. Start with two or three rows. Type the value of the reliable side into both value fields that **Asset Wert anpassen** opens (`Kaufwert` and `Verkaufswert`). Use the account currency at the trade time: 100 USDC is not 100 EUR.
+4. Recalculate, because the notice stays until then. Edit the other rows only after the notices of the first rows are gone.
+5. Reload the transaction table at the end and compare both values of every edited row. On 2026-12-16 one of 156 saved values was back at 0 after an automatic import had run during the edits.
+
+This is more than cosmetic. When both coins of a trade have a price, CoinTracking can take the proceeds from one side and the cost of the bought coin from the other side. The difference is then counted twice or left out. On 2026-12-16 two trades between small coins counted a gain twice, and equal values on both sides corrected it.
+
+Do not align rows of a year whose tax return is already filed without the user's confirmation: the new value can change the cost of coins that a filed return used.
 
 ## Report Link Hygiene
 

@@ -60,7 +60,7 @@ For monthly or quarterly accounting close:
    - Balance Check / Balance by Exchange
    - Double-Entry List
    - Latest tax report summary/details
-7. Generate or refresh the tax report only after import, validation, duplicate, missing-transfer, and balance issues are explained or fixed. To finish a tax year, pass the four gates in `references/workflows.md` ("Tax-Year Close Gates") in order: missing transactions, duplicates, every Validate Transactions item including the hidden notices, and a Transaction Flow Report with no warnings and no negative coin balance.
+7. Generate or refresh the tax report only after import, validation, duplicate, missing-transfer, and balance issues are explained or fixed. To finish a tax year, pass the five gates in `references/workflows.md` ("Tax-Year Close Gates") in order: missing transactions, duplicates, every Validate Transactions item including the hidden notices, a Transaction Flow Report with no warnings and no negative coin balance (plus one per-wallet test run with depot separation on), and a generated tax report without an unexplained warning (a sale without a purchase, or an incoming asset with a value of 0).
 8. Summarize status with: imports refreshed, unresolved issues, balance mismatches, spam changes, tax report settings, reported gain/tax numbers, and next actions.
 
 ## Export-First Analysis

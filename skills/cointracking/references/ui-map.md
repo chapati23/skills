@@ -21,6 +21,8 @@ other words in parentheses translate the meaning only, and their English UI labe
 | Trades backup and restore | `https://cointracking.info/backup_trades.php` | Not verified |
 | Validate Transactions, notices included | `https://cointracking.info/validate_transactions.php?notices=1` | Filter `Fehler \| Warnungen \| Hinweise` |
 | Transaction Flow Report (detailed double entry) | `https://cointracking.info/double_entry_detailed.php` | Transaktionsfluss Report |
+| Tax reports (list, settings, report warnings) | `https://cointracking.info/tax/` | Steuerberichte |
+| Roll Forward Report (cost and gain per movement) | `https://cointracking.info/roll_forward.php` | Roll Forward / Prüfbericht |
 
 `SKILL.md` gives the English paths `Reports -> Checks -> Missing Transactions` and
 `Account -> Trades Backup`; that they are the same menus was not verified, so rely on the URLs.
