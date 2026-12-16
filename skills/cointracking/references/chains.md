@@ -127,8 +127,9 @@ What goes wrong when you trace them by hand:
 - **RPC is the fallback.** When no usable explorer exists, query the chain directly. Find an endpoint
   (chainlist.org or the project's docs) and script the address's history. Public endpoints often
   prune historical state, so old blocks can need an archive node. This is often faster than a bad
-  explorer UI, and it is the right tool when the chain still runs but its front end does not. For
-  exact balances at a block or a date, use the `onchain-reconcile` skill.
+  explorer UI, and it is the right tool when the chain still runs but its front end does not.
+  [`references/chain-rpc.md`](chain-rpc.md) lists servers that worked, their limits and the rules
+  for a scan. For exact balances at a block or a date, use the `onchain-reconcile` skill.
 
 ## NFT trade IDs carry a suffix
 
@@ -170,6 +171,8 @@ Sources, most convenient first:
    account). It is already priced at the transaction date.
 2. CoinGecko's coin page, **Historical Data** tab, or the price chart with the date range set.
 3. Some explorers show a USD value next to the transfer, priced at the time.
+4. For a script, DefiLlama's historical price API; the CoinGecko public API rate-limits quickly. See
+   [`references/chain-rpc.md`](chain-rpc.md).
 
 Today's price is a valid shortcut only when the token is stable, or when the position is trivially
 small at both prices. A token that has fallen by 90% or more reads as de-minimis today although the
