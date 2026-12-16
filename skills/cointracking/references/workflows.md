@@ -115,20 +115,20 @@ A generated report shows its warnings in these places:
 
 ### Sales without a purchase
 
-The triangle means that a sale, a fee or a swap uses more of a coin than the purchases before it cover. The amount tells you the cause.
+The triangle means that a sale, a fee or a swap uses more of a coin than the purchases that the report sees before it. Check the report settings first: a filter that leaves out a wallet or a type, or a report without the previous trades, causes the same warning on a correct book. Then look at the amount.
 
-**A few units of the eighth decimal** (for example 0.00000001) is a rounding gap. CoinTracking stores eight decimals and most tokens have eighteen, so the booked sale can be 0.00000001 larger than the sum of the booked purchases. A tax-free swap passes the gap on: at a swap rate of 5.5, a gap of 0.00000001 becomes 0.00000006 in the next swap. Fix the first gap of each chain:
+**A few units of the eighth decimal** (for example 0.00000001) point to a rounding gap. CoinTracking stores eight decimals and most tokens have eighteen, so the booked sale can be 0.00000001 larger than the sum of the booked purchases. Confirm it before you edit: the full amounts on chain or in the exchange record must add up, so that only the cut to eight decimals explains the gap. When they do not add up, treat it as a real gap. A tax-free swap passes the gap on: at a swap rate of 5.5, a gap of 0.00000001 becomes 0.00000006 in the next swap. Fix the first confirmed gap of each chain:
 
 1. List the coin's rows in time order. Leave out the amounts of transfers between own wallets, but subtract every fee in that coin, also the fee of a transfer: a transfer fee of 0.00000001 is enough to cause the gap. Use the rows of all wallets when the report runs without depot separation (`Depottrennung`). When it runs with depot separation, use one wallet at a time and keep that wallet's transfers.
-2. Keep a running total. The first row that takes it below zero is the row to fix.
-3. Lower the sold amount of that row to the total that was available, for example from 12.34567891 to 12.34567890. Change nothing else in the row.
+2. Keep a running total. The first row that takes it below zero is the row to fix. When the total never goes below zero, the cause is a report setting and not the book.
+3. Lower the sold amount of that row to the total that was available, for example from 12.34567891 to 12.34567890. Change nothing else in the row. When the row uses the coin only as its fee, lower the fee amount and leave the traded or transferred amount alone.
 4. Follow the swaps from there before you edit a second row. The next warnings in the chain usually disappear with the first one.
 
 On 2026-12-16, three such edits cleared all six warnings of a report.
 
 **A larger amount** is a real gap: a purchase, a deposit or a whole import is missing, or two tickers split one coin. Go back to gate 1 and gate 3. Never lower the sold amount to hide a real gap.
 
-Do not change a row of a year whose tax return is already filed without the user's confirmation. When the first gap lies in a filed year, fix the first affected row of the open year instead, and say so.
+Do not change a row of a year whose tax return is already filed without the user's confirmation. When the first gap lies in a filed year, ask the user whether to correct that row. Do not move the correction to a later row that matches its record. Without the correction, leave the warning and record its cause and its effect in the account currency.
 
 ### Incoming assets with a value of 0
 
@@ -180,10 +180,10 @@ A manual value is the fallback only when no variant fits the project and the pri
 
 ### Align both sides of a trade
 
-Some notices stay after the search: an NFT, a coin for which no priced variant exists, or a thin coin whose price differs from the fill. Clear them with a typed value. In a sale between strangers, the side with the reliable price (fiat, a stablecoin or a major coin) is good evidence of what the other side was worth.
+Some notices stay after the search: an NFT, a coin for which no priced variant exists, or a thin coin whose price differs from the fill. Clear them with a typed value when one side has a reliable price. When neither side has one, leave the notice and record why. In a sale between strangers, the side with the reliable price (fiat, a stablecoin or a major coin) is good evidence of what the other side was worth.
 
 1. First check that the row is a plain trade. These cases also raise the notice, but a typed value would hide a booking error:
-   - a claim where only a fee was paid: book the tokens as an airdrop or income, and the fee as a fee
+   - a claim where only a fee was paid: find out what the claim returned. Book a reward or an airdrop with its own type and the fee as a fee. Returned principal is a transfer back and not income (`references/classification.md`)
    - a purchase through a bridge or relay that shows only the refund: book the purchase and the refund as separate rows
    - a closed loan where collateral and debt differ: both prices are right, so leave the notice and record the reason
 2. Get the user's approval for the list of rows, and save the old values of both sides.
