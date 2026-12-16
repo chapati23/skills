@@ -37,7 +37,7 @@ Use both for reconciliation: browser to obtain current reported state, exports t
    - Avoid overlapping API and CSV imports for the same account/time range unless intentional.
    - Use importer labels/trade groups so source attribution survives later audits.
 4. Validate data quality.
-   - Fix `Validate Transactions` red errors before warnings.
+   - Fix `Validate Transactions` red errors before warnings, then review the notices (hidden by default; see "Tax-Year Close Gates").
    - Review duplicates by source and transaction ID; do not delete all blindly if one side of a transfer may have been skipped.
    - Resolve missing transfers with `references/missing-transactions.md`.
 5. Reconcile balances.
@@ -81,7 +81,7 @@ For the close summary, record how many rows were resolved, which rows remain ope
 
 ## Tax Report Readiness
 
-Before generating a final tax report:
+Before generating a final tax report (for a tax-year close, the stricter "Tax-Year Close Gates" below also apply):
 
 - validate transactions report has no red errors
 - duplicate report has no unexplained duplicate clusters
@@ -92,6 +92,27 @@ Before generating a final tax report:
 - country, tax year/date range, currency, accounting method, depot separation, grouping, filters, previous-trade inclusion, and personal tax rate are explicitly recorded
 
 For Germany-specific reports, verify FIFO/default country settings with the user or their tax advisor. CoinTracking docs describe Germany as using a one-year holding-period exemption and typically FIFO, but do not treat that as tax advice.
+
+## Tax-Year Close Gates
+
+To finish a tax year, pass these four gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. Create the tax report only after all four are clean.
+
+1. **Missing transactions.** Reconcile every row with `references/missing-transactions.md`. Also look for the gaps that the report does not list (see "Gaps the report does not list" in that file).
+2. **Duplicates.** Eliminate every duplicate in `Duplicate Transactions`. Review the import source of each side before you delete.
+3. **Validate Transactions.** Resolve every item: errors, warnings and notices. The page hides the notices by default. Set the filter to `Fehler | Warnungen | Hinweise`, or open `/validate_transactions.php?notices=1`. "Mispriced Trades" below covers the most common notice.
+4. **Transaction Flow Report** (`/double_entry_detailed.php`, German `Transaktionsfluss Report`, the detailed double-entry view). It must show no warning and no balance that is negative, even for a short time. The page shows the date of its last generated version, so press **Refresh** first. **Show warnings only** filters the report to the problem rows. Trace a negative balance with `references/onchain-reconciliation.md`.
+
+## Mispriced Trades
+
+Validate Transactions often lists trades that are mispriced or have no price. Treat each one as a warning sign. The notice `Nicht übereinstimmende Asset Werte` (mismatched asset values) means that the two sides of a trade differ in value by more than 20 percent.
+
+A common cause is a wrong ticker. Several coins can share a name and differ only by a digit suffix (for example `XMPL` and `XMPL2`), and the importer can pick the wrong one. To fix it:
+
+1. Pick the variant whose price matches the other side of the trade and the market price at that time.
+2. Prove the choice by the contract address on the explorer (`references/chains.md`, "Token identity").
+3. Change all rows of that coin on that wallet together. A change to one row only splits the balance across two tickers and can make it negative.
+
+Some notices are harmless: an NFT, or a coin that had no listed price at the time. Leave those, and record why.
 
 ## Report Link Hygiene
 

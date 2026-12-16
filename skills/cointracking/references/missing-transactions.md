@@ -291,6 +291,16 @@ Then reload the missing-transactions page and confirm that the rows are gone. If
 still listed with a small residual, the other side needs the same correction. When a row stays
 unmatched on purpose, add a comment that says why.
 
+## Gaps the report does not list
+
+An importer can save only the network fee of a swap and drop both token sides. Such a swap is not a transfer, so it never shows in the Missing Transactions list. It shows in other ways:
+
+- an end balance that differs from the chain,
+- a sale without a purchase, or a negative balance in the Transaction Flow Report,
+- transaction hashes that have only a fee row in the book.
+
+To find these gaps, compare the token transfers on chain with the book, per transaction hash. Add the missing swap as a Trade at the original timestamp. Do not book the fee a second time: the existing fee row already holds it.
+
 ## Things worth telling the user
 
 - **Rows dated years ago but added recently** (`Hinzugefügt am`): CoinTracking changed an
