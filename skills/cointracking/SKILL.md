@@ -40,7 +40,7 @@ For monthly or quarterly accounting close:
 1. Create a backup: `Account -> Trades Backup`.
 2. Refresh imports: visit `Imports`, check every API/blockchain/CSV importer, click `Check Now` where needed, and note warnings, stale jobs, or permission errors.
 3. Validate transaction hygiene:
-   - `Reports -> Checks -> Validate Transactions`: fix red errors first, then orange warnings, then the notices, which the page hides by default. A missing or mismatched price often means a wrong ticker variant; see `references/workflows.md`.
+   - `Reports -> Checks -> Validate Transactions`: fix red errors first, then orange warnings, then the notices, which the page hides by default. A missing or mismatched price often means a wrong ticker variant. Search the variants before you type a manual value, never call a wrong ticker cosmetic, and report every coin you could not fix; see "Mispriced Trades" in `references/workflows.md`.
    - `Reports -> Checks -> Duplicate Transactions`: review duplicate sources before deletion.
    - `Reports -> Checks -> Missing Transactions`: prioritize unmatched or low-confidence transfers; resolve them with `references/missing-transactions.md`.
    - `Analysis -> Transactions -> Double-Entry List`: export CSV/Excel and inspect ledger warnings or unusual imbalances.
