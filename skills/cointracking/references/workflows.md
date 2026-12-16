@@ -120,9 +120,12 @@ Without depot separation (`Depottrennung`), one pool covers all wallets, so a ga
 | A shortfall of a few units of the eighth decimal | Rounding | See "Sales without a purchase" below |
 | A withdrawal slightly larger than the balance | A network fee that the wallet did not pay (sponsored gas), or a missing small receipt | Check the sender and the gas payer on chain |
 | The same sale twice in one second | Duplicate that the duplicate report does not list | Compare the trade IDs, then use gate 2 |
-| A balance that stays negative up to today | A missing deposit, also in fiat | Compare with the balance that the exchange reports (`check_data_health` for that account), then go back to gate 1 |
+| A sale in one sub-account of an exchange, the deposit in another | The internal transfer is not imported | Add the withdrawal and the deposit between the sub-accounts |
+| A balance that stays negative up to today | A missing deposit or internal transfer, also in fiat, or two accounts that share one balance | See "Compare with the exchange" below |
 
-A negative fiat balance on an exchange account with an API connection is a real gap when the exchange reports another balance. Do not dismiss it as untracked fiat. A warning in the test report can also appear for a transfer fee although the wallet never goes below zero; record it, and do not edit the row for it.
+**Compare with the exchange.** Read the balance that the exchange reports for each of its accounts (`check_data_health` with the account name). Do not judge one account alone: add up the book balances of all accounts of that exchange first. When the sum differs from the reported balance, look for a single row with the amount of the difference. Example (2026): after a user turned on Kraken's Unified Wallet, spot and futures shared one balance. The import booked the incoming amount on spot, but not the withdrawal from futures, so the book held the amount twice. Add the missing withdrawal. The futures account then stays negative in this test, because its later fees and losses draw on the shared balance: record that as the reason.
+
+A warning in the test report can also appear for a transfer fee although the wallet never goes below zero; record it, and do not edit the row for it.
 
 Get the user's approval before you edit amounts or delete rows, and before any edit in a filed year.
 
