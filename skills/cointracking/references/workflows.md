@@ -98,7 +98,7 @@ For Germany-specific reports, verify FIFO/default country settings with the user
 
 To finish a tax year, pass these five gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. A fix at a later gate can also break an earlier gate, for example a new trade without a price. So when a later fix changes the book, run the earlier gates again. Create the tax report only after the first four are clean. The year is finished only when that report passes the fifth gate on the final book.
 
-1. **Missing transactions.** Reconcile every row with `references/missing-transactions.md`. Also look for the gaps that the report does not list (see "Gaps the report does not list" in that file).
+1. **Missing transactions.** Reconcile every row with `references/missing-transactions.md`. The page leaves out fiat by default (`Alle Währungen außer FIAT`), so it hides an unpaired USD transfer between two exchange accounts. Run it a second time with `Alle Währungen außer EUR` (or another account currency). Also look for the gaps that the report does not list (see "Gaps the report does not list" in that file).
 2. **Duplicates.** Eliminate every duplicate in `Duplicate Transactions`. Review the import source of each side before you delete.
 3. **Validate Transactions.** Resolve every item: errors, warnings and notices. The page hides the notices by default. Set the filter to `Fehler | Warnungen | Hinweise`, or open `/validate_transactions.php?notices=1`. "Mispriced Trades" below covers the most common notice.
 4. **Transaction Flow Report** (`/double_entry_detailed.php`, German `Transaktionsfluss Report`, the detailed double-entry view). It must show no warning and no coin balance that is negative, even for a short time. A negative fiat balance is expected when the book does not track fiat deposits and withdrawals (see `doc-index.md`, "Negative fiat balances"). The report takes depot separation from the most recently generated tax report (confirmed in the live UI on 2026-12-16). Pass this gate with the setting that the final report uses: when the last report used another setting, create a draft tax report with the intended settings first. Then run the test in "Per-Wallet Test With Depot Separation" below. The page shows the date of its last generated version, so press **Refresh** before you read it. **Show warnings only** filters the report to the problem rows. Trace a negative balance with `references/onchain-reconciliation.md`.
@@ -117,9 +117,9 @@ Without depot separation (`Depottrennung`), one pool covers all wallets, so a ga
 | What the first row shows | Usual cause | Action |
 |---|---|---|
 | A sale and the deposit that funds it have the same second | The sale is processed before the deposit | Move the deposit to a time after its withdrawal and before the sale |
-| A shortfall of a few units of the eighth decimal | Rounding | See "Sales without a purchase" below |
+| A shortfall of a few units of the eighth decimal | Rounding | When the row is a transfer, do not lower it: that moves the gap to the receiving wallet. Raise the last receipt before it by the shortfall, or lower the last sale. Otherwise see "Sales without a purchase" below |
 | A withdrawal slightly larger than the balance | A network fee that the wallet did not pay (sponsored gas), or a missing small receipt | Check the sender and the gas payer on chain |
-| The same sale twice in one second | Duplicate that the duplicate report does not list | Compare the trade IDs, then use gate 2 |
+| The same sale twice in one second | Duplicate that the duplicate report does not list | Compare the trade IDs, then use gate 2. An automatic import can bring the deleted copy back (observed with Kraken). Then keep the copy and change it to a tax-free row without the sale |
 | A sale in one sub-account of an exchange, the deposit in another | The internal transfer is not imported | Add the withdrawal and the deposit between the sub-accounts |
 | A balance that stays negative up to today | A missing deposit or internal transfer, also in fiat, or two accounts that share one balance | See "Compare with the exchange" below |
 
@@ -128,6 +128,23 @@ Without depot separation (`Depottrennung`), one pool covers all wallets, so a ga
 A warning in the test report can also appear for a transfer fee although the wallet never goes below zero; record it, and do not edit the row for it.
 
 Get the user's approval before you edit amounts or delete rows, and before any edit in a filed year.
+
+## Roll Forward Report
+
+`/roll_forward.php` (German `Roll Forward / Prüfbericht`) lists every movement with its cost, sale price and difference. Tax advisors use it to find wrong lots. It has its own method, price, currency and depot separation settings and does not change the tax report. Press **Daten generieren** first: the page shows old data until then. On a book of 74,000 rows this took about 80 seconds.
+
+1. Choose the method and price basis of the tax report. Leave the date filter empty, because it can cut off earlier purchases. Search for `.2026` instead to see one year.
+2. Compare the gain per coin with the gains table of the tax report. Most coins must agree.
+3. Expect one difference: this report books the coins received in a `Swap (steuerfrei)` at cost 0 (observed), and the tax report carries the cost over. So wrapped and migrated coins show a gain that is too high here. Do not correct the book for it. Tax-free airdrops also differ when the tax report sets them to cost 0.
+4. List the sales with proceeds below one fifth or above four times the cost. Each one needs a reason: a real price move, checked against an independent price, or an error. A typical error is a `Return LP Token` row with the value 0 although the pool paid out: the whole cost becomes a false loss. Type the value of the coins that the same transaction paid out.
+
+## Sources Without A Daily Import
+
+The other gates cannot see a source that stopped. Before the close, list the last transaction date of each wallet and its import source.
+
+- A wallet that was filled from files (for example Hyperliquid, Polymarket or an exchange without an API connection) ends at the last upload. Fetch the rest from the public interface or a new export, and compare the closing balance with the live balance.
+- CoinTracking stops the daily import of a wallet after a long time without a login. The import page then shows an old `Letzter Check` date. Press **Aktualisieren** for each of these.
+- A book balance that differs from the live balance is not always a book error. The live check can miss a token or mix it with another token of the same name. Read the balance on chain before you book anything.
 
 ## Tax Report Warnings
 

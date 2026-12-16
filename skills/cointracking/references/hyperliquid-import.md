@@ -35,7 +35,9 @@ No API key is needed; queries are keyed by address. Send `POST https://api.hyper
 with one of these `type` values:
 
 - `userFunding` (`startTime` is required): funding events (`delta.usdc`, `coin`, `fundingRate`,
-  `hash`, `time`).
+  `hash`, `time`). Older hourly events come back as one row per UTC day: `nSamples` is the
+  number of hours, and the time stamp is the start of that day. When the book already holds some
+  hours of the day, book only the rest.
 - `userNonFundingLedgerUpdates`: deposits, `spotTransfer`, `accountClassTransfer` (spot to perp
   and back) and liquidations. It separates real transfers from internal moves.
 - `userFills` or `userFillsByTime`: per-fill closed PnL.
