@@ -190,8 +190,20 @@ cmd_edit_draft() {
   local draft_id="$1"
   validate_draft_id "$draft_id"
   local text="$2"
-  shift 2
+  shift
   local platforms="x" is_thread=false media=()
+
+  # Read stdin when the text is "-" or replaced by a leading option, as
+  # create-draft does: neither may become the draft's text.
+  if [[ "$text" == "-" || "$text" == --* ]]; then
+    [[ "$text" == "-" ]] && shift
+    text=$(cat)
+  else
+    shift
+  fi
+
+  # An edit replaces the whole text, so a blank one would clear the draft.
+  [[ "$text" == *[![:space:]]* ]] || die "No text provided; nothing was changed"
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -347,7 +359,8 @@ Commands:
     --platform <x,linkedin,...>            Platforms (default: x)
     --schedule <iso8601|next-free-slot|now>  Schedule the draft (iso8601 needs a timezone; now publishes)
     --media <n>=<media_id>[,<media_id>...] Attach media to post n (1-based; repeatable)
-  edit-draft <draft_id> <text> [options]   Edit a draft; each post keeps its media unless --media names it
+  edit-draft <draft_id> <text> [options]   Edit a draft (use "-" to read the text from stdin); each post keeps
+                                         its media unless --media names it
     --thread                               Treat text as thread (split on \n---\n)
     --platform <x,linkedin,...>            Platforms (default: x)
     --media <n>=[<media_id>,...]           Replace post n's media; "<n>=" removes it

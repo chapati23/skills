@@ -372,6 +372,25 @@ class TypefullyScriptTest(unittest.TestCase):
         self.assertIn(f"x post 3 is removed with its media {MEDIA_C}", res.stderr)
         self.assertIn("x had 3 post(s), now 2", res.stderr)
 
+    def test_edit_draft_reads_the_text_from_stdin(self):
+        # "-" and a leading option once became the draft's text.
+        self.server.draft = self.draft_with_media()
+        for args in (("-", "--thread"), ("--thread",)):
+            self.server.requests.clear()
+            res = self.run_script("edit-draft", "5", *args, stdin="one\n---\n--two\n",
+                                  social_set="7")
+            self.assertEqual(res.returncode, 0, (args, res.stderr))
+            posts = json.loads(self.writes()[0]["body"])["platforms"]["x"]["posts"]
+            self.assertEqual([p["text"] for p in posts], ["one", "--two"], args)
+
+    def test_edit_draft_refuses_a_blank_text(self):
+        self.server.draft = self.draft_with_media()
+        for args in (("",), (" \n",), ("-",), ("--thread",)):
+            res = self.run_script("edit-draft", "5", *args, social_set="7")
+            self.assertEqual(res.returncode, 1, (args, res.stderr))
+            self.assertIn("No text provided", res.stderr)
+        self.assertEqual(self.server.requests, [])
+
     def test_edit_draft_media_option_replaces_or_clears_one_post(self):
         self.server.draft = self.draft_with_media()
         res = self.run_script("edit-draft", "5", "one\n---\ntwo\n---\nthree", "--thread",
