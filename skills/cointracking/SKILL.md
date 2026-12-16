@@ -40,7 +40,7 @@ For monthly or quarterly accounting close:
 1. Create a backup: `Account -> Trades Backup`.
 2. Refresh imports: visit `Imports`, check every API/blockchain/CSV importer, click `Check Now` where needed, and note warnings, stale jobs, or permission errors.
 3. Validate transaction hygiene:
-   - `Reports -> Checks -> Validate Transactions`: fix red errors first, then orange warnings, then the notices, which the page hides by default. A missing or mismatched price often means a wrong ticker variant; see `references/workflows.md`.
+   - `Reports -> Checks -> Validate Transactions`: fix red errors first, then orange warnings, then the notices, which the page hides by default. A missing or mismatched price often means a wrong ticker variant. Search the variants before you type a manual value, never call a wrong ticker cosmetic, and report every coin you could not fix; see "Mispriced Trades" in `references/workflows.md`.
    - `Reports -> Checks -> Duplicate Transactions`: review duplicate sources before deletion.
    - `Reports -> Checks -> Missing Transactions`: prioritize unmatched or low-confidence transfers; resolve them with `references/missing-transactions.md`.
    - `Analysis -> Transactions -> Double-Entry List`: export CSV/Excel and inspect ledger warnings or unusual imbalances.
@@ -106,6 +106,7 @@ Load only the reference needed for the task:
 - `references/missing-transactions.md`: per-row resolution of unmatched deposits and withdrawals: effort by value, filters, trade-ID anatomy, counterpart search, origin tracing, type choice, approval and apply.
 - `references/transfer-patterns.md`: worked recipes for recurring cases such as wrap mismatches, mass distributions, swap-and-bridge, un-imported chains, spam NFTs and intent swaps.
 - `references/chains.md`: Börse prefix to explorer mapping, trade-ID parsing, contract names, fringe chains, historical prices, and the Hyperliquid L1 and HyperEVM split.
+- `references/chain-rpc.md`: keyless public chain servers per chain, measured log-range limits, failed servers, and rules for scripted chain scans.
 - `references/ui-map.md`: German UI pages, filters, advanced search, edit dialog, type grid, spam and delete, and safe bulk selection.
 - `references/bulk-workflow.md`: offline classification and bulk apply for large backlogs, with the scripts above.
 - `references/hyperliquid-import.md`: Hyperliquid import paths and the cleanup of mis-booked `HYPE` rows.

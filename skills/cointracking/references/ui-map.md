@@ -239,6 +239,10 @@ long lists of bridged and wrapped variants. Typing `USDC` offers `USDCE` (Sonic 
 and more. Choose on purpose: a variant that the rest of the book does not use recreates the
 ticker mismatch that put the entry on the list.
 
+The same autocomplete is the fastest way to find the right variant for a mispriced coin. Each entry
+shows the ticker and the project name, and a search by project name also finds a coin that was
+renamed. "Mispriced Trades" in [`references/workflows.md`](workflows.md) gives the procedure.
+
 Recommended conventions for inserted transactions, with their reasons:
 
 - Trade group **`Bridge`** on both legs of a cross-chain movement, so that the pair stays traceable.

@@ -106,13 +106,35 @@ To finish a tax year, pass these four gates in this order. Each gate must be cle
 
 Validate Transactions often lists trades that are mispriced or have no price. Treat each one as a warning sign. The notice `Nicht übereinstimmende Asset Werte` (mismatched asset values) means that the two sides of a trade differ in value by more than 20 percent.
 
-A common cause is a wrong ticker. Several coins can share a name and differ only by a digit suffix (for example `XMPL` and `XMPL2`), and the importer can pick the wrong one. To fix it:
+A common cause is a wrong ticker. Several coins can share a name and differ only by a digit suffix (for example `XMPL` and `XMPL2`), and the importer or an exchange import can pick the wrong one. Search for the right variant before you do anything else. The search takes minutes.
 
-1. Pick the variant whose price matches the other side of the trade and the market price at that time.
-2. Prove the choice by the contract address on the explorer (`references/chains.md`, "Token identity").
-3. Change all rows of that coin on that wallet together. A change to one row only splits the balance across two tickers and can make it negative. Also check the linked transfer legs on other wallets: a deposit left on the old ticker no longer pairs with its withdrawal.
+A wrong ticker is never cosmetic, even when the fiat side of a trade sets the value. The coin can carry a wrong price in the balances and in later trades. It can also split one coin's purchase lots over two tickers, and FIFO then matches a sale against the wrong lots.
 
-Some notices are harmless: an NFT, or a coin that had no listed price at the time. Leave those, and record why.
+### Find the right variant
+
+1. Open the edit dialog of any transaction (`references/ui-map.md`, "Editing a transaction"). Type in the **Währung** field. The autocomplete lists every variant with its project name.
+2. Search by the symbol and by the project name. A renamed coin sits under its new symbol: on 2026-12-16, Toncoin was listed as `GRAM2 -> Gram prev. Toncoin`, and `TON` was Tokamak Network. `[Toter Coin]` marks a dead series.
+3. Choose the candidate by project. When the coin has a contract, the chain and the contract address must match (`references/chains.md`, "Token identity"); a migrated token can have an old and a new contract under one project. Use the issuer only for a coin without a contract.
+4. Confirm it by price. Compare the variant's price with the book's own fills of the coin against EUR, USD or USDC on the same day. When the book has no such fill (an airdrop or a transfer only), use an independent historical price (`references/chains.md`, "Historical prices").
+5. Check whether the right variant is already in the book under another ticker. Example of 2026-12-16: one coin was booked as `LIGHTER` and as `LIT5` (Lighter) at the same time.
+
+Examples from the autocomplete on 2026-12-16: `AUSD -> Avaware USD` and `AUSD5 -> AUSD`; `VVV -> Venice-token` and `VVV3 -> Venice Token`; `YEET2 -> YEET DAO` and `YEET3 -> Yeet`; `GRASS` and `GRASS4`. After the renames `AUSD` to `AUSD5`, `VVV` to `VVV3`, `GRASS` to `GRASS4`, `LIGHTER` to `LIT5` and `YEET` to `YEET3`, every price matched the fills. The list changes, so search every time.
+
+### Rename and recheck
+
+The rename is a bulk edit. Create a backup and get the user's confirmation for the affected rows first, as the Operating Model in `SKILL.md` requires.
+
+1. Rename every row of the coin that carries the wrong ticker: all wallets, all years, and the buy, sell and fee side. A multi-row edit changes one side at a time, so run it once for each side. A change to some rows only splits the balance across two tickers and can make it negative.
+2. Check the linked transfer legs on other wallets: a deposit left on the old ticker no longer pairs with its withdrawal.
+3. Remove each manual value (**Asset Wert anpassen**) that was typed to make up for the wrong ticker. The automatic price must show again so that you can test it. Keep a manual value that has another, verified reason, and record it. On 2026-12-16, the multi-row rename removed the typed values of the edited rows; check which are left and which were lost, and type a lost verified value again.
+4. Values show 0 after a multi-row edit until the recalculation finishes. Wait for it, then read the prices again and check the notices list again.
+5. Test the price on every row date, not on one row. The right ticker can still carry a wrong price on some days. Example of 2026-12-16: after `TON` to `GRAM2`, two of three fills matched, and on one day CoinTracking's price was about a quarter of the fill. In a trade against fiat or USDC, the Best Price conversion method values the trade by the fiat or stablecoin side, so such a day does not change the result. CoinTracking's article "Conversion method" states that Purchase Prices and Transaction Prices can use the coin's own price instead. Check the account's conversion method and the report value of that trade before you call the day harmless, and record the day and the reason.
+
+### When no variant fits
+
+A manual value is the fallback only when no variant fits the project and the price. Then report each such coin by name: say that no variant exists and which value you typed. Never leave a wrong or missing ticker out of the report.
+
+Some notices stay after the search: an NFT, or a coin for which no priced variant exists. Leave those, and record why.
 
 ## Report Link Hygiene
 

@@ -15,6 +15,10 @@ to confirm known native or token balances and transaction receipts.
   owner and mint. Use signature and transaction reads for activity. Include
   all relevant token accounts.
 - Use a separate cited price source for USD values. A raw balance is not a price.
+- For keyless public servers per chain, their measured `eth_getLogs` range limits, servers that
+  failed, and rules for scripted scans, read the `cointracking` skill's
+  [`references/chain-rpc.md`](../../cointracking/references/chain-rpc.md). That table is kept there
+  only.
 - Use protocol-specific read-only data for DeFi positions and explorer NFT views
   for collectibles. Mark unavailable evidence unknown rather than zero.
 
