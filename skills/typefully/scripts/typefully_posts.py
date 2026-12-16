@@ -12,7 +12,8 @@ read never becomes a PATCH that drops media.
 
 Each post keeps the media_ids its current version has at the same position on
 the same platform, unless a --media option names that post. Prints the JSON
-object for "platforms"; exits 2 with a message on stderr for a bad option.
+object for "platforms"; exits 2 with a message on stderr for a bad option, and 1
+when no post holds any text, so a blank edit never clears a draft.
 """
 
 import json
@@ -116,6 +117,9 @@ def main(argv):
                                                argv[3], argv[4:])
     draft = read_draft() if mode == "edit" else {}
     texts = split_posts(text, is_thread)
+    if not any(texts):
+        print("Error: No text provided; nothing was changed", file=sys.stderr)
+        sys.exit(1)
     media = parse_media(specs, len(texts))
     out = {p: build_platform(p, texts, media, draft) for p in platforms.split(",")}
     print(json.dumps(out))

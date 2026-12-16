@@ -145,20 +145,26 @@ cmd_get_draft() {
   api GET "/social-sets/${SOCIAL_SET_ID}/drafts/${draft_id}"
 }
 
+# Sets the caller's text to all of stdin. $(cat) alone drops the last newline,
+# and a thread separator at the end would then become text. Call it after the
+# options are checked, so that a bad option never waits for input.
+read_stdin_text() {
+  text=$(cat; printf .)
+  text="${text%.}"
+}
+
 cmd_create_draft() {
-  local text=""
+  local text="" from_stdin=false
   local platforms="x" schedule="" is_thread=false media=()
 
   # Read stdin when the text is "-", omitted, or replaced by a leading option
   if [[ $# -eq 0 || "$1" == "-" || "$1" == --* ]]; then
-    text=$(cat)
+    from_stdin=true
     [[ $# -gt 0 && "$1" == "-" ]] && shift
   else
     text="$1"
     shift
   fi
-
-  [[ -z "$text" ]] && die "No text provided"
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -169,6 +175,7 @@ cmd_create_draft() {
       *) die "Unknown option: $1" ;;
     esac
   done
+  [[ "$from_stdin" == false ]] || read_stdin_text
 
   local platform_json
   platform_json=$(build_platforms_json create "$text" "$is_thread" "$platforms" \
@@ -189,9 +196,14 @@ cmd_create_draft() {
 cmd_edit_draft() {
   local draft_id="$1"
   validate_draft_id "$draft_id"
-  local text="$2"
-  shift 2
+  local text="$2" from_stdin=false
+  shift
   local platforms="x" is_thread=false media=()
+
+  # Read stdin when the text is "-" or replaced by a leading option, as
+  # create-draft does: neither may become the draft's text.
+  [[ "$text" == "-" || "$text" == --* ]] && from_stdin=true
+  [[ "$text" == --* ]] || shift
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -201,9 +213,10 @@ cmd_edit_draft() {
       *) die "Unknown option: $1" ;;
     esac
   done
+  [[ "$from_stdin" == false ]] || read_stdin_text
 
-  # The options are checked before any draft request: a bad --media never
-  # reaches the draft.
+  # The text and the options are checked before any draft request: a blank
+  # text or a bad --media never reaches the draft.
   build_platforms_json create "$text" "$is_thread" "$platforms" \
     ${media[@]+"${media[@]}"} </dev/null >/dev/null
   local current platform_json
@@ -347,7 +360,8 @@ Commands:
     --platform <x,linkedin,...>            Platforms (default: x)
     --schedule <iso8601|next-free-slot|now>  Schedule the draft (iso8601 needs a timezone; now publishes)
     --media <n>=<media_id>[,<media_id>...] Attach media to post n (1-based; repeatable)
-  edit-draft <draft_id> <text> [options]   Edit a draft; each post keeps its media unless --media names it
+  edit-draft <draft_id> <text> [options]   Edit a draft (use "-" to read the text from stdin); each post keeps
+                                         its media unless --media names it
     --thread                               Treat text as thread (split on \n---\n)
     --platform <x,linkedin,...>            Platforms (default: x)
     --media <n>=[<media_id>,...]           Replace post n's media; "<n>=" removes it
