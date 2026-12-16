@@ -26,6 +26,7 @@ without notice. Probe before a long run (see "Rules").
 | Metis | `https://andromeda.metis.io/?owner=1088` | not measured | None seen. |
 | Arbitrum, Optimism, Polygon, Avalanche | `https://<net>.gateway.tenderly.co` (`arbitrum`, `optimism`, `polygon`, `avalanche`) | not measured; response size limits first (see "Rules") | `eth_getLogs` and `eth_getBlockByNumber` worked. On Optimism, a binary search over `eth_getBlockByNumber` got null blocks. `https://arb1.arbitrum.io/rpc` once returned "failed to decode receipt". |
 | zkSync Era, Sonic | `https://<net>.gateway.tenderly.co` (`zksync`, `sonic`) | not measured | Only `eth_blockNumber` was tested. |
+| Robinhood Chain (chain id 4663, explorer `robin.etherscan.io`) | `https://robinhood-rpc.publicnode.com`; receipts also from `https://robinhood.drpc.org`, `https://robinhood.api.onfinality.io/public`, `https://4663.rpc.thirdweb.com` | not measured | A few dozen calls of receipts, `eth_call`, blocks and balances hit no limit. drpc answered curl but gave Python `urllib` an `IncompleteRead`. |
 | Abstract, Plasma | `https://api.mainnet.abs.xyz`, `https://rpc.plasma.to` | not measured | Only `eth_blockNumber` was tested. |
 
 Servers that failed. Do not start with them:
@@ -33,6 +34,7 @@ Servers that failed. Do not start with them:
 | Endpoint | Result |
 |---|---|
 | `https://rpc.monad.xyz` | TLS certificate verification failed in Python and curl. |
+| `https://rpc.mainnet.chain.robinhood.com` (official Robinhood Chain) | Sends an incomplete certificate chain; Python and curl refuse it. |
 | `https://monad.drpc.org` | Returned a null receipt for an existing transaction. |
 | `https://mainnet.base.org` | HTTP 429 "request limit reached" on log queries. |
 | `https://base.drpc.org` | Free plan rejects log ranges over 100 blocks. |
@@ -40,7 +42,7 @@ Servers that failed. Do not start with them:
 | `https://base-rpc.publicnode.com`, `https://ethereum-rpc.publicnode.com`, `https://bsc-rpc.publicnode.com` | HTTP 403; archive requests need a personal token. |
 | `https://1rpc.io/base` | Log range limited to 50 blocks; 1rpc.io also returned 403 for a balance call. |
 | `https://eth.llamarpc.com`, `https://base.llamarpc.com` | HTTP 525. |
-| `https://metis.gateway.tenderly.co`, `https://sophon.gateway.tenderly.co`, `https://monad-mainnet.gateway.tenderly.co` | Empty answer or HTTP 404. Tenderly does not serve every chain. |
+| `https://metis.gateway.tenderly.co`, `https://sophon.gateway.tenderly.co`, `https://monad-mainnet.gateway.tenderly.co`, `https://robinhood.gateway.tenderly.co`, `https://robinhood-mainnet.gateway.tenderly.co` | Empty answer or HTTP 404. Tenderly does not serve every chain. |
 | `https://*.public.blastapi.io` | Shut down: "Blast API is no longer available". |
 | `https://rpc.sophon.xyz` | No answer. No public server with Sophon history was found. |
 | Canto | No public server with history was found. |
@@ -56,6 +58,7 @@ Servers that failed. Do not start with them:
 | Cosmos chains | `https://rest.cosmos.directory/<chain>/...` | About 60 of 157 chains gave no answer; Stride returned HTTP 502. Noble sometimes returned `IncompleteRead`. `https://noble-rest.publicnode.com` returned 404. |
 | Cosmos chain list | `https://chains.cosmos.directory/` | Lists every chain with its prefix. About 2 MB: Python `urllib` got `IncompleteRead`; `curl --retry 3` worked. |
 | Relay bridge | `https://api.relay.link/intents/status/v3?requestId=<id>` | Gives origin and destination chain and status of one bridge request. A request about three months old returned `unknown`. The request list by wallet needs an API key. |
+| Relay bridge, web | `https://relay.link/transactions?address=<address>` | Lists every request of an address across chains, with amounts and links to the deposit and fill transactions. Scroll to load more rows. Amounts are rounded: read exact amounts from the fill receipts. Use it for app wallets (trading apps with embedded wallets that pay through Relay with sponsored gas). |
 | Historical prices | `https://coins.llama.fi/prices/historical/<unix>/<chain>:<address>?searchWidth=6h` | DefiLlama answered every request. The CoinGecko public API returned HTTP 429 after five requests. |
 
 ## Rules
@@ -75,7 +78,10 @@ Servers that failed. Do not start with them:
   three or four times with a growing pause, then stop and report the block range or transaction.
 - **Stop on 403 and 429.** Do not retry the same host. Move to another endpoint from the table, or
   stop and report.
-- **Keep TLS verification on.** When a certificate fails, use another server.
+- **Keep TLS verification on.** When a certificate fails, use another server. This includes a
+  server that sends an incomplete certificate chain.
+- **Try curl before you drop a server.** When Python `urllib` gets `IncompleteRead` from a server,
+  retry the same call with curl. Some servers answered curl and failed only in Python.
 - **Go slowly.** One worker per host and a pause of about 0.5 s between calls worked. Four parallel
   workers against public Base servers were refused.
 - **Record progress.** Write each finished block range to a file, so that a restart resumes and a
@@ -98,18 +104,32 @@ bank or IBC transfer. A CosmWasm token balance can exist without an account, so 
 tokens separately when they matter. This check found an unbooked wallet on a chain that the book
 did not cover.
 
-The derivation is valid only for chains with the same coin type (118). Chains with another coin
-type, such as Injective or Evmos (60), have different addresses.
+The derivation is valid only for chains with the same coin type. Chains with another coin type,
+such as Injective or Evmos (60) or Terra (330), have different addresses, even from the same device.
+A coin-type-330 key also gives, for example, a Noble address. So before you call a Cosmos sender
+unknown, compare the data part of its address (the bech32 data without the prefix) with every
+Cosmos-type address in the book.
 
-Public servers prune history. On 2026-12-16, the public Noble servers kept about one month of
-transactions, so an empty transaction search there proves nothing. Mintscan's web page showed the
-older history.
+Public servers prune history, so an empty transaction search there proves nothing. On 2026-12-16:
+
+- The public Noble servers kept about one month of transactions. The public Terra 2 servers
+  (`terra-rest.publicnode.com`, `terra-api.polkachu.com`) returned nothing for an 11-month-old
+  transaction.
+- Mintscan's web page (`https://www.mintscan.io/<chain>/address/<address>`, for Terra 2
+  `/terra/`) showed history back to 2022 for Noble, Osmosis and Terra 2. It has no page for Lava.
+- `https://chainsco.pe/terra2/address/<address>` shows the vesting schedule of a Terra 2 account
+  (totals and end dates). Its transaction list covers only about the last 15 months and stayed
+  empty.
 
 ## Find the unknown sender of a transfer
 
 When a receipt has no known source, read every `Transfer` log of that token in the 45 minutes
 before the credit, and filter on the exact raw amount. Do this chain by chain. Use the small steps
 from "Watch the response size" for a busy token.
+
+For an unexplained stablecoin deposit on an exchange, ask the user early for the transaction link
+in the exchange's deposit details. On 2026-12-16 that link settled in one minute what a search over
+several chains did not.
 
 ## Hyperliquid: distributor test
 

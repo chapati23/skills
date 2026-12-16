@@ -89,6 +89,7 @@ Before generating a final tax report (for a tax-year close, the stricter "Tax-Ye
 - balance mismatches are explained or below the user's materiality threshold
 - spam tokens are blocked and deleted from calculations
 - transaction prices or asset values are reviewed where CoinTracking shows missing or unrealistic prices
+- each "sales without a purchase" item is checked against the report's gains table: the data check also counts tax-free airdrops that enter at zero cost, and a zero-cost sale that has a purchase date is not a missing purchase
 - country, tax year/date range, currency, accounting method, depot separation, grouping, filters, previous-trade inclusion, and personal tax rate are explicitly recorded
 
 For Germany-specific reports, verify FIFO/default country settings with the user or their tax advisor. CoinTracking docs describe Germany as using a one-year holding-period exemption and typically FIFO, but do not treat that as tax advice.
@@ -109,6 +110,12 @@ Validate Transactions often lists trades that are mispriced or have no price. Tr
 A common cause is a wrong ticker. Several coins can share a name and differ only by a digit suffix (for example `XMPL` and `XMPL2`), and the importer or an exchange import can pick the wrong one. Search for the right variant before you do anything else. The search takes minutes.
 
 A wrong ticker is never cosmetic, even when the fiat side of a trade sets the value. The coin can carry a wrong price in the balances and in later trades. It can also split one coin's purchase lots over two tickers, and FIFO then matches a sale against the wrong lots.
+
+### Price test for the whole year
+
+Do not rely on the notices alone. For every trade of the tax year against a major coin or fiat, divide the stored value of the coin's side by the value of the other side. List each coin whose ratio is missing or outside about 0.75 to 1.35. That list is the search list for the variant search below. Run the test for every open year: on 2026-12-16 a pass that checked only one year missed the other.
+
+Report every coin on the list with one outcome: renamed, right coin without a price, no variant, or identity not confirmed.
 
 ### Find the right variant
 
