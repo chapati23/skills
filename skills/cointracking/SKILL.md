@@ -40,7 +40,7 @@ For monthly or quarterly accounting close:
 1. Create a backup: `Account -> Trades Backup`.
 2. Refresh imports: visit `Imports`, check every API/blockchain/CSV importer, click `Check Now` where needed, and note warnings, stale jobs, or permission errors.
 3. Validate transaction hygiene:
-   - `Reports -> Checks -> Validate Transactions`: fix red errors first, then orange warnings.
+   - `Reports -> Checks -> Validate Transactions`: fix red errors first, then orange warnings, then the notices, which the page hides by default. A missing or mismatched price often means a wrong ticker variant; see `references/workflows.md`.
    - `Reports -> Checks -> Duplicate Transactions`: review duplicate sources before deletion.
    - `Reports -> Checks -> Missing Transactions`: prioritize unmatched or low-confidence transfers; resolve them with `references/missing-transactions.md`.
    - `Analysis -> Transactions -> Double-Entry List`: export CSV/Excel and inspect ledger warnings or unusual imbalances.
@@ -60,7 +60,7 @@ For monthly or quarterly accounting close:
    - Balance Check / Balance by Exchange
    - Double-Entry List
    - Latest tax report summary/details
-7. Generate or refresh the tax report only after import, validation, duplicate, missing-transfer, and balance issues are explained or fixed.
+7. Generate or refresh the tax report only after import, validation, duplicate, missing-transfer, and balance issues are explained or fixed. To finish a tax year, pass the four gates in `references/workflows.md` ("Tax-Year Close Gates") in order: missing transactions, duplicates, every Validate Transactions item including the hidden notices, and a Transaction Flow Report with no warnings and no negative coin balance.
 8. Summarize status with: imports refreshed, unresolved issues, balance mismatches, spam changes, tax report settings, reported gain/tax numbers, and next actions.
 
 ## Export-First Analysis
