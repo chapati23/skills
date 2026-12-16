@@ -96,12 +96,49 @@ For Germany-specific reports, verify FIFO/default country settings with the user
 
 ## Tax-Year Close Gates
 
-To finish a tax year, pass these four gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. A fix at a later gate can also break an earlier gate, for example a new trade without a price. So when a later fix changes the book, run the earlier gates again. Create the tax report only after all four are clean on the final book.
+To finish a tax year, pass these five gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. A fix at a later gate can also break an earlier gate, for example a new trade without a price. So when a later fix changes the book, run the earlier gates again. Create the tax report only after the first four are clean. The year is finished only when that report passes the fifth gate on the final book.
 
 1. **Missing transactions.** Reconcile every row with `references/missing-transactions.md`. Also look for the gaps that the report does not list (see "Gaps the report does not list" in that file).
 2. **Duplicates.** Eliminate every duplicate in `Duplicate Transactions`. Review the import source of each side before you delete.
 3. **Validate Transactions.** Resolve every item: errors, warnings and notices. The page hides the notices by default. Set the filter to `Fehler | Warnungen | Hinweise`, or open `/validate_transactions.php?notices=1`. "Mispriced Trades" below covers the most common notice.
 4. **Transaction Flow Report** (`/double_entry_detailed.php`, German `Transaktionsfluss Report`, the detailed double-entry view). It must show no warning and no coin balance that is negative, even for a short time. A negative fiat balance is expected when the book does not track fiat deposits and withdrawals (see `doc-index.md`, "Negative fiat balances"). The report takes depot separation from the most recently generated tax report (CoinTracking's article "Working with the Transaction Flow Report" states this; not checked in the live UI): when that setting must change, generate a draft tax report with the intended settings first. The page shows the date of its last generated version, so press **Refresh** before you read it. **Show warnings only** filters the report to the problem rows. Trace a negative balance with `references/onchain-reconciliation.md`.
+5. **Warnings in the tax report itself.** Open the report that you just created. It must show no sale without a purchase, and every incoming asset with a value of 0 must have a recorded reason. The first four gates can all be clean while the report still has warnings. See "Tax Report Warnings" below.
+
+## Tax Report Warnings
+
+A generated report shows its warnings in these places:
+
+- the report list at `/tax/`: a warning triangle next to the number of sales
+- the top of the report page: a box that counts the sales with a missing cost basis (`Veräußerung(en) mit fehlender Kostenbasis`) and the incoming assets with a value of 0
+- the gains table (`Gewinn- und Verlustbericht`): `Warnungen in diesem Report: <n>`, with the button **Warnungen anzeigen**
+- the CSV of the gains table: `Short (Warnung)` in the column `Short/Long`
+
+### Sales without a purchase
+
+The triangle means that a sale, a fee or a swap uses more of a coin than the purchases before it cover. The amount tells you the cause.
+
+**A few units of the eighth decimal** (for example 0.00000001) is a rounding gap. CoinTracking stores eight decimals and most tokens have eighteen, so the booked sale can be 0.00000001 larger than the sum of the booked purchases. A tax-free swap passes the gap on: at a swap rate of 5.5, a gap of 0.00000001 becomes 0.00000006 in the next swap. Fix the first gap of each chain:
+
+1. List the coin's rows in time order. Leave out the amounts of transfers between own wallets, but subtract every fee in that coin, also the fee of a transfer: a transfer fee of 0.00000001 is enough to cause the gap. Use the rows of all wallets when the report runs without depot separation (`Depottrennung`). When it runs with depot separation, use one wallet at a time and keep that wallet's transfers.
+2. Keep a running total. The first row that takes it below zero is the row to fix.
+3. Lower the sold amount of that row to the total that was available, for example from 12.34567891 to 12.34567890. Change nothing else in the row.
+4. Follow the swaps from there before you edit a second row. The next warnings in the chain usually disappear with the first one.
+
+On 2026-12-16, three such edits cleared all six warnings of a report.
+
+**A larger amount** is a real gap: a purchase, a deposit or a whole import is missing, or two tickers split one coin. Go back to gate 1 and gate 3. Never lower the sold amount to hide a real gap.
+
+Do not change a row of a year whose tax return is already filed without the user's confirmation. When the first gap lies in a filed year, fix the first affected row of the open year instead, and say so.
+
+### Incoming assets with a value of 0
+
+Open the list with **Überprüfe Einkommen**. Give every row one outcome: a value that you found and typed, or the reason why 0 is right (no market at receipt, a receipt token whose value is booked elsewhere, dust). A value of 0 understates income when the coin had a price on that day.
+
+### After a fix
+
+1. Wait for the recalculation, then run gates 1 to 4 again.
+2. Create a new report with the same settings. A finished report does not change when the book changes.
+3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date and type. Explain every difference. CoinTracking can also value a trade by its other side in a later report, so a few differences can appear without an edit.
 
 ## Mispriced Trades
 
@@ -141,7 +178,22 @@ The rename is a bulk edit. Create a backup and get the user's confirmation for t
 
 A manual value is the fallback only when no variant fits the project and the price. Then report each such coin by name: say that no variant exists and which value you typed. Never leave a wrong or missing ticker out of the report.
 
-Some notices stay after the search: an NFT, or a coin for which no priced variant exists. Leave those, and record why.
+### Align both sides of a trade
+
+Some notices stay after the search: an NFT, a coin for which no priced variant exists, or a thin coin whose price differs from the fill. Clear them with a typed value. In a sale between strangers, the side with the reliable price (fiat, a stablecoin or a major coin) is good evidence of what the other side was worth.
+
+1. First check that the row is a plain trade. These cases also raise the notice, but a typed value would hide a booking error:
+   - a claim where only a fee was paid: book the tokens as an airdrop or income, and the fee as a fee
+   - a purchase through a bridge or relay that shows only the refund: book the purchase and the refund as separate rows
+   - a closed loan where collateral and debt differ: both prices are right, so leave the notice and record the reason
+2. Get the user's approval for the list of rows, and save the old values of both sides.
+3. Type the value of the reliable side into both fields of **Asset Wert anpassen**. Use the account currency at the trade time: 100 USDC is not 100 EUR.
+4. The notice stays until the next recalculation. Test two or three rows first, recalculate, and confirm that their notices disappear before you edit the rest.
+5. Reload the transaction table at the end and compare both values of every edited row. On 2026-12-16 one of 156 saved values was back at 0 after an automatic import had run during the edits.
+
+This is more than cosmetic. When both coins of a trade have a price, CoinTracking can take the proceeds from one side and the cost of the bought coin from the other side. The difference is then counted twice or left out. On 2026-12-16 two trades between small coins counted a gain twice, and equal values on both sides corrected it.
+
+Do not align rows of a year whose tax return is already filed without the user's confirmation: the new value can change the cost of coins that a filed return used.
 
 ## Report Link Hygiene
 
