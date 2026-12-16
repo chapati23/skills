@@ -117,13 +117,13 @@ Without depot separation (`Depottrennung`), one pool covers all wallets, so a ga
 | What the first row shows | Usual cause | Action |
 |---|---|---|
 | A sale and the deposit that funds it have the same second | The sale is processed before the deposit | Move the deposit to a time after its withdrawal and before the sale |
-| A shortfall of a few units of the eighth decimal | Rounding | When the row is a transfer, do not lower it: that moves the gap to the receiving wallet. Raise the last receipt before it by the shortfall, or lower the last sale. Otherwise see "Sales without a purchase" below |
+| A shortfall of a few units of the eighth decimal | Rounding | First confirm that only rounding explains it, as in "Sales without a purchase" below. When the row is a transfer, do not lower it: that moves the gap to the receiving wallet. Raise the last receipt before it that is not a transfer by the shortfall, or lower the last sale. Then check both wallets |
 | A withdrawal slightly larger than the balance | A network fee that the wallet did not pay (sponsored gas), or a missing small receipt | Check the sender and the gas payer on chain |
-| The same sale twice in one second | Duplicate that the duplicate report does not list | Compare the trade IDs, then use gate 2. An automatic import can bring the deleted copy back (observed with Kraken). Then keep the copy and change it to a tax-free row without the sale |
-| A sale in one sub-account of an exchange, the deposit in another | The internal transfer is not imported | Add the withdrawal and the deposit between the sub-accounts |
+| The same sale twice in one second | Duplicate that the duplicate report does not list | Compare the trade IDs, then use gate 2. An automatic import can bring the deleted copy back (observed with Kraken). Then keep the copy, so that the importer recognises its ID, and remove its effect: no leg may change a balance by more than dust. Check every coin of the row, also the bought coin and the fee |
+| A sale in one sub-account of an exchange, the deposit in another | The internal transfer is not imported, or only one leg of it | Confirm the transfer in the exchange records. Add only the legs that the book does not have |
 | A balance that stays negative up to today | A missing deposit or internal transfer, also in fiat, or two accounts that share one balance | See "Compare with the exchange" below |
 
-**Compare with the exchange.** Read the balance that the exchange reports for each of its accounts (`check_data_health` with the account name). Do not judge one account alone: add up the book balances of all accounts of that exchange first. When the sum differs from the reported balance, look for a single row with the amount of the difference. Example (2026): after a user turned on Kraken's Unified Wallet, spot and futures shared one balance. The import booked the incoming amount on spot, but not the withdrawal from futures, so the book held the amount twice. Add the missing withdrawal. The futures account then stays negative in this test, because its later fees and losses draw on the shared balance: record that as the reason.
+**Compare with the exchange.** Read the balance that the exchange reports for each of its accounts (`check_data_health` with the account name). The tool returns only the differences, so use the Balance Check page or a statement for the full figures. First find out which accounts share one balance. Compare separate accounts one by one. For accounts that share a balance, add up their book balances and compare the sum with the shared balance once. When the two differ, look for a single row with the amount of the difference. Example (2026): after a user turned on Kraken's Unified Wallet, spot and futures shared one balance. The import booked the incoming amount on spot, but not the withdrawal from futures, so the book held the amount twice. Add the missing withdrawal. The futures account then stays negative in this test, because its later fees and losses draw on the shared balance: record that as the reason.
 
 A warning in the test report can also appear for a transfer fee although the wallet never goes below zero; record it, and do not edit the row for it.
 
@@ -131,9 +131,9 @@ Get the user's approval before you edit amounts or delete rows, and before any e
 
 ## Roll Forward Report
 
-`/roll_forward.php` (German `Roll Forward / Prüfbericht`) lists every movement with its cost, sale price and difference. Tax advisors use it to find wrong lots. It has its own method, price, currency and depot separation settings and does not change the tax report. Press **Daten generieren** first: the page shows old data until then. On a book of 74,000 rows this took about 80 seconds.
+`/roll_forward.php` (German `Roll Forward / Prüfbericht`) lists every movement with its cost, sale price and difference. Tax advisors use it to find wrong lots. It has its own method, price, currency and depot separation settings and does not change the tax report. It shows old data until you press **Daten generieren**. On a book of 74,000 rows this took about 80 seconds.
 
-1. Choose the method and price basis of the tax report. Leave the date filter empty, because it can cut off earlier purchases. Search for `.2026` instead to see one year.
+1. Set the method, price basis, currency selection and depot separation to the values of the tax report. Then press **Daten generieren** and wait until `Zuletzt generiert` shows the new time. Leave the date filter empty, because it can cut off earlier purchases. Keep the rows whose own date lies in the period of the tax report, for example by a search for the year.
 2. Compare the gain per coin with the gains table of the tax report. Most coins must agree.
 3. Expect one difference: this report books the coins received in a `Swap (steuerfrei)` at cost 0 (observed), and the tax report carries the cost over. So wrapped and migrated coins show a gain that is too high here. Do not correct the book for it. Tax-free airdrops also differ when the tax report sets them to cost 0.
 4. List the sales with proceeds below one fifth or above four times the cost. Each one needs a reason: a real price move, checked against an independent price, or an error. A typical error is a `Return LP Token` row with the value 0 although the pool paid out: the whole cost becomes a false loss. Type the value of the coins that the same transaction paid out.
@@ -142,7 +142,7 @@ Get the user's approval before you edit amounts or delete rows, and before any e
 
 The other gates cannot see a source that stopped. Before the close, list the last transaction date of each wallet and its import source.
 
-- A wallet that was filled from files (for example Hyperliquid, Polymarket or an exchange without an API connection) ends at the last upload. Fetch the rest from the public interface or a new export, and compare the closing balance with the live balance.
+- A wallet that was filled from files (for example Hyperliquid, Polymarket or an exchange without an API connection) ends at the last upload. Fetch the rest from the public interface or a new export. Compare both balances at the same time: book everything up to now and use the live balance, or use a statement of the closing date.
 - CoinTracking stops the daily import of a wallet after a long time without a login. The import page then shows an old `Letzter Check` date. Press **Aktualisieren** for each of these.
 - A book balance that differs from the live balance is not always a book error. The live check can miss a token or mix it with another token of the same name. Read the balance on chain before you book anything.
 
