@@ -383,12 +383,31 @@ class TypefullyScriptTest(unittest.TestCase):
             posts = json.loads(self.writes()[0]["body"])["platforms"]["x"]["posts"]
             self.assertEqual([p["text"] for p in posts], ["one", "--two"], args)
 
-    def test_edit_draft_refuses_a_blank_text(self):
+    def test_a_separator_at_the_end_of_stdin_is_no_text(self):
         self.server.draft = self.draft_with_media()
-        for args in (("",), (" \n",), ("-",), ("--thread",)):
-            res = self.run_script("edit-draft", "5", *args, social_set="7")
-            self.assertEqual(res.returncode, 1, (args, res.stderr))
-            self.assertIn("No text provided", res.stderr)
+        for args in (("edit-draft", "5", "-", "--thread"), ("create-draft", "-", "--thread")):
+            self.server.requests.clear()
+            res = self.run_script(*args, stdin="one\n---\n", social_set="7")
+            self.assertEqual(res.returncode, 0, (args, res.stderr))
+            posts = json.loads(self.writes()[0]["body"])["platforms"]["x"]["posts"]
+            self.assertEqual([p["text"] for p in posts], ["one"], args)
+
+    def test_a_bad_option_is_reported_before_stdin_is_read(self):
+        for args in (("edit-draft", "5", "-"), ("create-draft", "-")):
+            res = self.run_script(*args, "--platform", social_set="7")
+            self.assertEqual(res.returncode, 2, (args, res.stderr))
+            self.assertIn("--platform needs a value", res.stderr)
+        self.assertEqual(self.server.requests, [])
+
+    def test_a_blank_text_is_refused(self):
+        self.server.draft = self.draft_with_media()
+        for command in (("edit-draft", "5"), ("create-draft",)):
+            for args, stdin in ((("",), ""), ((" \n",), ""), (("-",), ""), (("--thread",), ""),
+                                (("-",), "\xa0\n"), (("-", "--thread"), " \n---\n \n")):
+                res = self.run_script(*command, *args, stdin=stdin, social_set="7",
+                                      extra_env={"LC_ALL": "C"})
+                self.assertEqual(res.returncode, 1, (command, args, res.stderr))
+                self.assertIn("No text provided", res.stderr)
         self.assertEqual(self.server.requests, [])
 
     def test_edit_draft_media_option_replaces_or_clears_one_post(self):
