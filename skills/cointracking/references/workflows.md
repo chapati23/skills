@@ -89,7 +89,7 @@ Before generating a final tax report (for a tax-year close, the stricter "Tax-Ye
 - balance mismatches are explained or below the user's materiality threshold
 - spam tokens are blocked and deleted from calculations
 - transaction prices or asset values are reviewed where CoinTracking shows missing or unrealistic prices
-- each "sales without a purchase" item is checked against the report's gains table: the data check also counts tax-free airdrops that enter at zero cost, and a zero-cost sale that has a purchase date is not a missing purchase
+- each "sales without a purchase" item is checked against the report's gains table: the data check also counts tax-free airdrops that enter at zero cost, and a zero-cost sale that has a purchase date is not a missing purchase when real acquisition lots cover the whole sold amount
 - country, tax year/date range, currency, accounting method, depot separation, grouping, filters, previous-trade inclusion, and personal tax rate are explicitly recorded
 
 For Germany-specific reports, verify FIFO/default country settings with the user or their tax advisor. CoinTracking docs describe Germany as using a one-year holding-period exemption and typically FIFO, but do not treat that as tax advice.
@@ -113,7 +113,7 @@ A wrong ticker is never cosmetic, even when the fiat side of a trade sets the va
 
 ### Price test for the whole year
 
-Do not rely on the notices alone. For every trade of the tax year against a major coin or fiat, divide the stored value of the coin's side by the value of the other side. List each coin whose ratio is missing or outside about 0.75 to 1.35. That list is the search list for the variant search below. Run the test for every open year: on 2026-12-16 a pass that checked only one year missed the other.
+Do not rely on the notices alone. Take every trade of each open year against a major coin or fiat. Use a source that gives the stored value of both sides in the account currency at the trade date; an export with quantities only cannot give the ratio, so mark the test incomplete then. Divide the value of the coin's side by the value of the other side. List each coin whose ratio is missing or outside about 0.75 to 1.35. That list is the search list for the variant search below. On 2026-12-16 a pass that checked only one year missed the mispriced coins of the other year.
 
 Report every coin on the list with one outcome: renamed, right coin without a price, no variant, or identity not confirmed.
 

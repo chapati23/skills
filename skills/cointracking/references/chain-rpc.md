@@ -58,7 +58,7 @@ Servers that failed. Do not start with them:
 | Cosmos chains | `https://rest.cosmos.directory/<chain>/...` | About 60 of 157 chains gave no answer; Stride returned HTTP 502. Noble sometimes returned `IncompleteRead`. `https://noble-rest.publicnode.com` returned 404. |
 | Cosmos chain list | `https://chains.cosmos.directory/` | Lists every chain with its prefix. About 2 MB: Python `urllib` got `IncompleteRead`; `curl --retry 3` worked. |
 | Relay bridge | `https://api.relay.link/intents/status/v3?requestId=<id>` | Gives origin and destination chain and status of one bridge request. A request about three months old returned `unknown`. The request list by wallet needs an API key. |
-| Relay bridge, web | `https://relay.link/transactions?address=<address>` | Lists every request of an address across chains, with amounts and links to the deposit and fill transactions. Scroll to load more rows. Amounts are rounded: read exact amounts from the fill receipts. Use it for app wallets (trading apps with embedded wallets that pay through Relay with sponsored gas). |
+| Relay bridge, web | `https://relay.link/transactions?address=<address>` | Lists every request of an address across chains, with amounts and links to the deposit and fill transactions. Scroll to load more rows. Amounts are rounded: read the exact sent amount from the deposit receipt and the delivered amount from the fill receipt; fees and swaps make them differ. Use it for app wallets (trading apps with embedded wallets that pay through Relay with sponsored gas). |
 | Historical prices | `https://coins.llama.fi/prices/historical/<unix>/<chain>:<address>?searchWidth=6h` | DefiLlama answered every request. The CoinGecko public API returned HTTP 429 after five requests. |
 
 ## Rules
@@ -106,9 +106,10 @@ did not cover.
 
 The derivation is valid only for chains with the same coin type. Chains with another coin type,
 such as Injective or Evmos (60) or Terra (330), have different addresses, even from the same device.
-A coin-type-330 key also gives, for example, a Noble address. So before you call a Cosmos sender
-unknown, compare the data part of its address (the bech32 data without the prefix) with every
-Cosmos-type address in the book.
+Each key still appears under other prefixes: on 2026-12-16 a Terra (330) key sent from a Noble
+address. So before you call a Cosmos sender unknown, decode its address and every Cosmos-type address in
+the book, and compare the decoded account bytes. Do not compare the encoded text without the
+prefix: its last six characters are a checksum that depends on the prefix.
 
 Public servers prune history, so an empty transaction search there proves nothing. On 2026-12-16:
 
