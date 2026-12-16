@@ -102,7 +102,7 @@ To finish a tax year, pass these five gates in this order. Each gate must be cle
 2. **Duplicates.** Eliminate every duplicate in `Duplicate Transactions`. Review the import source of each side before you delete.
 3. **Validate Transactions.** Resolve every item: errors, warnings and notices. The page hides the notices by default. Set the filter to `Fehler | Warnungen | Hinweise`, or open `/validate_transactions.php?notices=1`. "Mispriced Trades" below covers the most common notice.
 4. **Transaction Flow Report** (`/double_entry_detailed.php`, German `Transaktionsfluss Report`, the detailed double-entry view). It must show no warning and no coin balance that is negative, even for a short time. A negative fiat balance is expected when the book does not track fiat deposits and withdrawals (see `doc-index.md`, "Negative fiat balances"). The report takes depot separation from the most recently generated tax report (CoinTracking's article "Working with the Transaction Flow Report" states this; not checked in the live UI): when that setting must change, generate a draft tax report with the intended settings first. The page shows the date of its last generated version, so press **Refresh** before you read it. **Show warnings only** filters the report to the problem rows. Trace a negative balance with `references/onchain-reconciliation.md`.
-5. **Warnings in the tax report itself.** Open the report that you just created. It must show no sale without a purchase, and every incoming asset with a value of 0 must have a recorded reason. The first four gates can all be clean while the report still has warnings. See "Tax Report Warnings" below.
+5. **Warnings in the tax report itself.** Open the report that you just created. It must show no unexplained sale without a purchase, and every incoming asset with a value of 0 must have a recorded reason. A warning may stay only for a cause that you recorded and the user accepted, for example a gap in a filed year. The first four gates can all be clean while the report still has warnings. See "Tax Report Warnings" below.
 
 ## Tax Report Warnings
 
@@ -117,11 +117,11 @@ A generated report shows its warnings in these places:
 
 The triangle means that a sale, a fee or a swap uses more of a coin than the purchases that the report sees before it. Check the report settings first: a filter that leaves out a wallet or a type, or a report without the previous trades, causes the same warning on a correct book. Then look at the amount.
 
-**A few units of the eighth decimal** (for example 0.00000001) point to a rounding gap. CoinTracking stores eight decimals and most tokens have eighteen, so the booked sale can be 0.00000001 larger than the sum of the booked purchases. Confirm it before you edit: the full amounts on chain or in the exchange record must add up, so that only the cut to eight decimals explains the gap. When they do not add up, treat it as a real gap. A tax-free swap passes the gap on: at a swap rate of 5.5, a gap of 0.00000001 becomes 0.00000006 in the next swap. Fix the first confirmed gap of each chain:
+**A few units of the eighth decimal** (for example 0.00000001) point to a rounding gap. The book holds amounts rounded to eight decimals (observed) and most tokens have eighteen, so the booked sale can be 0.00000001 larger than the sum of the booked purchases. Confirm it before you edit: the full amounts on chain or in the exchange record must add up, so that only the rounding to eight decimals explains the gap. When they do not add up, treat it as a real gap. A row of type Swap (steuerfrei) carries the cost over and passes the gap on. In a token migration with a fixed rate of 5.5, a gap of 0.00000001 becomes 0.00000006 in the next swap. Get the user's approval for the rows and save their old amounts. Then fix the first confirmed gap of each chain:
 
 1. List the coin's rows in time order. Leave out the amounts of transfers between own wallets, but subtract every fee in that coin, also the fee of a transfer: a transfer fee of 0.00000001 is enough to cause the gap. Use the rows of all wallets when the report runs without depot separation (`Depottrennung`). When it runs with depot separation, use one wallet at a time and keep that wallet's transfers.
 2. Keep a running total. The first row that takes it below zero is the row to fix. When the total never goes below zero, the cause is a report setting and not the book.
-3. Lower the sold amount of that row to the total that was available, for example from 12.34567891 to 12.34567890. Change nothing else in the row. When the row uses the coin only as its fee, lower the fee amount and leave the traded or transferred amount alone.
+3. Lower the sold amount of that row to the total that was available, for example from 12.34567891 to 12.34567890. Change nothing else in the row. When the row uses the coin only as its fee, lower the fee amount and leave the traded or transferred amount alone. When the row is a transfer between own wallets, lower the paired leg by the same amount, or the pair no longer matches.
 4. Follow the swaps from there before you edit a second row. The next warnings in the chain usually disappear with the first one.
 
 On 2026-12-16, three such edits cleared all six warnings of a report.
@@ -132,13 +132,13 @@ Do not change a row of a year whose tax return is already filed without the user
 
 ### Incoming assets with a value of 0
 
-Open the list with **Überprüfe Einkommen**. Give every row one outcome: a value that you found and typed, or the reason why 0 is right (no market at receipt, a receipt token whose value is booked elsewhere, dust). A value of 0 understates income when the coin had a price on that day.
+Open the list with **Überprüfe Einkommen**. Give every row one outcome: a value that you found and typed, or the reason why 0 is right (no market at receipt, a receipt token whose value is booked elsewhere, dust). A value of 0 understates income when the coin had a price on that day. A typed value changes the taxable income, so get the user's approval first and save the old value.
 
 ### After a fix
 
 1. Wait for the recalculation, then run gates 1 to 4 again.
 2. Create a new report with the same settings. A finished report does not change when the book changes.
-3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date and type. Explain every difference. CoinTracking can also value a trade by its other side in a later report, so a few differences can appear without an edit.
+3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date and type. Explain every difference. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference.
 
 ## Mispriced Trades
 
@@ -184,11 +184,11 @@ Some notices stay after the search: an NFT, a coin for which no priced variant e
 
 1. First check that the row is a plain trade. These cases also raise the notice, but a typed value would hide a booking error:
    - a claim where only a fee was paid: find out what the claim returned. Book a reward or an airdrop with its own type and the fee as a fee. Returned principal is a transfer back and not income (`references/classification.md`)
-   - a purchase through a bridge or relay that shows only the refund: book the purchase and the refund as separate rows
+   - a purchase through a bridge or relay that shows only the refund: book the purchase and the refund as separate rows (`references/transfer-patterns.md`)
    - a closed loan where collateral and debt differ: both prices are right, so leave the notice and record the reason
-2. Get the user's approval for the list of rows, and save the old values of both sides.
-3. Type the value of the reliable side into both fields of **Asset Wert anpassen**. Use the account currency at the trade time: 100 USDC is not 100 EUR.
-4. The notice stays until the next recalculation. Test two or three rows first, recalculate, and confirm that their notices disappear before you edit the rest.
+2. Create a backup. Get the user's approval for the list of rows, and save the old values of both sides.
+3. Start with two or three rows. Type the value of the reliable side into both value fields that **Asset Wert anpassen** opens (`Kaufwert` and `Verkaufswert`). Use the account currency at the trade time: 100 USDC is not 100 EUR.
+4. Recalculate, because the notice stays until then. Edit the other rows only after the notices of the first rows are gone.
 5. Reload the transaction table at the end and compare both values of every edited row. On 2026-12-16 one of 156 saved values was back at 0 after an automatic import had run during the edits.
 
 This is more than cosmetic. When both coins of a trade have a price, CoinTracking can take the proceeds from one side and the cost of the bought coin from the other side. The difference is then counted twice or left out. On 2026-12-16 two trades between small coins counted a gain twice, and equal values on both sides corrected it.
