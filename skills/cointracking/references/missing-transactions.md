@@ -142,7 +142,9 @@ the worked recipes and the timestamp discipline.
    asset becomes the Trade for the gross swap amount, a `Bridge` withdrawal of the bridged asset
    follows one second later, and the arrival stays.
 5. **Delete** only verified spam, duplicate imports, zero-value NFT artifacts or test transactions,
-   after the disposal check (step 5), a backup and the approval in step 6.
+   after the disposal check (step 5), a backup and the approval in step 6. The pool token rows of a
+   liquidity position that moves to a pool wallet are one more case; "LP Provide / Remove" in
+   `references/classification.md` gives its checks.
 
 **Before you change any currency, check the ledger's other transactions in that symbol.** An
 earlier swap into the target ticker or an LP withdrawal in it confirms that the wallet held the
@@ -205,7 +207,8 @@ For the exact on-chain balance or state at a block or date, use the `onchain-rec
 | Wrap or unwrap of the same underlying asset (WETH to ETH) | **Swap (steuerfrei)** | Not a disposal, so it does not reset the holding period or realise a gain. |
 | A verified sale or conversion between different assets | **Trade** | This is a disposal; the gain or loss on the sold asset lands here. |
 | Same asset moved between the user's own chains or wallets | **Auszahlung** / **Einzahlung** pair, trade group `Bridge` | Not a taxable event; it needs both legs so balances reconcile. |
-| Staking delegate or undelegate, LP provide or remove, exchange-internal transfer | See `references/classification.md` | These have their own types or are self-transfers. |
+| Staking delegate or undelegate, exchange-internal transfer | See `references/classification.md` | These have their own types or are self-transfers. |
+| LP provide or remove | **Auszahlung** / **Einzahlung** pair with a pool wallet; see "LP Provide / Remove" in `references/classification.md` | A transfer to a pool wallet, not the liquidity types: the tax report counts those as sales. |
 | Failed bridge or router attempt refunded within seconds on the same wallet | Pair as a round trip: set the withdrawal amount to the refunded amount, and book the difference once as **Sonstige Gebühr** | Nothing changed hands except the fee. A fee row on top of the full withdrawal counts the fee twice. |
 | Lost, stolen or hacked funds | **Gestohlen / Gehackt / Betrug** or **Verlust** | Escalate the treatment to the user. |
 | Real asset arriving as new money, origin untraceable, small | **Einnahme** (income) | Conservative: a little tax rather than an untraceable basis. |

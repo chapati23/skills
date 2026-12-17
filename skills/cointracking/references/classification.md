@@ -20,8 +20,8 @@ To resolve individual rows of the Missing Transactions report, follow `reference
 | Spend | Ausgabe | Disposal | Paying for goods/services with crypto. |
 | Other Fee | Sonstige Gebühr | Fee/expense treatment | Standalone chain, exchange, funding, or protocol fee. |
 | Lost | Verlust | Special handling | Lost/stolen/delisted assets need careful review. |
-| LP Deposit | LP Einzahlung | Jurisdiction-dependent | Providing liquidity; may be treated as disposal depending settings/jurisdiction. |
-| LP Withdrawal | LP Auszahlung | Jurisdiction-dependent | Removing liquidity; reacquired assets may get new basis depending report settings. |
+| Provide Liquidity, Remove Liquidity | Provide Liquidity, Remove Liquidity, under *Liquidity Mining* | Disposal and acquisition in the tax report | Do not use. Book a transfer to a pool wallet; see "LP Provide / Remove". A German tax report listed a `Provide Liquidity` row as a sale at market value (observed; a report setting for liquidity pools can change this). |
+| Receive LP Token, Return LP Token | Receive LP Token, Return LP Token, under *Liquidity Mining* | Acquisition and disposal of the pool token | Do not use. A German tax report listed a `Return LP Token` row as a sale of the pool token (observed). Pool tokens have no market price in CoinTracking. |
 
 ## Missing Transaction Meaning
 
@@ -63,7 +63,45 @@ If the bridge route swaps into a different asset (USDT withdrawn, USDC received)
 
 ### LP Provide / Remove
 
-Providing liquidity often appears as withdrawals of the underlying assets. Removing liquidity often appears as deposits of the returned assets. Use CoinTracking's LP types/settings when appropriate, and escalate tax treatment questions.
+Book liquidity as a transfer between the wallet and a pool wallet. Do not use the types `Provide Liquidity`, `Remove Liquidity`, `Receive LP Token` and `Return LP Token`, unless the user asks for them.
+
+A pool wallet is an account label of its own for one pool position, for example `ETH Uniswap Pool ETH-USDC`. Start the label with the chain prefix and use no square brackets: the scripts read text in square brackets as the chain (`references/chains.md`). Two positions that share a coin need two labels. On one label, the exit of one position uses the coins of the other.
+
+- **Provide:** book a `Withdrawal` from the wallet and a `Deposit` of the same coins and amounts on the pool wallet.
+- **Remove:** book a `Withdrawal` from the pool wallet and a `Deposit` on the wallet.
+- **Rewards:** first separate the coins that the protocol paid as a reward or a fee from the returned stake. Book them as `LP Rewards` on the pool wallet. Do not count them again in the changed mix. Many pools keep the fees inside the position and pay no separate amount. Then tell the user that the fees are part of the returned stake, and ask how to book them.
+- **Changed mix:** a pool usually returns another mix of coins than it took in. Compare the returned stake with the stake paid in, coin by coin:
+  - One coin came back higher and another lower: book the difference as a `Trade` on the pool wallet. A `Trade` row has one coin on each side. When the difference has more than two coins, book one `Trade` for each pair. When the split between the pairs is not clear, ask the user.
+  - Every coin came back higher: book the surplus as `LP Rewards`.
+  - Every coin came back lower: this is a shortfall, see below.
+- **Order:** give the `Trade` and the reward rows a time at least one second before the `Withdrawal` from the pool wallet. CoinTracking can process a withdrawal before a receipt of the same second. Check the Transaction Flow Report after the booking.
+- **Partial exit:** compare the payout with the part of the stake that the redeemed pool tokens or liquidity units stand for, not with the whole stake. The other part stays on the pool wallet.
+- **Shortfall:** when the pool returned less of every coin than the stake, ask the user how to book the rest. Do not book a loss on your own. A lower amount of one coin with a higher amount of another is a changed mix, not a shortfall.
+- **Pool token:** do not book a pool token that stays in the wallet or in the protocol until the exit. The pool wallet holds the stake. A pool token that the user sold, swapped or sent to another person is an asset of its own: keep its rows and ask the user how to book that position.
+- **Full exit:** after a full exit, every coin on the pool wallet is at zero. A remainder is a missing row.
+
+An importer can create rows of the four liquidity types. It can also book the pool token as a plain `Deposit` or `Withdrawal`, or as a pair when the token goes to a farm. Convert one position at a time.
+
+Before the first edit:
+
+- Get the user's approval for the whole conversion of the position. Name its rows and their years. The conversion changes the tax report, because the sales that the liquidity types made disappear.
+- For a row of a year whose tax return is filed, follow the rule on filed years in `references/workflows.md`.
+- Search the pool token's ticker across all transactions. When the token has a disposal other than its return to the pool, do not convert the position.
+
+Then:
+
+1. Change each `Provide Liquidity` row to a `Withdrawal` and each `Remove Liquidity` row to a `Deposit`. Keep the amount, the time and the Tx-ID.
+2. Add the counter rows on the pool wallet, and the `Trade` and reward rows of each exit.
+3. Delete the pool token rows of the position: `Receive LP Token`, `Return LP Token`, and plain `Deposit` or `Withdrawal` rows of the pool token. The backup rule in `SKILL.md` applies before the deletion. Check that the pool token's balance is zero after it.
+4. Check after the next import that the deleted rows did not return. When they return, tell the user and do not delete them a second time: an importer can bring a deleted row back at each run (see "An automatic import can bring the deleted copy back" in `references/workflows.md`).
+
+Reasons for this rule:
+
+- **Tax:** the tax report counts a `Provide Liquidity` row as a sale at market value and a `Return LP Token` row as a sale of the pool token (observed in a German tax report). The report has a setting for liquidity pools (`references/german-reporting.md`), and another value of it can change this. A transfer realises nothing, and the coins keep their cost and their purchase date.
+- **Balance:** CoinTracking has no market price for pool tokens. With the liquidity types, the value of the stake leaves the balance until the exit. On a pool wallet, the coins stay visible with their prices.
+- **Errors:** a wrong pool token amount, or a pool token row with the value 0, makes a false gain or loss. A pool wallet has no pool token row.
+
+Whether a pool deposit is a disposal is a tax question that depends on the jurisdiction. This rule books the transfer reading. If the user or their tax advisor wants the disposal reading, ask before you book.
 
 ### Staking Delegate / Undelegate
 
