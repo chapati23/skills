@@ -41,7 +41,8 @@ Use both for reconciliation: browser to obtain current reported state, exports t
    - Review duplicates by source and transaction ID; do not delete all blindly if one side of a transfer may have been skipped.
    - Resolve missing transfers with `references/missing-transactions.md`.
 5. Reconcile balances.
-   - Compare `API Live Data` reported balances with `Balance by Exchange` calculated balances and `Balance Check` differences.
+   - Run "Balance And Price Check" below: the Balance Check page, the project name and price of each held coin, and an external portfolio site when the user permits it.
+   - Compare `API Live Data` reported balances with `Balance by Exchange` calculated balances where the Balance Check page has no live reading.
    - Cross-check important centralized exchange balances directly in the exchange account.
    - Cross-check on-chain wallets with block explorers or chain-specific balance tools.
    - Explain all material differences; small dust/rounding differences can be logged as accepted.
@@ -96,13 +97,14 @@ For Germany-specific reports, verify FIFO/default country settings with the user
 
 ## Tax-Year Close Gates
 
-To finish a tax year, pass these five gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. A fix at a later gate can also break an earlier gate, for example a new trade without a price. So when a later fix changes the book, run the earlier gates again. Create the tax report only after the first four are clean. The year is finished only when that report passes the fifth gate on the final book.
+To finish a tax year, pass these six gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. A fix at a later gate can also break an earlier gate, for example a new trade without a price. So when a later fix changes the book, run the earlier gates again. Create the tax report only after the first five are clean. The year is finished only when that report passes the sixth gate on the final book.
 
 1. **Missing transactions.** Reconcile every row with `references/missing-transactions.md`. The page leaves out fiat by default (`Alle Währungen außer FIAT`), so it hides an unpaired USD transfer between two exchange accounts. Run it a second time with `Alle Währungen außer EUR` (or another account currency). Also look for the gaps that the report does not list (see "Gaps the report does not list" in that file).
 2. **Duplicates.** Eliminate every duplicate in `Duplicate Transactions`. Review the import source of each side before you delete.
 3. **Validate Transactions.** Resolve every item: errors, warnings and notices. The page hides the notices by default. Set the filter to `Fehler | Warnungen | Hinweise`, or open `/validate_transactions.php?notices=1`. "Mispriced Trades" below covers the most common notice.
 4. **Transaction Flow Report** (`/double_entry_detailed.php`, German `Transaktionsfluss Report`, the detailed double-entry view). It must show no warning and no coin balance that is negative, even for a short time. A negative fiat balance is expected when the book does not track fiat deposits and withdrawals (see `doc-index.md`, "Negative fiat balances"). The report takes depot separation from the most recently generated tax report (confirmed in the live UI on 2026-12-16). Pass this gate with the setting that the final report uses: when the last report used another setting, create a draft tax report with the intended settings first. Then run the test in "Per-Wallet Test With Depot Separation" below. The page shows the date of its last generated version, so press **Refresh** before you read it. **Show warnings only** filters the report to the problem rows. Trace a negative balance with `references/onchain-reconciliation.md`.
-5. **Warnings in the tax report itself.** Open the report that you just created. It must show no unexplained sale without a purchase, and every incoming asset with a value of 0 must have a recorded reason. A warning may stay only for a cause that you recorded and the user accepted, for example a gap in a filed year. The first four gates can all be clean while the report still has warnings. See "Tax Report Warnings" below.
+5. **Balances and prices.** The book must hold what the accounts hold, and each held coin must be the right token. The first four gates cannot see a wrong token that was never sold, or a wallet that the book does not know. Run "Balance And Price Check" below.
+6. **Warnings in the tax report itself.** Open the report that you just created. It must show no unexplained sale without a purchase, and every incoming asset with a value of 0 must have a recorded reason. A warning may stay only for a cause that you recorded and the user accepted, for example a gap in a filed year. The first five gates can all be clean while the report still has warnings. See "Tax Report Warnings" below.
 
 ## Per-Wallet Test With Depot Separation
 
@@ -128,6 +130,41 @@ Without depot separation (`Depottrennung`), one pool covers all wallets, so a ga
 A warning in the test report can also appear for a transfer fee although the wallet never goes below zero; record it, and do not edit the row for it.
 
 Get the user's approval before you edit amounts or delete rows, and before any edit in a filed year.
+
+## Balance And Price Check
+
+This check compares the book of today with the accounts of today. Bring every import up to date before gate 1 ("Sources Without A Daily Import" below); when an import adds rows here, run gates 1 to 4 again. The check has three parts, because each source misses something.
+
+Set three things first:
+
+- **The accounts.** Ask the user to confirm the list of wallets and exchange accounts for the period. None of the three parts can find an account whose address nobody supplies. Report each account that you could not check.
+- **The limit.** Use the materiality limit that the user gave for a balance difference in the account currency. When there is none, ask for it and propose one.
+- **The year.** A difference found today blocks the close only when its cause lies in or before the year that you close. Find the first row that causes it. Record a later cause as an open point of the current year. Today's holdings also do not show a wrong token that was sold after the closing date, so test the coins that the book held at the end of that year too. For the material accounts, compare the balance at the closing date with a statement or with the `$onchain-reconcile` skill.
+
+**1. Balance Check page** (`/balancecheck`, German `Bilanzen Check`). Select an account to see the reported balance (`Gemeldete Bilanz`), the calculated balance (`Berechnete Bilanz`) and the difference for each coin.
+
+- Read every account, not only those with an orange dot. The page loads all accounts at once, and switching between them sent no further request when observed on 2026-12-16.
+- Read the label beside the account name. `Letzte Synchronisierung` or `Letzter Import` with a recent time shows that an import ran. An old time, `Letzte Anpassung` or `Importierte Daten` means that nothing current was compared. A difference of 0 proves nothing there. For each account without a current reading, and for a few accounts with one, read the balance on chain or in a current exchange statement. When neither exists, report the account as not verified; the gate is then open until the user accepts that gap.
+- The page leaves out some held coins without a notice (observed on 2026-12-16 with staked tokens). Compare the coins of the page with the dashboard, with its filter `0-Werte ausblenden` turned off. For each coin that only the dashboard shows, read the amount on chain.
+- A reported balance with a calculated balance of 0 is often spam with a false price, which can make the account total absurdly high. It is not in the book, so leave it out. First confirm that the token is worthless: the same pattern also shows a real receipt that the book does not have.
+- Explain each difference above the limit. Usual harmless causes are one coin under two tickers (`WETH` and `ETH`, `DAI` and `XDAI`), two accounts that share one balance, fiat transfers to a bank that the import does not book, and a position that the live check does not know. Confirm the cause on chain or in the exchange records.
+
+**2. Dashboard** (`/dashboard`). It shows the project name and the price that CoinTracking uses for each held coin.
+
+- Turn off the filter `0-Werte ausblenden`, which hides coins with a value of 0 by default. Do not use CoinTracking's value to leave a coin out, because a wrong price can make a valuable coin look small. Get an independent price for every coin that is not dust, and leave out only the coins that are below the limit at that price. Report the coins whose value you could not find. For all of these, confirm that the project name is the token that the wallet holds. Compare the contract, not the symbol. An airdrop or a small token often gets the ticker of a better known project. For example, a worthless airdrop `XMPL` can appear as the listed project `XMPL` with a high value.
+- Compare the price with today's price of that exact contract from an independent source: DefiLlama by chain and address, or a DEX price page for the contract. CoinTracking's own value and a search by name or symbol can repeat the same wrong match. Also check the liquidity: a price without a market is not a value.
+- Correct a wrong token with "Find the right variant" and "Rename and recheck" below. When no variant fits, follow "When no variant fits" below. Then check every sale and every income row of the coin, because a wrong price there changes the tax result.
+- A wrong price on a coin that was received tax-free and never sold changes only the displayed total. A later sale would use the wrong lots, so correct it anyway.
+
+**3. An external portfolio site** (for example Octav or DeBank). It finds deposits in protocols, unclaimed rewards and accounts that the book does not know.
+
+- These sites receive the wallet addresses and can link them to one person. Before you open one with addresses, get the user's permission to send these addresses to that service. A link with the addresses that the user gives you for this check is that permission.
+- Open each protocol position and find its counterpart in the book: a receipt token, a staked coin or an LP token. The book often holds it without a price, so compare amounts and not values. Compare in one unit: the site can show the underlying coins while the book holds shares. Read the share amount on chain, or convert both sides at the same block.
+- A position without a counterpart is a missing source. Rebuild its history from the first deposit. Do not book only the difference. Find the withdrawal that funded it: the book can have paired that withdrawal with something else. For example, a coin that funded a futures account can be booked as the payment for an NFT, and then no other check shows a gap.
+- Unclaimed rewards are not in the book. List them for the user with the amount and the date, because the time of taxation can come before the claim. The site shows only today's amount. For a closed year, rebuild the amount at the closing date from claim records or chain state, also for rewards claimed since then, or report it as not checked. For Germany, see "Unclaimed Rewards" in `references/german-reporting.md`.
+- The site has gaps too. A coin that it does not show is not proof of an error in the book.
+
+Record each accepted difference with its amount and its cause. Report the coins that no source could confirm.
 
 ## Roll Forward Report
 
@@ -178,7 +215,7 @@ Open the list with **Überprüfe Einkommen**. Give every row one outcome: a valu
 
 ### After a fix
 
-1. Wait for the recalculation, then run gates 1 to 4 again.
+1. Wait for the recalculation, then run gates 1 to 5 again.
 2. Create a new report with the same settings. A finished report does not change when the book changes.
 3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date and type. Explain every difference. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference.
 
@@ -218,7 +255,9 @@ The rename is a bulk edit. Create a backup and get the user's confirmation for t
 
 ### When no variant fits
 
-A manual value is the fallback only when no variant fits the project and the price. Then report each such coin by name: say that no variant exists and which value you typed. Never leave a wrong or missing ticker out of the report.
+A manual value is the fallback only when no variant fits the project and the price. Then report each such coin by name: say that no variant exists and which value you typed.
+
+A manual value changes the stored rows, not the price of the coins that are still held. So when CoinTracking keeps pricing a held coin as another project, also move the coin to a ticker that CoinTracking does not know (it accepted such tickers on 2026-12-16). Use "Rename and recheck" above for this, with its backup, its approval and steps 1 and 2: a transfer leg or a fee left on the old ticker makes a balance negative. Keep or type the value of every trade and income row, or the missing-price notice comes back. Search the book for the new ticker first. Use it when it already belongs to the same token; otherwise choose another one. Check the price of these coins at every close, because CoinTracking can list the ticker later. Never leave a wrong or missing ticker out of the report.
 
 ### Align both sides of a trade
 

@@ -60,7 +60,7 @@ Category: https://cointracking.freshdesk.com/en/support/solutions/29000034135
   - Roll Forward / Audit Report.
   - Negative or Low Average Purchase Price.
 - Checks
-  - Balance Check: compares reported vs calculated balances; prioritize orange/large differences.
+  - Balance Check: compares reported vs calculated balances; start with orange or large differences, then read every account (`workflows.md`, "Balance And Price Check").
   - Duplicate Transactions: caused by overlapping imports or repeated transaction IDs; review source before deletion.
   - Validate Transactions: errors/warnings/notices for invalid tickers, future dates, missing amounts, trailing spaces, inconsistent values.
   - Missing Transactions Report: pairs withdrawals/deposits by amount and time; match window defaults around -24h to +48h and amount tolerance near 95%.

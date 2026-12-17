@@ -17,7 +17,8 @@ other words in parentheses translate the meaning only, and their English UI labe
 | Missing transactions report | `https://cointracking.info/missing_transactions.php` | Analyse → Fehlende Transaktionen |
 | Transaction list (search and edit) | `https://cointracking.info/enter_coins.php` | Transaktionen |
 | Trade list (alternate view, expandable rows) | `https://cointracking.info/trades.php` | Trade Liste |
-| Dashboard | `https://cointracking.info/dashboard` | Dashboard |
+| Dashboard (the filter `0-Werte ausblenden` hides coins without a value) | `https://cointracking.info/dashboard` | Dashboard |
+| Balance Check (reported against calculated balances) | `https://cointracking.info/balancecheck` | Bilanzen Check |
 | Trades backup and restore | `https://cointracking.info/backup_trades.php` | Not verified |
 | Validate Transactions, notices included | `https://cointracking.info/validate_transactions.php?notices=1` | Filter `Fehler \| Warnungen \| Hinweise` |
 | Transaction Flow Report (detailed double entry) | `https://cointracking.info/double_entry_detailed.php` | Transaktionsfluss Report |

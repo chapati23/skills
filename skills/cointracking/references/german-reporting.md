@@ -33,6 +33,10 @@ Before trusting a German report:
 - confirm previous trades are included where needed for cost basis
 - inspect all report warnings before reading the tax number as actionable
 
+## Unclaimed Rewards
+
+The letter of the German Federal Ministry of Finance of 6 March 2025 on crypto assets (margin number 48a) accepts the claim as the time of receipt for passive staking during the year. It also says that rewards not yet claimed count at the end of the calendar year at the latest. The letter binds the tax offices, not the courts. List unclaimed rewards at year end with amount and value, and let the user or their tax advisor decide.
+
 ## CoinTracking CSV Import Format
 
 For manual CoinTracking imports, use 16 quoted columns with German field names:
