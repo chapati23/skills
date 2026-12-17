@@ -65,21 +65,31 @@ If the bridge route swaps into a different asset (USDT withdrawn, USDC received)
 
 Book liquidity as a transfer between the wallet and a pool wallet. Do not use the types `Provide Liquidity`, `Remove Liquidity`, `Receive LP Token` and `Return LP Token`, unless the user asks for them.
 
-A pool wallet is an account label of its own for one protocol on one chain, for example `ETH Liquidity Pool [Uniswap]`.
+A pool wallet is an account label of its own for one pool position, for example `ETH Liquidity Pool [Uniswap ETH/USDC]`. Two positions that share a coin need two labels. On one label, the exit of one position uses the coins of the other.
 
 - **Provide:** book a `Withdrawal` from the wallet and a `Deposit` of the same coins and amounts on the pool wallet.
 - **Remove:** book a `Withdrawal` from the pool wallet and a `Deposit` on the wallet.
-- **Changed mix:** a pool usually pays out another mix of coins than it took in. Book the net change between entry and exit as one `Trade` on the pool wallet, at the time of the exit.
-- **Earnings:** book coins that the pool paid on top of the stake as `LP Rewards`.
-- **Shortfall:** when the pool paid out less than the stake, ask the user how to book the rest. Do not book a loss on your own.
-- **Pool token:** do not book the pool token. The pool wallet holds the stake.
+- **Rewards:** first separate the coins that the protocol paid as a reward or a fee from the returned stake. Book them as `LP Rewards` on the pool wallet. Do not count them again in the changed mix.
+- **Changed mix:** a pool usually returns another mix of coins than it took in. Book the difference between the returned stake and the stake paid in as a `Trade` on the pool wallet. A `Trade` row has one coin on each side. When the difference has more than two coins, book one `Trade` for each pair. When the split between the pairs is not clear, ask the user.
+- **Order:** give the `Trade` and the reward rows a time at least one second before the `Withdrawal` from the pool wallet. CoinTracking can process a withdrawal before a receipt of the same second. Check the Transaction Flow Report after the booking.
+- **Partial exit:** compare the payout with the part of the stake that the redeemed pool tokens stand for, not with the whole stake. The other part stays on the pool wallet.
+- **Shortfall:** when the pool returned less than the stake, ask the user how to book the rest. Do not book a loss on your own.
+- **Pool token:** do not book a pool token that stays in the wallet or in the protocol until the exit. The pool wallet holds the stake. A pool token that the user sold, swapped or sent to another person is an asset of its own: keep its rows and ask the user how to book that position.
 - **Full exit:** after a full exit, every coin on the pool wallet is at zero. A remainder is a missing row.
 
-An importer can create rows of the four liquidity types. Convert them:
+An importer can create rows of the four liquidity types. Convert one position at a time.
+
+Before the first edit:
+
+- Get the user's approval for the whole conversion of the position. Name its rows and their years. The conversion changes the tax report, because the sales that the liquidity types made disappear.
+- For a row of a year whose tax return is filed, follow the rule on filed years in `references/workflows.md`.
+- Search the pool token's ticker across all transactions. When the token has a disposal other than its return to the pool, do not convert the position.
+
+Then:
 
 1. Change each `Provide Liquidity` row to a `Withdrawal` and each `Remove Liquidity` row to a `Deposit`. Keep the amount, the time and the Tx-ID.
-2. Add the counter row on the pool wallet.
-3. Delete the `Receive LP Token` and `Return LP Token` rows after the user approved the deletion. Check after the next import that they did not return.
+2. Add the counter rows on the pool wallet, and the `Trade` and reward rows of each exit.
+3. Delete the `Receive LP Token` and `Return LP Token` rows. Check after the next import that they did not return.
 
 Reasons for this rule:
 
