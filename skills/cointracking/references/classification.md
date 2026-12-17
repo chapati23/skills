@@ -20,8 +20,8 @@ To resolve individual rows of the Missing Transactions report, follow `reference
 | Spend | Ausgabe | Disposal | Paying for goods/services with crypto. |
 | Other Fee | Sonstige Gebühr | Fee/expense treatment | Standalone chain, exchange, funding, or protocol fee. |
 | Lost | Verlust | Special handling | Lost/stolen/delisted assets need careful review. |
-| LP Deposit | LP Einzahlung | Jurisdiction-dependent | Providing liquidity; may be treated as disposal depending settings/jurisdiction. |
-| LP Withdrawal | LP Auszahlung | Jurisdiction-dependent | Removing liquidity; reacquired assets may get new basis depending report settings. |
+| Provide Liquidity, Remove Liquidity | Provide Liquidity, Remove Liquidity, under *Liquidity Mining* | Disposal and acquisition in the tax report | Do not use. Book a transfer to a pool wallet; see "LP Provide / Remove". The German tax report lists a `Provide Liquidity` row as a sale at market value (observed). |
+| Receive LP Token, Return LP Token | Receive LP Token, Return LP Token, under *Liquidity Mining* | Acquisition and disposal of the pool token | Do not use. The German tax report lists a `Return LP Token` row as a sale of the pool token (observed). Pool tokens have no market price in CoinTracking. |
 
 ## Missing Transaction Meaning
 
@@ -63,7 +63,31 @@ If the bridge route swaps into a different asset (USDT withdrawn, USDC received)
 
 ### LP Provide / Remove
 
-Providing liquidity often appears as withdrawals of the underlying assets. Removing liquidity often appears as deposits of the returned assets. Use CoinTracking's LP types/settings when appropriate, and escalate tax treatment questions.
+Book liquidity as a transfer between the wallet and a pool wallet. Do not use the types `Provide Liquidity`, `Remove Liquidity`, `Receive LP Token` and `Return LP Token`, unless the user asks for them.
+
+A pool wallet is an account label of its own for one protocol on one chain, for example `ETH Liquidity Pool [Uniswap]`.
+
+- **Provide:** book a `Withdrawal` from the wallet and a `Deposit` of the same coins and amounts on the pool wallet.
+- **Remove:** book a `Withdrawal` from the pool wallet and a `Deposit` on the wallet.
+- **Changed mix:** a pool usually pays out another mix of coins than it took in. Book the net change between entry and exit as one `Trade` on the pool wallet, at the time of the exit.
+- **Earnings:** book coins that the pool paid on top of the stake as `LP Rewards`.
+- **Shortfall:** when the pool paid out less than the stake, ask the user how to book the rest. Do not book a loss on your own.
+- **Pool token:** do not book the pool token. The pool wallet holds the stake.
+- **Full exit:** after a full exit, every coin on the pool wallet is at zero. A remainder is a missing row.
+
+An importer can create rows of the four liquidity types. Convert them:
+
+1. Change each `Provide Liquidity` row to a `Withdrawal` and each `Remove Liquidity` row to a `Deposit`. Keep the amount, the time and the Tx-ID.
+2. Add the counter row on the pool wallet.
+3. Delete the `Receive LP Token` and `Return LP Token` rows after the user approved the deletion. Check after the next import that they did not return.
+
+Reasons for this rule:
+
+- **Tax:** the tax report counts a `Provide Liquidity` row as a sale at market value and a `Return LP Token` row as a sale of the pool token (observed in a German tax report). A transfer realises nothing, and the coins keep their cost and their purchase date.
+- **Balance:** CoinTracking has no market price for pool tokens. With the liquidity types, the value of the stake leaves the balance until the exit. On a pool wallet, the coins stay visible with their prices.
+- **Errors:** a wrong pool token amount, or a pool token row with the value 0, makes a false gain or loss. A pool wallet has no pool token row.
+
+Whether a pool deposit is a disposal is a tax question that depends on the jurisdiction. This rule books the transfer reading. If the user or their tax advisor wants the disposal reading, ask before you book.
 
 ### Staking Delegate / Undelegate
 
