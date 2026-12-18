@@ -113,24 +113,62 @@ For Germany-specific reports, verify FIFO/default country settings with the user
 
 ## Tax-Year Close Gates
 
-To finish a tax year, pass these six gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. A fix at a later gate can also break an earlier gate, for example a new trade without a price. So when a later fix changes the book, run the earlier gates again. Create the tax report only after the first five are clean. The year is finished only when that report passes the sixth gate on the final book.
+To finish a tax year, pass these six gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. A fix at a later gate can also break an earlier gate, for example a new trade without a price. So when a later fix changes the book, run the earlier gates again. A run that only checks, with no fix in between, may read on after a gate that is not clean ("Record A Year-Close Run"). Create the tax report only after the first five are clean. The year is finished only when that report passes the sixth gate on the final book.
 
 1. **Missing transactions.** Reconcile every row with `references/missing-transactions.md`. The page leaves out fiat by default (`Alle Währungen außer FIAT`), so it hides an unpaired USD transfer between two exchange accounts. Run it a second time with `Alle Währungen außer EUR` (or another account currency). Also look for the gaps that the report does not list (see "Gaps the report does not list" in that file).
 2. **Duplicates.** Eliminate every duplicate in `Duplicate Transactions`. Review the import source of each side before you delete.
 3. **Validate Transactions.** Resolve every item: errors, warnings and notices. The page hides the notices by default. Set the filter to `Fehler | Warnungen | Hinweise`, or open `/validate_transactions.php?notices=1`. "Mispriced Trades" below covers the most common notice.
-4. **Transaction Flow Report** (`/double_entry_detailed.php`, German `Transaktionsfluss Report`, the detailed double-entry view). It must show no warning and no coin balance that is negative, even for a short time. A negative fiat balance is expected when the book does not track fiat deposits and withdrawals (see `doc-index.md`, "Negative fiat balances"). The report takes depot separation from the most recently generated tax report (confirmed in the live UI on 2026-12-16). Pass this gate with the setting that the final report uses: when the last report used another setting, create a draft tax report with the intended settings first. Then run the test in "Per-Wallet Test With Depot Separation" below. The page shows the date of its last generated version, so press **Refresh** before you read it. **Show warnings only** filters the report to the problem rows. Trace a negative balance with `references/onchain-reconciliation.md`.
+4. **Transaction Flow Report** (`/double_entry_detailed.php`, German `Transaktionsfluss Report`, the detailed double-entry view). It must show no warning and no coin balance that is negative, even for a short time. A negative fiat balance is expected when the book does not track fiat deposits and withdrawals (see `doc-index.md`, "Negative fiat balances"). The report takes depot separation from the most recently generated tax report (confirmed in the live UI on 2026-12-16). Pass this gate with the setting that the final report uses: when the last report used another setting, create a draft tax report with the intended settings first. Then run the test in "Per-Wallet Test With Depot Separation" below. The page shows the date of its last generated version, so press **Refresh** before you read it. While it regenerates, the page shows `Generating report...` and the footer `Keine Einträge`; that is not a result. Wait until `Last generated` is back with the new time. **Show warnings only** filters the report to the problem rows; a clean result names the total, `Keine Einträge (gefiltert aus <n> Einträgen)`. Trace a negative balance with `references/onchain-reconciliation.md`.
 5. **Balances and prices.** The book must hold what the accounts hold, and each held coin must be the right token. The first four gates cannot see a wrong token that was never sold, or a wallet that the book does not know. Run "Balance And Price Check" below.
 6. **Warnings in the tax report itself.** Open the report that you just created. It must show no unexplained sale without a purchase, and every incoming asset with a value of 0 must have a recorded reason. A warning may stay only for a cause that you recorded and the user accepted, for example a gap in a filed year. The first five gates can all be clean while the report still has warnings. See "Tax Report Warnings" below.
+
+## Record A Year-Close Run
+
+Keep one record per run, so that "final" rests on results that were read in this run and not on memory of an earlier one. `scripts/year_close_record.py` writes `<run dir>/gates.json`. Choose a run directory outside the skill and outside any public repository.
+
+```bash
+python3 "<skill-root>/scripts/year_close_record.py" --run <run dir> --init --year <tax year>
+python3 "<skill-root>/scripts/year_close_record.py" --run <run dir> --gate <id> --status pass|fail|accepted --evidence "<text>" [--file <export>]
+python3 "<skill-root>/scripts/year_close_record.py" --run <run dir> --summary
+```
+
+`--summary` exits 0 only when each of the 14 ids has `pass` or `accepted`. The record has two ids beyond the six gates, `roll-forward` and `final-backup`: a year is final in the record only with both. `--list` prints the ids in the order of the run:
+
+| Id | Gate | Pass means |
+|---|---|---|
+| `missing` | 1 | No row with the match filter `Alle 100% Treffer ausblenden` and the currency filter `Alle Währungen außer FIAT`, and the gaps that the report does not list were looked for |
+| `missing-fiat` | 1 | No row without a recorded reason with the currency filter `Alle Währungen außer EUR` (or another account currency) |
+| `duplicates` | 2 | The page finds no duplicate |
+| `validation` | 3 | No error and no warning |
+| `notices` | 3 | No notice without a recorded reason. A notice of an earlier year can change the cost of a later sale, so it needs a reason too, for example a filed year that the user does not reopen. Record the count per year |
+| `flow` | 4 | After **Refresh**, no warning row, except a negative fiat balance that gate 4 expects |
+| `per-wallet` | 4 | "Per-Wallet Test With Depot Separation": every gap that starts in or before the closing year has a recorded cause, and the setting is restored |
+| `balances` | 5 | "Balance And Price Check": every difference above the limit has a confirmed cause, and every account without a current reading is named |
+| `roll-forward` | - | "Roll Forward Report": the gain per coin agrees, and each extreme sale has a reason |
+| `report-settings` | 6 | The final report was created with the recorded settings ("Tax Report Warnings", the settings block) |
+| `report-warnings` | 6 | No sale and no fee row with a warning |
+| `report-zero-income` | 6 | Every incoming asset with a value of 0 has a recorded reason |
+| `report-diff` | 6 | Every difference to the previous report of the year is explained ("After a fix"). With no earlier report of the year, record `pass` and say so |
+| `final-backup` | - | A backup of the final book exists, and the report's files are stored |
+
+Rules for the record:
+
+- Record a gate when you have read it. The evidence is the text that means pass, the time, the number of transactions in the book and, for a report, its number. Read the clock for the time; an estimated time was wrong by several minutes when observed.
+- Read the number of transactions before each gate (`get_account`, `usage.total_transactions`). When it changed, an import added rows: book them and start a new run.
+- `accepted` is for a finding that the user accepted, or one below a limit that the user stated. Put the user's words or the limit, and the amount, in the evidence.
+- `fail` is for a gate with an open finding and for a gate that you could not read. Do not count a gate as covered by another gate. One case is defined: when the final report itself uses depot separation, gate 4 already ran per wallet and the separate test is skipped. Then record `per-wallet` as `pass`, and name in its evidence that setting of the final report and the result of `flow`.
+- A run that only checks, with no fix in between, may go on after a `fail`, so that you know every finding before the first fix. After any fix, start a new run: a result that was read on the earlier book does not carry over. The order for fixing in "Tax-Year Close Gates" stays as it is.
+- `--file` stores the SHA-256 of an export beside the result. Keep the exports; the record does not hold them.
 
 ## Per-Wallet Test With Depot Separation
 
 Without depot separation (`Depottrennung`), one pool covers all wallets, so a gap in one wallet stays hidden while another wallet holds the same coin. A test run with separation on shows these gaps. Run it once per close, after gate 4 is clean. When the final report itself uses separation, gate 4 already covers this test: skip it.
 
 1. Open the settings at `/tax/` and record them. Turn on **Depottrennung aktivieren**, change nothing else, and create a report. This is a test report: note its number and never use its figures for the return, because the cost basis differs.
-2. Read the warnings of the test report. They cover only its tax year.
+2. Read the warnings of the test report. They cover only its tax year. The report has a warning filter on the gains table and a second one on the fee table (`Gebührenbericht`); read both.
 3. Open the Transaction Flow Report, press **Refresh**, wait until `Last generated` shows the new time, then use **Show warnings only**. This list covers all years. The button `Vorschau des Transaktionsfluss Reports` in the tax settings does not replace this step: its settings list does not name depot separation.
-4. Group the rows by wallet and coin, and look at the first row of each group. One gap marks every later row until the balance recovers: in one book, a single futures account caused 1,228 of 1,264 rows. A separate gap starts at every row with `Bilanz bevor` at zero or more and `Bilanz danach` below zero. Both columns stay visible with the warning filter on, so check each of these rows.
-5. Restore the setting. The switch keeps the value of the last created report, so set it back to the value that you recorded in step 1, check the other settings, and create a new report. Refresh the Transaction Flow Report again and confirm that it has no warning. The new report replaces the earlier final report: compare the figures of both.
+4. Group the rows by wallet and coin, and look at the first row of each group. One gap marks every later row until the balance recovers: in one book, a single futures account caused 1,228 of 1,264 rows. A separate gap starts at every row with `Bilanz bevor` at zero or more and `Bilanz danach` below zero. Both columns stay visible with the warning filter on, so check each of these rows. Set the page size to 1000 and read every page: the first page of a long list can hold one group only. A group whose first row lies after the closing year belongs to the next close: record it and go on.
+5. Restore the setting. The switch keeps the value of the last created report, so set it back to the value that you recorded in step 1, check the other settings, and create a new report. Refresh the Transaction Flow Report again and confirm that it has no warning. The new report replaces the earlier final report: compare the figures of both. After a report with warnings, `/tax/` shows a banner (`<n> Fehler in deinem Steuerreport`) that moves the settings control and the list down; locate them again before you click.
 
 | What the first row shows | Usual cause | Action |
 |---|---|---|
@@ -159,10 +197,12 @@ Set three things first:
 
 **1. Balance Check page** (`/balancecheck`, German `Bilanzen Check`). Select an account to see the reported balance (`Gemeldete Bilanz`), the calculated balance (`Berechnete Bilanz`) and the difference for each coin.
 
-- Read every account, not only those with an orange dot. The page loads all accounts at once, and switching between them sent no further request when observed on 2026-12-16.
+- Read every account, not only those with an orange dot. The page loads all accounts at once, and switching between them sent no further request when observed on 2026-12-16. **Export**, then `Export as CSV`, downloads all accounts in one file with the columns `Konto, Asset, Name, Gemeldete Bilanz, Berechnete Bilanz, Differenz`. It holds amounts and no values, and an empty `Gemeldete Bilanz` marks an account without a live reading. `check_data_health` gives the value of each difference in the account currency (kind `exchange_disagrees`).
 - Read the label beside the account name. `Letzte Synchronisierung` or `Letzter Import` with a recent time shows that an import ran. An old time, `Letzte Anpassung` or `Importierte Daten` means that nothing current was compared. A difference of 0 proves nothing there. For each account without a current reading, and for a few accounts with one, read the balance on chain or in a current exchange statement. When neither exists, report the account as not verified; the gate is then open until the user accepts that gap.
 - The page leaves out some held coins without a notice (observed on 2026-12-16 with staked tokens). Compare the coins of the page with the dashboard, with its filter `0-Werte ausblenden` turned off. For each coin that only the dashboard shows, read the amount on chain.
 - A reported balance with a calculated balance of 0 is often spam with a false price, which can make the account total absurdly high. It is not in the book, so leave it out. First confirm that the token is worthless: the same pattern also shows a real receipt that the book does not have.
+- `Berechnete Bilanz` is the sum of the incoming amounts minus the sum of the outgoing amounts. It does not subtract a fee that a row carries in a third coin, for example a token withdrawal whose bridge fee is booked in the fee field in the chain's coin (observed on 2026-12-18). The Transaction Flow Report and the tax report do subtract that fee. Such a row leaves a difference here although the book is right: add up the fee fields in that coin on the rows where neither side is that coin, and compare the sum with the difference.
+- The reported balance can also be wrong for a coin that the wallet holds: on 2026-12-18 the page reported 0 and 1 for two tokens that a Solana wallet held in full under their genuine mints. Read the token accounts on chain before you call a held coin missing.
 - Explain each difference above the limit. Usual harmless causes are one coin under two tickers (`WETH` and `ETH`, `DAI` and `XDAI`), two accounts that share one balance, fiat transfers to a bank that the import does not book, a pool token whose stake the book holds on a pool wallet ("LP Provide / Remove" in `references/classification.md`), and a position that the live check does not know. Confirm the cause on chain or in the exchange records.
 
 **2. Dashboard** (`/dashboard`). It shows the project name and the price that CoinTracking uses for each held coin.
@@ -206,7 +246,11 @@ A generated report shows its warnings in these places:
 - the report list at `/tax/`: a warning triangle next to the number of sales
 - the top of the report page: a box that counts the sales with a missing cost basis (`Veräußerung(en) mit fehlender Kostenbasis`) and the incoming assets with a value of 0
 - the gains table (`Gewinn- und Verlustbericht`): `Warnungen in diesem Report: <n>`, with the button **Warnungen anzeigen**
+- the fee table (`Gebührenbericht`): the same line and button, for a fee that uses more of a coin than the report sees
 - the CSV of the gains table: `Short (Warnung)` in the column `Short/Long`
+- the block `Berichtseinstellungen <n> Parameter` below the notices: the line `Warnungen im Bericht` with the count
+
+That block also lists the settings that the report was created with: `Methode`, `Depottrennung verwendet`, both grouping lines, the four lines `... rewards unter Kapitalerträge`, `Transaktionstypen mit 0 Kostenbasis`, and the creation time `Zeitpunkt des Steuerexports`. Read it to prove the settings of a finished report. The settings panel at `/tax/` shows only what the next report will use, and it does not keep every switch.
 
 ### Sales without a purchase
 
@@ -227,13 +271,13 @@ Do not change a row of a year whose tax return is already filed without the user
 
 ### Incoming assets with a value of 0
 
-Open the list with **Überprüfe Einkommen**. Give every row one outcome: a value that you found and typed, or the reason why 0 is right (no market at receipt, a receipt token whose value is booked elsewhere, dust). A value of 0 understates income when the coin had a price on that day. A typed value changes the taxable income, so get the user's approval first and save the old value.
+**Überprüfe Einkommen** scrolls to the table `Einkommensbericht` and does not filter it (observed on 2026-12-18). Set the page size of that table to its largest value and keep the rows whose value at receipt is 0. Give every row one outcome: a value that you found and typed, or the reason why 0 is right (no market at receipt, a receipt token whose value is booked elsewhere, dust). A value of 0 understates income when the coin had a price on that day. A typed value changes the taxable income, so get the user's approval first and save the old value.
 
 ### After a fix
 
 1. Wait for the recalculation, then run gates 1 to 5 again.
 2. Create a new report with the same settings. A finished report does not change when the book changes.
-3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date and type. Explain every difference. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference. Open each report from the list of reports before you export its table: a change of the report number in the address alone leaves the old report on the page. Check one known line of the report first.
+3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date, sale account, type and holding period: `python3 "<skill-root>/scripts/compare_sales_tables.py" <old.csv> <new.csv>` prints each group whose gain or sold amount differs and exits 1 when there is one, or when the total gain of a holding period differs by more than the limit. A sale that moved from `Short` to `Long` shows as two groups, and so does a sale whose warning was resolved, because the column then reads `Short` and no longer `Short (Warnung)`. Explain every difference. Equal totals do not prove equal tables: two trades can move the same amount between their ends. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference. Open each report from the list of reports before you export its table: a change of the report number in the address alone leaves the old report on the page. Check one known line of the report first.
 
 ## Mispriced Trades
 

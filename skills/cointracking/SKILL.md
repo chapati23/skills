@@ -61,7 +61,7 @@ For monthly or quarterly accounting close:
    - Balance Check / Balance by Exchange
    - Double-Entry List
    - Latest tax report summary/details
-7. Generate or refresh the tax report only after import, validation, duplicate, missing-transfer, and balance issues are explained or fixed. To finish a tax year, pass the six gates in `references/workflows.md` ("Tax-Year Close Gates") in order: missing transactions, duplicates, every Validate Transactions item including the hidden notices, a Transaction Flow Report with no warnings and no negative coin balance (plus one per-wallet test run with depot separation on), balances and prices that match the accounts, and a generated tax report without an unexplained warning (a sale without a purchase, or an incoming asset with a value of 0).
+7. Generate or refresh the tax report only after import, validation, duplicate, missing-transfer, and balance issues are explained or fixed. To finish a tax year, pass the six gates in `references/workflows.md` ("Tax-Year Close Gates") in order: missing transactions, duplicates, every Validate Transactions item including the hidden notices, a Transaction Flow Report with no warnings and no negative coin balance (plus one per-wallet test run with depot separation on), balances and prices that match the accounts, and a generated tax report without an unexplained warning (a sale without a purchase, or an incoming asset with a value of 0). Record each gate of the run with `scripts/year_close_record.py`, and call the year final only when its summary says so ("Record A Year-Close Run" in the same file).
 8. Summarize status with: imports refreshed, unresolved issues, balance mismatches, spam changes, tax report settings, reported gain/tax numbers, and next actions.
 
 ## Export-First Analysis
@@ -79,6 +79,20 @@ python3 "<skill-root>/scripts/cointracking_csv_audit.py" /path/to/export-folder 
 ```
 
 Read the generated Markdown summary before opening raw CSVs. If the script reports candidate row numbers, inspect just those rows with `python`, `csvcut`, `xsv`, or a small one-off filter.
+
+## Year-Close Scripts
+
+```bash
+python3 "<skill-root>/scripts/year_close_record.py" --run <run dir> --init --year <tax year>
+python3 "<skill-root>/scripts/year_close_record.py" --run <run dir> --gate <id> --status pass|fail|accepted --evidence "<text>" [--file <export>]
+python3 "<skill-root>/scripts/year_close_record.py" --run <run dir> --summary
+python3 "<skill-root>/scripts/compare_sales_tables.py" <old.csv> <new.csv> [--limit AMOUNT]
+```
+
+- `year_close_record.py` keeps the record of one tax-year close in `<run dir>/gates.json`: one result per gate, with its evidence and the SHA-256 of each named export. `--summary` exits 0 only when every gate has `pass` or `accepted`. The run directory stays outside the skill.
+- `compare_sales_tables.py` compares the gains tables (CSV, German interface) of two tax reports by coin, sale date, sale account, type and holding period. Exit 1 means that at least one group differs; exit 2 means that a file is not such a table or that the two reports use different currencies.
+
+`references/workflows.md` ("Record A Year-Close Run") gives the gate ids and the rules for the record.
 
 ## Missing-Transaction Scripts
 
