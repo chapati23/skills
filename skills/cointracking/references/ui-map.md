@@ -156,7 +156,9 @@ open a dialog, and do dialog work in the gaps between automatic import runs.
 
 Select several rows and click `Editieren`: the form then changes one field on all of them. This
 edit removes the typed EUR values (**Asset Wert anpassen**) of every edited row. It did so when the
-edit changed a ticker and when it changed a group. An automatic price comes back with the recalculation. A typed value does not, and a coin
+edit changed a ticker and when it changed the field `Trade Gruppe`. This is the `Editieren` button
+with several rows selected. `Gruppiert Editieren/Löschen` is another tool, and this was not tested
+with it. An automatic price comes back with the recalculation. A typed value does not, and a coin
 without a price, such as an NFT, then shows 0 on that side.
 
 - For a change that does not need the price to be read again (a group, a comment, a label), edit
@@ -178,12 +180,15 @@ without a price, such as an NFT, then shows 0 on that side.
 - **Marking as spam is also a bulk delete.** After the mark, CoinTracking reports how many
   transactions the token has and offers to delete all of them, with a prompt of the form
   `<TICKER> wurde als Spam markiert. Es gibt [<n>] zugehörige Transaktionen. Möchten Sie alle davon
-  löschen?`. Confirming deletes every row of that ticker, not only the row you opened.
+  löschen?`. Confirming deletes every row that the count covers, not only the row you opened. Most
+  often these are the rows of one ticker.
 - **The count can cover more than one ticker.** In one run the mark counted every row of the
-  token's contract, and two tickers shared that contract. Compare the count with the rows of the
-  contract (the row field `buy_coin_contract`), not only with the rows of the ticker. Run the
-  disposal check below on every ticker of the contract, and name the rows of every such ticker in
-  the confirmation request. Stop when the count is higher than the rows you checked.
+  token's contract, and two tickers shared that contract. Before the mark, count the rows whose
+  contract equals the token's contract (the row fields `buy_coin_contract` and
+  `sell_coin_contract`), and run the disposal check below on every ticker among them. Name the
+  rows of every such ticker in the confirmation request. The prompt appears after the token is
+  marked. When its count is higher than the rows you checked, click `Abbrechen`: no row is
+  deleted, and the mark stays. The edit form then offers **Aus Spam entfernen** to remove it.
 - **Before you mark or delete, check for a later disposal.** Search the ticker across all
   transactions. If the token was ever sold or swapped, the receipt must stay: a delete leaves the
   disposal with no acquisition and breaks the cost basis. Delete only when the search is empty.
@@ -196,8 +201,11 @@ without a price, such as an NFT, then shows 0 on that side.
 
 After a delete, wait until the recalculation (`Recalculating…`, `Berechne neue Trades`, `Berechne die
 Trading Bilanz`) finishes before you judge the list. A recalculation can hang: in one run its popup
-stayed at one step for 50 minutes. The popup's `abbrechen` link cancels it, and the banner link on
-the tax report page starts it again. Until it finishes, the stored values of edited rows show 0. CoinTracking's spam articles are listed in
+stayed at one step for 50 minutes, where other runs on that book took 1 to 5 minutes. Cancel only
+a run that has stayed at one step far longer than a usual run. The popup's `abbrechen` link cancels
+it, and the banner link on the tax report page starts it again. Wait until that banner is gone
+before you run a check or create a report. After a multi-row edit, the stored values of the edited rows
+show 0 until it finishes. CoinTracking's spam articles are listed in
 [`references/doc-index.md`](doc-index.md) under "Data Validation".
 
 Row action buttons: `Neu` (new) · `Editieren` (edit) · `Duplizieren` (duplicate) ·

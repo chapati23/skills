@@ -406,7 +406,7 @@ class Classifier:
             elif would and alias == 0:
                 for g in grp:
                     self.mark(g, 'spam', 'Als Spam markieren → confirm bulk delete (never sold, no other '
-                              'acquisition of the ticker; backup first)', ev, 'high')
+                              'acquisition of the ticker; check the other tickers of its contract; backup first)', ev, 'high')
             elif would and exact == 0:
                 for g in grp:
                     self.research(g, ev, f'disposals only under a variant of {cur}', action=VARIANT_ACTION)
