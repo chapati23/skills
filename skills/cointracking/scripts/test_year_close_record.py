@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Tests for year_close_record.py."""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import year_close_record as mod
+
+
+def run(*argv: str) -> int:
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        try:
+            return mod.main(list(argv))
+        except SystemExit as err:  # argparse reports a usage error with exit 2
+            return int(err.code)
+
+
+class YearCloseRecordTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.run_dir = str(Path(self.tmp.name) / "run")
+
+    def record(self) -> dict:
+        return json.loads((Path(self.run_dir) / "gates.json").read_text(encoding="utf-8"))
+
+    def test_summary_is_final_only_with_every_gate(self):
+        self.assertEqual(run("--run", self.run_dir, "--init", "--year", "2025"), 0)
+        self.assertEqual(run("--run", self.run_dir, "--gate", "duplicates", "--status", "pass", "--evidence", "x"), 0)
+        self.assertEqual(run("--run", self.run_dir, "--summary"), 1)
+        for gate in mod.GATES:
+            run("--run", self.run_dir, "--gate", gate, "--status", "pass", "--evidence", "x")
+        self.assertEqual(run("--run", self.run_dir, "--summary"), 0)
+
+    def test_accepted_counts_and_fail_does_not(self):
+        run("--run", self.run_dir, "--init", "--year", "2025")
+        for gate in mod.GATES:
+            run("--run", self.run_dir, "--gate", gate, "--status", "accepted", "--evidence", "owner: ok")
+        self.assertEqual(run("--run", self.run_dir, "--summary"), 0)
+        run("--run", self.run_dir, "--gate", "flow", "--status", "fail", "--evidence", "one warning")
+        self.assertEqual(run("--run", self.run_dir, "--summary"), 1)
+
+    def test_a_new_result_keeps_the_earlier_one(self):
+        run("--run", self.run_dir, "--init", "--year", "2025")
+        run("--run", self.run_dir, "--gate", "flow", "--status", "fail", "--evidence", "first")
+        run("--run", self.run_dir, "--gate", "flow", "--status", "pass", "--evidence", "second")
+        entry = self.record()["gates"]["flow"]
+        self.assertEqual(entry["status"], "pass")
+        self.assertEqual([(e["status"], e["evidence"]) for e in entry["earlier"]], [("fail", "first")])
+
+    def test_init_does_not_overwrite(self):
+        self.assertEqual(run("--run", self.run_dir, "--init", "--year", "2025"), 0)
+        run("--run", self.run_dir, "--gate", "flow", "--status", "pass", "--evidence", "kept")
+        self.assertEqual(run("--run", self.run_dir, "--init", "--year", "2025"), 2)
+        self.assertEqual(self.record()["gates"]["flow"]["evidence"], "kept")
+
+    def test_file_digest_is_stored_and_a_missing_file_is_refused(self):
+        run("--run", self.run_dir, "--init", "--year", "2025")
+        export = Path(self.tmp.name) / "export.csv"
+        export.write_text("a,b\n", encoding="utf-8")
+        self.assertEqual(
+            run("--run", self.run_dir, "--gate", "balances", "--status", "pass", "--evidence", "x", "--file", str(export)),
+            0,
+        )
+        stored = self.record()["gates"]["balances"]["files"][0]
+        self.assertEqual(stored["sha256"], hashlib.sha256(b"a,b\n").hexdigest())
+        self.assertEqual(
+            run("--run", self.run_dir, "--gate", "flow", "--status", "pass", "--evidence", "x", "--file", str(export) + ".none"),
+            2,
+        )
+        self.assertNotIn("flow", self.record()["gates"])
+
+    def test_unknown_gate_empty_evidence_and_missing_record_are_refused(self):
+        self.assertEqual(run("--run", self.run_dir, "--summary"), 2)
+        run("--run", self.run_dir, "--init", "--year", "2025")
+        self.assertEqual(run("--run", self.run_dir, "--gate", "nope", "--status", "pass", "--evidence", "x"), 2)
+        self.assertEqual(run("--run", self.run_dir, "--gate", "flow", "--status", "pass", "--evidence", " "), 2)
+        self.assertEqual(run("--run", self.run_dir, "--gate", "flow", "--status", "maybe", "--evidence", "x"), 2)
+        self.assertEqual(self.record()["gates"], {})
+
+
+if __name__ == "__main__":
+    unittest.main()
