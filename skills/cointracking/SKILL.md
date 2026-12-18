@@ -52,7 +52,7 @@ For monthly or quarterly accounting close:
    - Verify suspicious token hashes/contracts on the relevant explorer.
    - Before any delete, search the ticker for a later disposal; keep the receipt of a token that was ever sold. Marking as spam can delete every row of the ticker, which is a destructive bulk edit.
    - Use `Tools -> Spam Center` or `Transactions -> Mark as Spam` so spam does not re-import.
-   - Use importer start dates when old deleted entries keep returning.
+   - Deleted entries can return with a later import. `references/workflows.md`, "Import Start Date After A Close", says when to set a start date on the import job.
 6. Export diagnostic data and run the audit script:
    - Transactions / Trade List full view
    - Validate Transactions
