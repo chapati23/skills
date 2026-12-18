@@ -51,7 +51,7 @@ Use both for reconciliation: browser to obtain current reported state, exports t
    - Verify suspected spam via transaction hash or contract address on the relevant block explorer.
    - Before any delete, search the ticker for a later disposal; a token that was ever sold keeps its receipt. Marking a token as spam can delete every row of that ticker, so it needs the backup from step 1 and explicit confirmation.
    - Prefer `Tools -> Spam Center` or `Transactions -> Mark as Spam` so future imports are blocked.
-   - Use importer start dates when old spam or duplicate entries keep returning.
+   - Set importer start dates after the close, so that deleted spam and duplicates do not return. See "Import Start Date After A Close".
 7. Review ledger and report readiness.
    - Export `Double-Entry List` in detailed mode when possible.
    - Confirm no unexpected warnings or unexplained negative non-fiat balances.
@@ -63,6 +63,20 @@ Use both for reconciliation: browser to obtain current reported state, exports t
    - Balances: material mismatches by account/asset and next action.
    - Spam: tokens/contracts added or restored.
    - Tax: report settings, taxable gain/loss, estimated tax shown by CoinTracking, warnings.
+
+## Import Start Date After A Close
+
+An importer can fetch old history again at a later run. Then it brings back rows that were deleted: spam, a duplicate, or a row that a conversion replaced. A start date on the import job stops that.
+
+After a chain or an account is fully processed, set the start date of each of its import jobs to the last day that was processed. Fully processed means that the checks of the close are clean and that a backup exists.
+
+- Rows that are already in the book stay.
+- Transactions from the start date on still import. Use the last processed day, not the day after it, so that a later transaction of that day is not lost.
+- The job no longer fetches the history before the date. Clear the date before you restore an older backup or build the account again from the importer.
+- A start date changes an import job. Get the user's approval, or follow a standing rule that the user gave.
+- Record the old date and the new date of each job.
+
+On the edit form of a job, write the date with seconds (`DD.MM.YYYY HH:MM:SS`). In one test, a value without seconds was not stored. Set the value of the field directly: a click into the field opens a date picker that can cover the `Update` button. After the save, read the date in the list of jobs.
 
 ## Import Troubleshooting Order
 

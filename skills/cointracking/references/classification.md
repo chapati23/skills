@@ -78,6 +78,7 @@ A pool wallet is an account label of its own for one pool position, for example 
 - **Partial exit:** compare the payout with the part of the stake that the redeemed pool tokens or liquidity units stand for, not with the whole stake. The other part stays on the pool wallet.
 - **Shortfall:** when the pool returned less of every coin than the stake, ask the user how to book the rest. Do not book a loss on your own. A lower amount of one coin with a higher amount of another is a changed mix, not a shortfall.
 - **Pool token:** do not book a pool token that stays in the wallet or in the protocol until the exit. The pool wallet holds the stake. A pool token that the user sold, swapped or sent to another person is an asset of its own: keep its rows and ask the user how to book that position.
+- **Entry booked as a trade:** a position can already be booked as a `Trade` of a coin for the pool token, for example a position in a yield market. Then the pool token is the asset of the position. Close it in the way it was opened, with a `Trade` of the pool token for the coins that came back. Do not convert it to a pool wallet without the user's decision: the conversion moves the result between years, and it turns a part of the gain into reward income.
 - **Full exit:** after a full exit, every coin on the pool wallet is at zero. A remainder is a missing row.
 
 An importer can create rows of the four liquidity types. It can also book the pool token as a plain `Deposit` or `Withdrawal`, or as a pair when the token goes to a farm. Convert one position at a time.
@@ -93,7 +94,7 @@ Then:
 1. Change each `Provide Liquidity` row to a `Withdrawal` and each `Remove Liquidity` row to a `Deposit`. Keep the amount, the time and the Tx-ID.
 2. Add the counter rows on the pool wallet, and the `Trade` and reward rows of each exit.
 3. Delete the pool token rows of the position: `Receive LP Token`, `Return LP Token`, and plain `Deposit` or `Withdrawal` rows of the pool token. The backup rule in `SKILL.md` applies before the deletion. Check that the pool token's balance is zero after it.
-4. Check after the next import that the deleted rows did not return. When they return, tell the user and do not delete them a second time: an importer can bring a deleted row back at each run (see "An automatic import can bring the deleted copy back" in `references/workflows.md`).
+4. Check after the next import that the deleted rows did not return. An importer can bring a deleted row back at each run. When the rows return, tell the user, set the start date of the import job (see "Import Start Date After A Close" in `references/workflows.md`), and only then delete them again.
 
 Reasons for this rule:
 
@@ -105,7 +106,15 @@ Whether a pool deposit is a disposal is a tax question that depends on the juris
 
 ### Staking Delegate / Undelegate
 
-Delegating and undelegating the principal are usually internal transfers between liquid and staked wallet/account labels. Rewards are staking income.
+Book staking as a transfer between the wallet and a staking wallet, in the same way as a pool position. The principal stays visible on its own account. Rewards are staking income.
+
+A staking wallet is an account label of its own for the staked coins of one wallet, for example `ETH Wallet A Staked`. When the book already has staking wallets, use their naming.
+
+- **Stake or delegate:** book a `Withdrawal` from the wallet and a `Deposit` of the staked amount on the staking wallet, with the same timestamp. When the wallet paid a network fee in the same coin, the withdrawal amount is the staked amount plus the fee, and the fee stands in the fee column.
+- **Unstake or undelegate:** book a `Withdrawal` from the staking wallet and a `Deposit` on the wallet. During an unbonding period the coins stay on the staking wallet. Book the pair at the time when the coins arrive in the wallet.
+- **Rewards:** book a claimed reward as `Staking` on the wallet that receives it. Do not book a reward that is not claimed.
+- **Liquid staking:** this pattern is for staking that returns no token. A liquid staking token is another asset. Do not book its receipt as a transfer.
+- **Balance check:** a live balance and the available balance on an explorer leave staked coins out. When a source reports 0 for a coin that the book holds on a staking chain, read the delegated amount on the chain before you treat the coins as gone.
 
 ### Exchange Internal Transfer
 

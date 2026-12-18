@@ -122,7 +122,7 @@ check here before you conclude that a chain cannot be imported.
 | Direction | `Eingehende und ausgehende Transaktionen importieren` (both), or incoming or outgoing only. |
 | **Importiere eingehende / ausgehende Transaktionen als** | Defaults `Einzahlung` / `Auszahlung` (English UI: Deposit / Withdrawal). Correct for a plain wallet. |
 | **Börsenname** (optional) | Defaults to `<CHAIN> Transactions`. Set it to the account's existing convention, for example `<CHAIN> Wallet A`, so the new ledger sorts with the others. |
-| **Label**, **Start-Datum** (optional) | The start date limits how far back the import reaches. See "How to Set a Start Date" in [`references/doc-index.md`](doc-index.md). |
+| **Label**, **Start-Datum** (optional) | The start date limits how far back the import reaches. See "How to Set a Start Date" in [`references/doc-index.md`](doc-index.md), and "Import Start Date After A Close" in [`references/workflows.md`](workflows.md) for the format and the rule after a close. |
 | Email toggle | Sends a notice for each detected transfer. |
 
 Then click **Wallet importieren**. A banner tracks progress (`Transaktionen werden importiert von …`,
