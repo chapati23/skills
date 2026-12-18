@@ -78,7 +78,7 @@ After a chain or an account is fully processed, set the start date of each of it
 - Record the old date and the new date of each job.
 - This section is for rows that the importer fetches again from old history. A deleted duplicate that an exchange import brings back follows the rule in the table of "Per-Wallet Test With Depot Separation": keep the copy and remove its effect.
 
-On the edit form of a job, write the date with the time 00:00:00 (`DD.MM.YYYY 00:00:00`), so that the whole start day is fetched. In one test, a value without seconds was not stored. Set the value of the field directly: a click into the field opens a date picker that can cover the `Update` button. After the save, read the date in the list of jobs.
+Open the edit form through the job's own edit link. Its address carries a version number that differs per chain, and an address with the wrong number shows an error page. On the edit form of a job, write the date with the time 00:00:00 (`DD.MM.YYYY 00:00:00`), so that the whole start day is fetched. In one test, a value without seconds was not stored. Set the value of the field directly: a click into the field opens a date picker that can cover the `Update` button. After the save, read the date in the list of jobs.
 
 ## Import Troubleshooting Order
 
@@ -233,7 +233,7 @@ Open the list with **Überprüfe Einkommen**. Give every row one outcome: a valu
 
 1. Wait for the recalculation, then run gates 1 to 5 again.
 2. Create a new report with the same settings. A finished report does not change when the book changes.
-3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date and type. Explain every difference. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference.
+3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date and type. Explain every difference. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference. Open each report from the list of reports before you export its table: a change of the report number in the address alone leaves the old report on the page. Check one known line of the report first.
 
 ## Mispriced Trades
 
