@@ -65,7 +65,7 @@ If the bridge route swaps into a different asset (USDT withdrawn, USDC received)
 
 Book liquidity as a transfer between the wallet and a pool wallet. Do not use the types `Provide Liquidity`, `Remove Liquidity`, `Receive LP Token` and `Return LP Token`, unless the user asks for them.
 
-A pool wallet is an account label of its own for one pool position, for example `ETH Uniswap Pool ETH-USDC`. Start the label with the chain prefix and use no square brackets: the scripts read text in square brackets as the chain (`references/chains.md`). Two positions that share a coin need two labels. On one label, the exit of one position uses the coins of the other. CoinTracking cuts an account name at 32 characters, so keep each label within that length: two long labels that differ only after the cut become one account.
+A pool wallet is an account label of its own for one pool position, for example `ETH Uniswap Pool ETH-USDC`. Start the label with the chain prefix and use no square brackets: the scripts read text in square brackets as the chain (`references/chains.md`). Two positions that share a coin need two labels. On one label, the exit of one position uses the coins of the other. CoinTracking cuts an account name at 32 characters (observed in an Excel import in December 2026), so keep each label within that length: two long labels that differ only after the cut become one account.
 
 - **Provide:** book a `Withdrawal` from the wallet and a `Deposit` of the same coins and amounts on the pool wallet.
 - **Remove:** book a `Withdrawal` from the pool wallet and a `Deposit` on the wallet.
@@ -94,7 +94,7 @@ Then:
 1. Change each `Provide Liquidity` row to a `Withdrawal` and each `Remove Liquidity` row to a `Deposit`. Keep the amount, the time and the Tx-ID.
 2. Add the counter rows on the pool wallet, and the `Trade` and reward rows of each exit.
 3. Delete the pool token rows of the position: `Receive LP Token`, `Return LP Token`, and plain `Deposit` or `Withdrawal` rows of the pool token. The backup rule in `SKILL.md` applies before the deletion. Check that the pool token's balance is zero after it.
-4. Check after the next import that the deleted rows did not return. An importer can bring a deleted row back at each run. When the rows return, tell the user, set the start date of the import job (see "Import Start Date After A Close" in `references/workflows.md`), and only then delete them again.
+4. Check after the next import that the deleted rows did not return. An importer can bring a deleted row back at each run. When the rows return, tell the user. Delete them again only after the start date of the import job is set: "Import Start Date After A Close" in `references/workflows.md` says when that is allowed.
 
 Reasons for this rule:
 
@@ -108,12 +108,13 @@ Whether a pool deposit is a disposal is a tax question that depends on the juris
 
 Book staking as a transfer between the wallet and a staking wallet, in the same way as a pool position. The principal stays visible on its own account. Rewards are staking income.
 
-A staking wallet is an account label of its own for the staked coins of one wallet, for example `ETH Wallet A Staked`. When the book already has staking wallets, use their naming.
+A staking wallet is an account label of its own for the staked coins of one wallet, for example `ETH Wallet A Staked`. When the book already has staking wallets, use their naming. The 32-character limit of account names applies to this label too.
 
-- **Stake or delegate:** book a `Withdrawal` from the wallet and a `Deposit` of the staked amount on the staking wallet, with the same timestamp. When the wallet paid a network fee in the same coin, the withdrawal amount is the staked amount plus the fee, and the fee stands in the fee column.
+- **Stake or delegate:** book a `Withdrawal` from the wallet and a `Deposit` of the staked amount on the staking wallet, with the same timestamp. Book the network fee of the stake once. When the importer already booked it as an `Other Fee` row, do not add it to the withdrawal. After the booking, check that the wallet's balance of the coin equals the liquid balance on the chain.
 - **Unstake or undelegate:** book a `Withdrawal` from the staking wallet and a `Deposit` on the wallet. During an unbonding period the coins stay on the staking wallet. Book the pair at the time when the coins arrive in the wallet.
+- **Different amount at unstake:** when more coins arrive than the staking wallet holds, the extra part is a reward: book it as `Staking`, not as a transfer. When fewer coins arrive, for example after slashing, ask the user how to book the rest. After a full unstake the staking wallet is at zero.
 - **Rewards:** book a claimed reward as `Staking` on the wallet that receives it. Do not book an unclaimed reward on your own. At year end, list the unclaimed rewards for the user: see "Unclaimed Rewards" in `references/german-reporting.md`.
-- **Liquid staking:** this pattern is for staking that returns no token. A liquid staking token is another asset. Do not book its receipt as a transfer.
+- **Liquid staking:** this pattern is for staking that returns no token. A liquid staking token is another asset, and the type table above has the row for it (`Swap (tax-free)`). Do not book its receipt as a transfer to a staking wallet.
 - **Balance check:** a live balance and the available balance on an explorer leave staked coins out. When a source reports 0 for a coin that the book holds on a staking chain, read the delegated amount and the unbonding amount on the chain before you treat the coins as gone.
 
 ### Exchange Internal Transfer
