@@ -68,10 +68,11 @@ Use both for reconciliation: browser to obtain current reported state, exports t
 
 An importer can fetch old history again at a later run. Then it brings back rows that were deleted: spam, a duplicate, or a row that a conversion replaced. A start date on the import job stops that.
 
-After a chain or an account is fully processed, set the start date of each of its import jobs to the last day that was processed. Fully processed means that the checks of the close are clean and that a backup exists.
+After a chain or an account is fully processed, set the start date of each of its import jobs to the last day that was processed. Fully processed means that the checks of the close are clean and that a backup exists. Rows that returned after such a close do not reopen it: set the start date first, delete the returned rows again, then run the checks again.
 
 - Rows that are already in the book stay.
 - Transactions from the start date on still import. Use the last processed day, not the day after it, so that a later transaction of that day is not lost.
+- The start day itself is still fetched. A row of that day that was deleted can return: check that day after the next import.
 - The job no longer fetches the history before the date. Clear the date before you restore an older backup or build the account again from the importer.
 - A start date changes an import job. Get the user's approval, or follow a standing rule that the user gave.
 - Record the old date and the new date of each job.

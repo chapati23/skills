@@ -112,9 +112,9 @@ A staking wallet is an account label of its own for the staked coins of one wall
 
 - **Stake or delegate:** book a `Withdrawal` from the wallet and a `Deposit` of the staked amount on the staking wallet, with the same timestamp. When the wallet paid a network fee in the same coin, the withdrawal amount is the staked amount plus the fee, and the fee stands in the fee column.
 - **Unstake or undelegate:** book a `Withdrawal` from the staking wallet and a `Deposit` on the wallet. During an unbonding period the coins stay on the staking wallet. Book the pair at the time when the coins arrive in the wallet.
-- **Rewards:** book a claimed reward as `Staking` on the wallet that receives it. Do not book a reward that is not claimed.
+- **Rewards:** book a claimed reward as `Staking` on the wallet that receives it. Do not book an unclaimed reward on your own. At year end, list the unclaimed rewards for the user: see "Unclaimed Rewards" in `references/german-reporting.md`.
 - **Liquid staking:** this pattern is for staking that returns no token. A liquid staking token is another asset. Do not book its receipt as a transfer.
-- **Balance check:** a live balance and the available balance on an explorer leave staked coins out. When a source reports 0 for a coin that the book holds on a staking chain, read the delegated amount on the chain before you treat the coins as gone.
+- **Balance check:** a live balance and the available balance on an explorer leave staked coins out. When a source reports 0 for a coin that the book holds on a staking chain, read the delegated amount and the unbonding amount on the chain before you treat the coins as gone.
 
 ### Exchange Internal Transfer
 
