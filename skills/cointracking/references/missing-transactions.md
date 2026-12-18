@@ -233,6 +233,8 @@ every row of the ticker in one click (prompt text in `references/ui-map.md`), so
 rows one by one. Run the disposal check on the ticker first, and do not mark a ticker whose other
 rows include a purchase or another real acquisition: delete only the verified spam rows with
 **Löschen**. This is a destructive bulk edit: create a backup and get the approval in step 6 first.
+The count can also include the rows of another ticker of the same contract;
+[`references/ui-map.md`](ui-map.md) ("Marking spam and deleting") says how to check that.
 
 ### Why the tax-free airdrop type matters
 

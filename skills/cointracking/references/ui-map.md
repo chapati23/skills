@@ -155,8 +155,8 @@ open a dialog, and do dialog work in the gaps between automatic import runs.
 ### A multi-row edit drops typed values
 
 Select several rows and click `Editieren`: the form then changes one field on all of them. This
-edit removes the typed EUR values (**Asset Wert anpassen**) of every edited row, whatever field you
-change. An automatic price comes back with the recalculation. A typed value does not, and a coin
+edit removes the typed EUR values (**Asset Wert anpassen**) of every edited row. It did so when the
+edit changed a ticker and when it changed a group. An automatic price comes back with the recalculation. A typed value does not, and a coin
 without a price, such as an NFT, then shows 0 on that side.
 
 - For a change that does not need the price to be read again (a group, a comment, a label), edit
@@ -181,8 +181,9 @@ without a price, such as an NFT, then shows 0 on that side.
   löschen?`. Confirming deletes every row of that ticker, not only the row you opened.
 - **The count can cover more than one ticker.** In one run the mark counted every row of the
   token's contract, and two tickers shared that contract. Compare the count with the rows of the
-  contract (the row field `buy_coin_contract`), not only with the rows of the ticker. Stop when the
-  count is higher than the rows you checked.
+  contract (the row field `buy_coin_contract`), not only with the rows of the ticker. Run the
+  disposal check below on every ticker of the contract, and name the rows of every such ticker in
+  the confirmation request. Stop when the count is higher than the rows you checked.
 - **Before you mark or delete, check for a later disposal.** Search the ticker across all
   transactions. If the token was ever sold or swapped, the receipt must stay: a delete leaves the
   disposal with no acquisition and breaks the cost basis. Delete only when the search is empty.

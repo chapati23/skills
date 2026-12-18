@@ -217,7 +217,12 @@ file: hundreds of rows in one upload, each with an explicit Trade ID.
   Before you use it, search the ticker across all transactions: a token with a later disposal is
   not spam to delete, and neither is a token with a purchase or another real acquisition in the
   book. Delete only verified spam rows there. This is a bulk delete, so the backup rule applies.
+  The deletion can also take the rows of another ticker of the same contract: see "Marking spam
+  and deleting" in `references/ui-map.md`.
 - **Uniform type changes:** isolate the group with a search, then **Gruppiert Editieren/Löschen**.
+  A multi-row edit removes typed EUR values (`references/ui-map.md`, "A multi-row edit drops typed
+  values"). Whether the grouped edit keeps them is not known. Save the values of the rows first,
+  and compare them after the recalculation. Type a lost verified value again.
 - **Selection:** select rows by row ID, never by table position. Before **Löschen** or any bulk
   action, read the selection back and require set equality with the target IDs; the dialog's
   count says how many rows go, never which. Verify on a fresh page load. Full rules: "Programmatic
