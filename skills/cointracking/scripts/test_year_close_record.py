@@ -68,7 +68,17 @@ class YearCloseRecordTests(unittest.TestCase):
     def test_a_file_that_is_not_a_run_record_is_refused(self):
         run("--run", self.run_dir, "--init", "--year", "2025")
         path = Path(self.run_dir) / "gates.json"
-        for text in ("[]", "{}", '{"tax_year": "2025", "started": "x", "gates": {"flow": {"status": "done"}}}', "not json"):
+        head = '{"tax_year": "2025", "started": "x", "gates": {"flow": '
+        broken = (
+            "[]",
+            "{}",
+            head + '{"status": "done", "evidence": "x"}}}',
+            head + '{"status": "pass", "evidence": null}}}',
+            head + '{"status": "pass", "evidence": "x", "earlier": null}}}',
+            head + '{"status": "pass", "evidence": "x", "files": "a.csv"}}}',
+            "not json",
+        )
+        for text in broken:
             path.write_text(text, encoding="utf-8")
             self.assertEqual(run("--run", self.run_dir, "--summary"), 2, text)
             self.assertEqual(run("--run", self.run_dir, "--gate", "flow", "--status", "pass", "--evidence", "x"), 2, text)
@@ -79,6 +89,19 @@ class YearCloseRecordTests(unittest.TestCase):
         run("--run", self.run_dir, "--gate", "flow", "--status", "pass", "--evidence", "kept")
         self.assertEqual(run("--run", self.run_dir, "--init", "--year", "2025"), 2)
         self.assertEqual(self.record()["gates"]["flow"]["evidence"], "kept")
+
+    def test_init_with_a_gate_is_refused_and_writes_nothing(self):
+        self.assertEqual(
+            run("--run", self.run_dir, "--init", "--year", "2025", "--gate", "flow", "--status", "pass", "--evidence", "x"),
+            2,
+        )
+        self.assertFalse((Path(self.run_dir) / "gates.json").exists())
+
+    def test_list_names_the_per_wallet_test_before_the_balances(self):
+        self.assertEqual(len(mod.GATES), 14)
+        self.assertEqual(len(set(mod.GATES)), 14)
+        self.assertLess(mod.GATES.index("flow"), mod.GATES.index("per-wallet"))
+        self.assertLess(mod.GATES.index("per-wallet"), mod.GATES.index("balances"))
 
     def test_file_digest_is_stored_and_a_missing_file_is_refused(self):
         run("--run", self.run_dir, "--init", "--year", "2025")

@@ -95,6 +95,36 @@ class CompareSalesTablesTests(unittest.TestCase):
         b = self.write("b.csv", HEAD + row("807,30", "-82,51", account="Wallet 3"))
         self.assertEqual(run(a, b), 1)
 
+    def test_change_of_the_sale_date_is_found(self):
+        a = self.write("a.csv", HEAD + row("807,30", "-82,51"))
+        b = self.write("b.csv", HEAD + row("807,30", "-82,51").replace('"30.06.2025"', '"01.07.2025"'))
+        self.assertEqual(sorted(item[1][1] for item in self.found(a, b)), ["01.07.2025", "30.06.2025"])
+        self.assertEqual(run(a, b), 1)
+
+    def test_large_amounts_are_printed_with_every_digit(self):
+        a = self.write("a.csv", HEAD + row("1,00", "1,00", amount="123.456.789.012,12345678"))
+        b = self.write("b.csv", HEAD + row("1,00", "1,00", amount="123.456.789.012,12345679"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(mod.main([a, b]), 1)
+        self.assertIn("amount 123456789012.12345678 ", out.getvalue())
+        self.assertIn("amount 123456789012.12345679 ", out.getvalue())
+
+    def test_change_of_the_type_is_found(self):
+        a = self.write("a.csv", HEAD + row("807,30", "-82,51"))
+        b = self.write("b.csv", HEAD + row("807,30", "-82,51").replace('"Trade"', '"Spende"'))
+        self.assertEqual(sorted(item[1][3] for item in self.found(a, b)), ["Spende", "Trade"])
+        self.assertEqual(run(a, b), 1)
+
+    def test_many_differences_below_the_limit_are_found_in_the_total(self):
+        old = "".join(row("1,000", "1,000", coin="C%03d" % i) for i in range(500))
+        new = "".join(row("1,004", "1,004", coin="C%03d" % i) for i in range(500))
+        a, b = self.write("a.csv", HEAD + old), self.write("b.csv", HEAD + new)
+        self.assertEqual(self.found(a, b), [])
+        shifts = mod.total_shifts(mod.totals(mod.load(a)[0]), mod.totals(mod.load(b)[0]), LIMIT)
+        self.assertEqual(shifts, [("Short", Decimal("2.000"))])
+        self.assertEqual(run(a, b), 1)
+
     def test_row_order_does_not_matter_for_large_amounts(self):
         one = row("1,00", "1,00", amount="10.190.108,17365077")
         two = row("2,00", "2,00", amount="0,00000001")

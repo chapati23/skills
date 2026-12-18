@@ -8,9 +8,11 @@ Each file is the CSV download of a report's gains table (German interface:
 rows by coin, sale date, sale account, type and holding period (`Short/Long`),
 and prints each group whose gain differs by more than the limit (default
 0.005, in the report currency) or whose sold amount differs. A sale that
-moves from one holding period to the other shows as two groups.
+moves from one holding period to the other shows as two groups. It also
+prints each holding period whose total gain differs by more than the limit,
+which catches many small differences that add up.
 
-Exit 0: no such group. Exit 1: at least one. Exit 2: the tables cannot be
+Exit 0: no such group and no such total. Exit 1: at least one. Exit 2: the tables cannot be
 compared: a file is not a sales table of the German interface (missing
 columns, a short line, or a number that is not written with a decimal
 comma), or the two reports use different currencies.
@@ -123,7 +125,21 @@ def totals(rows: list[dict]) -> dict:
     total = collections.defaultdict(Decimal)
     for row in rows:
         total[row["term"]] += row["gain"]
-    return {key: "%.2f" % value for key, value in sorted(total.items())}
+    return dict(sorted(total.items()))
+
+
+def shown(total: dict) -> dict:
+    return {key: format(value, ".2f") for key, value in total.items()}
+
+
+def total_shifts(old: dict, new: dict, limit: Decimal) -> list[tuple]:
+    """Holding periods whose total gain differs by more than the limit."""
+    out = []
+    for term in sorted(set(old) | set(new)):
+        diff = new.get(term, Decimal(0)) - old.get(term, Decimal(0))
+        if abs(diff) > limit:
+            out.append((term, diff))
+    return out
 
 
 def compare(old: list[dict], new: list[dict], limit: Decimal) -> list[tuple]:
@@ -136,6 +152,16 @@ def compare(old: list[dict], new: list[dict], limit: Decimal) -> list[tuple]:
             found.append((y[3] - x[3], key, x, y))
     found.sort(key=lambda item: -abs(item[0]))
     return found
+
+
+def line(group: list[Decimal]) -> str:
+    """One group for the output. Decimal formatting keeps every digit."""
+    return "amount %s cost %s proceeds %s gain %s" % (
+        format(group[0], "f"),
+        format(group[1], ".2f"),
+        format(group[2], ".2f"),
+        format(group[3], ".2f"),
+    )
 
 
 def limit_value(text: str) -> Decimal:
@@ -162,15 +188,19 @@ def main(argv: list[str] | None = None) -> int:
         print("cannot compare: %s" % err, file=sys.stderr)
         return 2
     print("currency %s; rows: old %d, new %d" % (old_currency, len(old), len(new)))
-    print("gain by term: old %s, new %s" % (totals(old), totals(new)))
+    old_total, new_total = totals(old), totals(new)
+    print("gain by term: old %s, new %s" % (shown(old_total), shown(new_total)))
     found = compare(old, new, args.limit)
     net = sum(item[0] for item in found)
-    print("groups that differ: %d, sum of differences %.2f" % (len(found), net))
+    print("groups that differ: %d, sum of their differences %s" % (len(found), format(Decimal(net), ".2f")))
+    shifts = total_shifts(old_total, new_total, args.limit)
+    for term, diff in shifts:
+        print("total gain of %s differs by %s" % (term, format(diff, "+.2f")))
     for diff, key, x, y in found:
-        print("%+10.2f  %s | sold %s | %s | %s | %s" % ((diff,) + key))
-        print("            old: amount %.8f cost %.2f proceeds %.2f gain %.2f" % tuple(x))
-        print("            new: amount %.8f cost %.2f proceeds %.2f gain %.2f" % tuple(y))
-    return 1 if found else 0
+        print("%10s  %s | sold %s | %s | %s | %s" % ((format(diff, "+.2f"),) + key))
+        print("            old: " + line(x))
+        print("            new: " + line(y))
+    return 1 if found or shifts else 0
 
 
 if __name__ == "__main__":

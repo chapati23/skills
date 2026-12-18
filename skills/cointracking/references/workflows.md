@@ -113,7 +113,7 @@ For Germany-specific reports, verify FIFO/default country settings with the user
 
 ## Tax-Year Close Gates
 
-To finish a tax year, pass these six gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. A fix at a later gate can also break an earlier gate, for example a new trade without a price. So when a later fix changes the book, run the earlier gates again. Create the tax report only after the first five are clean. The year is finished only when that report passes the sixth gate on the final book.
+To finish a tax year, pass these six gates in this order. Each gate must be clean before the next one starts, because a fix at one gate can change the result of a later gate. A fix at a later gate can also break an earlier gate, for example a new trade without a price. So when a later fix changes the book, run the earlier gates again. A run that only checks, with no fix in between, may read on after a gate that is not clean ("Record A Year-Close Run"). Create the tax report only after the first five are clean. The year is finished only when that report passes the sixth gate on the final book.
 
 1. **Missing transactions.** Reconcile every row with `references/missing-transactions.md`. The page leaves out fiat by default (`Alle Währungen außer FIAT`), so it hides an unpaired USD transfer between two exchange accounts. Run it a second time with `Alle Währungen außer EUR` (or another account currency). Also look for the gaps that the report does not list (see "Gaps the report does not list" in that file).
 2. **Duplicates.** Eliminate every duplicate in `Duplicate Transactions`. Review the import source of each side before you delete.
@@ -132,23 +132,23 @@ python3 "<skill-root>/scripts/year_close_record.py" --run <run dir> --gate <id> 
 python3 "<skill-root>/scripts/year_close_record.py" --run <run dir> --summary
 ```
 
-`--summary` exits 0 only when each of the 14 ids has `pass` or `accepted`. `--list` prints the ids in the order of the run:
+`--summary` exits 0 only when each of the 14 ids has `pass` or `accepted`. The record has two ids beyond the six gates, `roll-forward` and `final-backup`: a year is final in the record only with both. `--list` prints the ids in the order of the run:
 
 | Id | Gate | Pass means |
 |---|---|---|
-| `missing` | 1 | No row with the match filter `Alle 100% Treffer ausblenden` and the currency filter `Alle Währungen außer FIAT` |
+| `missing` | 1 | No row with the match filter `Alle 100% Treffer ausblenden` and the currency filter `Alle Währungen außer FIAT`, and the gaps that the report does not list were looked for |
 | `missing-fiat` | 1 | No row without a recorded reason with the currency filter `Alle Währungen außer EUR` (or another account currency) |
 | `duplicates` | 2 | The page finds no duplicate |
 | `validation` | 3 | No error and no warning |
-| `notices` | 3 | No notice dated in the closing year without a recorded reason; record the count per year |
-| `flow` | 4 | After **Refresh**, no warning row |
-| `balances` | 5 | "Balance And Price Check": every difference above the limit has a cause that the user accepted |
-| `per-wallet` | 4 | "Per-Wallet Test With Depot Separation": every gap that starts in or before the closing year has an accepted cause, and the setting is restored |
+| `notices` | 3 | No notice without a recorded reason. A notice of an earlier year can change the cost of a later sale, so it needs a reason too, for example a filed year that the user does not reopen. Record the count per year |
+| `flow` | 4 | After **Refresh**, no warning row, except a negative fiat balance that gate 4 expects |
+| `per-wallet` | 4 | "Per-Wallet Test With Depot Separation": every gap that starts in or before the closing year has a recorded cause, and the setting is restored |
+| `balances` | 5 | "Balance And Price Check": every difference above the limit has a confirmed cause, and every account without a current reading is named |
 | `roll-forward` | - | "Roll Forward Report": the gain per coin agrees, and each extreme sale has a reason |
 | `report-settings` | 6 | The final report was created with the recorded settings ("Tax Report Warnings", the settings block) |
-| `report-warnings` | 6 | No sale with a warning |
+| `report-warnings` | 6 | No sale and no fee row with a warning |
 | `report-zero-income` | 6 | Every incoming asset with a value of 0 has a recorded reason |
-| `report-diff` | 6 | Every difference to the previous report is explained ("After a fix") |
+| `report-diff` | 6 | Every difference to the previous report of the year is explained ("After a fix"). With no earlier report of the year, record `pass` and say so |
 | `final-backup` | - | A backup of the final book exists, and the report's files are stored |
 
 Rules for the record:
@@ -246,6 +246,7 @@ A generated report shows its warnings in these places:
 - the report list at `/tax/`: a warning triangle next to the number of sales
 - the top of the report page: a box that counts the sales with a missing cost basis (`Veräußerung(en) mit fehlender Kostenbasis`) and the incoming assets with a value of 0
 - the gains table (`Gewinn- und Verlustbericht`): `Warnungen in diesem Report: <n>`, with the button **Warnungen anzeigen**
+- the fee table (`Gebührenbericht`): the same line and button, for a fee that uses more of a coin than the report sees
 - the CSV of the gains table: `Short (Warnung)` in the column `Short/Long`
 - the block `Berichtseinstellungen <n> Parameter` below the notices: the line `Warnungen im Bericht` with the count
 
@@ -276,7 +277,7 @@ Do not change a row of a year whose tax return is already filed without the user
 
 1. Wait for the recalculation, then run gates 1 to 5 again.
 2. Create a new report with the same settings. A finished report does not change when the book changes.
-3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date, sale account, type and holding period: `python3 "<skill-root>/scripts/compare_sales_tables.py" <old.csv> <new.csv>` prints each group whose gain or sold amount differs and exits 1 when there is one. A sale that moved from `Short` to `Long` shows as two groups. Explain every difference. Equal totals do not prove equal tables: two trades can move the same amount between their ends. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference. Open each report from the list of reports before you export its table: a change of the report number in the address alone leaves the old report on the page. Check one known line of the report first.
+3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date, sale account, type and holding period: `python3 "<skill-root>/scripts/compare_sales_tables.py" <old.csv> <new.csv>` prints each group whose gain or sold amount differs and exits 1 when there is one, or when the total gain of a holding period differs by more than the limit. A sale that moved from `Short` to `Long` shows as two groups, and so does a sale whose warning was resolved, because the column then reads `Short` and no longer `Short (Warnung)`. Explain every difference. Equal totals do not prove equal tables: two trades can move the same amount between their ends. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference. Open each report from the list of reports before you export its table: a change of the report number in the address alone leaves the old report on the page. Check one known line of the report first.
 
 ## Mispriced Trades
 

@@ -31,8 +31,8 @@ GATES = [
     "validation",
     "notices",
     "flow",
-    "balances",
     "per-wallet",
+    "balances",
     "roll-forward",
     "report-settings",
     "report-warnings",
@@ -63,6 +63,11 @@ def load(run: str) -> dict:
     for gate, entry in record["gates"].items():
         if not isinstance(entry, dict) or entry.get("status") not in STATUSES:
             raise ValueError("%s: the entry of gate %r has no valid status" % (record_path(run), gate))
+        if not isinstance(entry.get("evidence"), str):
+            raise ValueError("%s: the entry of gate %r has no evidence text" % (record_path(run), gate))
+        for key in ("files", "earlier"):
+            if not isinstance(entry.get(key, []), list):
+                raise ValueError("%s: %r of gate %r is not a list" % (record_path(run), key, gate))
     return record
 
 
@@ -149,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.init:
         if not args.year:
             parser.error("--init needs --year")
+        if args.gate or args.summary:
+            parser.error("--init creates the record only; record a gate in a second call")
         return init(args.run, args.year)
     try:
         record = load(args.run)
