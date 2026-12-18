@@ -65,7 +65,7 @@ If the bridge route swaps into a different asset (USDT withdrawn, USDC received)
 
 Book liquidity as a transfer between the wallet and a pool wallet. Do not use the types `Provide Liquidity`, `Remove Liquidity`, `Receive LP Token` and `Return LP Token`, unless the user asks for them.
 
-A pool wallet is an account label of its own for one pool position, for example `ETH Uniswap Pool ETH-USDC`. Start the label with the chain prefix and use no square brackets: the scripts read text in square brackets as the chain (`references/chains.md`). Two positions that share a coin need two labels. On one label, the exit of one position uses the coins of the other.
+A pool wallet is an account label of its own for one pool position, for example `ETH Uniswap Pool ETH-USDC`. Start the label with the chain prefix and use no square brackets: the scripts read text in square brackets as the chain (`references/chains.md`). Two positions that share a coin need two labels. On one label, the exit of one position uses the coins of the other. CoinTracking cuts an account name at 32 characters, so keep each label within that length: two long labels that differ only after the cut become one account.
 
 - **Provide:** book a `Withdrawal` from the wallet and a `Deposit` of the same coins and amounts on the pool wallet.
 - **Remove:** book a `Withdrawal` from the pool wallet and a `Deposit` on the wallet.
