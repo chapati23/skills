@@ -90,7 +90,7 @@ python3 "<skill-root>/scripts/compare_sales_tables.py" <old.csv> <new.csv> [--li
 ```
 
 - `year_close_record.py` keeps the record of one tax-year close in `<run dir>/gates.json`: one result per gate, with its evidence and the SHA-256 of each named export. `--summary` exits 0 only when every gate has `pass` or `accepted`. The run directory stays outside the skill.
-- `compare_sales_tables.py` compares the gains tables (CSV, German interface) of two tax reports by coin, sale date, sale account and type. Exit 1 means that at least one group differs; exit 2 means that a file is not such a table.
+- `compare_sales_tables.py` compares the gains tables (CSV, German interface) of two tax reports by coin, sale date, sale account, type and holding period. Exit 1 means that at least one group differs; exit 2 means that a file is not such a table or that the two reports use different currencies.
 
 `references/workflows.md` ("Record A Year-Close Run") gives the gate ids and the rules for the record.
 

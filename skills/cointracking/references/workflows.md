@@ -156,7 +156,7 @@ Rules for the record:
 - Record a gate when you have read it. The evidence is the text that means pass, the time, the number of transactions in the book and, for a report, its number. Read the clock for the time; an estimated time was wrong by several minutes when observed.
 - Read the number of transactions before each gate (`get_account`, `usage.total_transactions`). When it changed, an import added rows: book them and start a new run.
 - `accepted` is for a finding that the user accepted, or one below a limit that the user stated. Put the user's words or the limit, and the amount, in the evidence.
-- `fail` is for a gate with an open finding and for a gate that you could not read. Do not count a gate as covered by another gate.
+- `fail` is for a gate with an open finding and for a gate that you could not read. Do not count a gate as covered by another gate. One case is defined: when the final report itself uses depot separation, gate 4 already ran per wallet and the separate test is skipped. Then record `per-wallet` as `pass`, and name in its evidence that setting of the final report and the result of `flow`.
 - A run that only checks, with no fix in between, may go on after a `fail`, so that you know every finding before the first fix. After any fix, start a new run: a result that was read on the earlier book does not carry over. The order for fixing in "Tax-Year Close Gates" stays as it is.
 - `--file` stores the SHA-256 of an export beside the result. Keep the exports; the record does not hold them.
 
@@ -276,7 +276,7 @@ Do not change a row of a year whose tax return is already filed without the user
 
 1. Wait for the recalculation, then run gates 1 to 5 again.
 2. Create a new report with the same settings. A finished report does not change when the book changes.
-3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date and type: `python3 "<skill-root>/scripts/compare_sales_tables.py" <old.csv> <new.csv>` prints each group whose gain differs and exits 1 when there is one. Explain every difference. Equal totals do not prove equal tables: two trades can move the same amount between their ends. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference. Open each report from the list of reports before you export its table: a change of the report number in the address alone leaves the old report on the page. Check one known line of the report first.
+3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date, sale account, type and holding period: `python3 "<skill-root>/scripts/compare_sales_tables.py" <old.csv> <new.csv>` prints each group whose gain or sold amount differs and exits 1 when there is one. A sale that moved from `Short` to `Long` shows as two groups. Explain every difference. Equal totals do not prove equal tables: two trades can move the same amount between their ends. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference. Open each report from the list of reports before you export its table: a change of the report number in the address alone leaves the old report on the page. Check one known line of the report first.
 
 ## Mispriced Trades
 

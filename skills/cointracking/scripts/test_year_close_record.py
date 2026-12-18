@@ -55,6 +55,25 @@ class YearCloseRecordTests(unittest.TestCase):
         self.assertEqual(entry["status"], "pass")
         self.assertEqual([(e["status"], e["evidence"]) for e in entry["earlier"]], [("fail", "first")])
 
+    def test_a_new_result_keeps_the_files_of_the_earlier_one(self):
+        run("--run", self.run_dir, "--init", "--year", "2025")
+        export = Path(self.tmp.name) / "export.csv"
+        export.write_text("a,b\n", encoding="utf-8")
+        run("--run", self.run_dir, "--gate", "flow", "--status", "fail", "--evidence", "first", "--file", str(export))
+        run("--run", self.run_dir, "--gate", "flow", "--status", "pass", "--evidence", "second")
+        entry = self.record()["gates"]["flow"]
+        self.assertEqual(entry["files"], [])
+        self.assertEqual(entry["earlier"][0]["files"][0]["sha256"], hashlib.sha256(b"a,b\n").hexdigest())
+
+    def test_a_file_that_is_not_a_run_record_is_refused(self):
+        run("--run", self.run_dir, "--init", "--year", "2025")
+        path = Path(self.run_dir) / "gates.json"
+        for text in ("[]", "{}", '{"tax_year": "2025", "started": "x", "gates": {"flow": {"status": "done"}}}', "not json"):
+            path.write_text(text, encoding="utf-8")
+            self.assertEqual(run("--run", self.run_dir, "--summary"), 2, text)
+            self.assertEqual(run("--run", self.run_dir, "--gate", "flow", "--status", "pass", "--evidence", "x"), 2, text)
+            self.assertEqual(path.read_text(encoding="utf-8"), text)
+
     def test_init_does_not_overwrite(self):
         self.assertEqual(run("--run", self.run_dir, "--init", "--year", "2025"), 0)
         run("--run", self.run_dir, "--gate", "flow", "--status", "pass", "--evidence", "kept")

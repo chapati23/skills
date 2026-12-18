@@ -5,13 +5,15 @@ Usage: compare_sales_tables.py <old.csv> <new.csv> [--limit AMOUNT]
 
 Each file is the CSV download of a report's gains table (German interface:
 `Gewinn- und Verlustbericht`, button `CSV Download`). The script groups the
-rows by coin, sale date, sale account and type, and prints each group whose
-gain differs by more than the limit (default 0.005, in the report currency)
-or whose sold amount differs.
+rows by coin, sale date, sale account, type and holding period (`Short/Long`),
+and prints each group whose gain differs by more than the limit (default
+0.005, in the report currency) or whose sold amount differs. A sale that
+moves from one holding period to the other shows as two groups.
 
-Exit 0: no such group. Exit 1: at least one. Exit 2: a file could not be read
-as a sales table of the German interface (missing columns, or a number that
-is not written with a decimal comma).
+Exit 0: no such group. Exit 1: at least one. Exit 2: the tables cannot be
+compared: a file is not a sales table of the German interface (missing
+columns, a short line, or a number that is not written with a decimal
+comma), or the two reports use different currencies.
 """
 
 from __future__ import annotations
@@ -19,8 +21,10 @@ from __future__ import annotations
 import argparse
 import collections
 import csv
+import io
 import re
 import sys
+from decimal import Decimal
 
 # The currency of the three value columns is part of their names
 # ("Kostenbasis in EUR"), so the columns are found by their prefix.
@@ -34,16 +38,17 @@ PREFIXED = {
 GERMAN_NUMBER = re.compile(r"^-?(\d{1,3}(\.\d{3})+|\d+)(,\d+)?$")
 
 
-def number(text: str) -> float:
+def number(text: str) -> Decimal:
     text = text.replace("\xa0", "").replace(" ", "")
     if text in ("", "-"):
-        return 0.0
+        return Decimal(0)
     if not GERMAN_NUMBER.match(text):
         raise ValueError("%r is not a number with a decimal comma" % text)
-    return float(text.replace(".", "").replace(",", "."))
+    return Decimal(text.replace(".", "").replace(",", "."))
 
 
-def columns(path: str, head: list[str]) -> dict[str, int]:
+def columns(path: str, head: list[str]) -> tuple[dict[str, int], str]:
+    """Return the column positions and the report currency."""
     col = {}
     missing = []
     for name in PLAIN:
@@ -59,18 +64,22 @@ def columns(path: str, head: list[str]) -> dict[str, int]:
             missing.append(prefix.strip() + " ...")
     if missing:
         raise ValueError("%s lacks the columns %s" % (path, ", ".join(missing)))
-    return col
+    currencies = {head[col[key]][len(PREFIXED[key]) :].strip() for key in ("cost", "proceeds", "gain")}
+    if len(currencies) != 1:
+        raise ValueError("%s names more than one currency: %s" % (path, ", ".join(sorted(currencies))))
+    return col, currencies.pop()
 
 
-def load(path: str) -> list[dict]:
+def load(path: str) -> tuple[list[dict], str]:
+    """Return the rows of a sales table and its report currency."""
     with open(path, encoding="utf-8-sig", newline="") as handle:
         raw = handle.read()
     if not raw.strip():
         raise ValueError("%s is empty" % path)
     dialect = csv.Sniffer().sniff(raw[:4000], delimiters=",;\t")
-    rows = list(csv.reader(raw.splitlines(), dialect))
+    rows = list(csv.reader(io.StringIO(raw), dialect))
     head = [h.replace("\xa0", " ").strip() for h in rows[0]]
-    col = columns(path, head)
+    col, currency = columns(path, head)
     out = []
     for line, row in enumerate(rows[1:], start=2):
         if not any(cell.strip() for cell in row):
@@ -93,56 +102,72 @@ def load(path: str) -> list[dict]:
             )
         except ValueError as err:
             raise ValueError("%s line %d: %s" % (path, line, err)) from err
-    return out
+    return out, currency
 
 
 def groups(rows: list[dict]) -> dict:
-    table = collections.defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
+    table = collections.defaultdict(lambda: [Decimal(0)] * 4)
     for row in rows:
-        group = table[(row["coin"], row["sold"], row["account"], row["type"])]
-        group[0] += row["amount"]
-        group[1] += row["cost"]
-        group[2] += row["proceeds"]
-        group[3] += row["gain"]
+        key = (row["coin"], row["sold"], row["account"], row["type"], row["term"])
+        group = table[key]
+        table[key] = [
+            group[0] + row["amount"],
+            group[1] + row["cost"],
+            group[2] + row["proceeds"],
+            group[3] + row["gain"],
+        ]
     return table
 
 
 def totals(rows: list[dict]) -> dict:
-    total = collections.Counter()
+    total = collections.defaultdict(Decimal)
     for row in rows:
         total[row["term"]] += row["gain"]
-    return {key: round(value, 2) for key, value in sorted(total.items())}
+    return {key: "%.2f" % value for key, value in sorted(total.items())}
 
 
-def compare(old: list[dict], new: list[dict], limit: float) -> list[tuple]:
+def compare(old: list[dict], new: list[dict], limit: Decimal) -> list[tuple]:
     before, after = groups(old), groups(new)
+    none = [Decimal(0)] * 4
     found = []
     for key in sorted(set(before) | set(after)):
-        x, y = before.get(key, [0.0] * 4), after.get(key, [0.0] * 4)
-        if abs(y[3] - x[3]) > limit or abs(y[0] - x[0]) > 1e-9:
+        x, y = before.get(key, none), after.get(key, none)
+        if abs(y[3] - x[3]) > limit or y[0] != x[0]:
             found.append((y[3] - x[3], key, x, y))
     found.sort(key=lambda item: -abs(item[0]))
     return found
+
+
+def limit_value(text: str) -> Decimal:
+    try:
+        value = Decimal(text)
+    except ArithmeticError as err:
+        raise argparse.ArgumentTypeError("%r is not a number" % text) from err
+    if not value.is_finite() or value < 0:
+        raise argparse.ArgumentTypeError("the limit must be 0 or more")
+    return value
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("old")
     parser.add_argument("new")
-    parser.add_argument("--limit", type=float, default=0.005)
+    parser.add_argument("--limit", type=limit_value, default=Decimal("0.005"))
     args = parser.parse_args(argv)
     try:
-        old, new = load(args.old), load(args.new)
+        (old, old_currency), (new, new_currency) = load(args.old), load(args.new)
+        if old_currency != new_currency:
+            raise ValueError("the reports use different currencies: %s and %s" % (old_currency, new_currency))
     except (OSError, ValueError, csv.Error) as err:
         print("cannot compare: %s" % err, file=sys.stderr)
         return 2
-    print("rows: old %d, new %d" % (len(old), len(new)))
+    print("currency %s; rows: old %d, new %d" % (old_currency, len(old), len(new)))
     print("gain by term: old %s, new %s" % (totals(old), totals(new)))
     found = compare(old, new, args.limit)
     net = sum(item[0] for item in found)
     print("groups that differ: %d, sum of differences %.2f" % (len(found), net))
     for diff, key, x, y in found:
-        print("%+10.2f  %s | sold %s | %s | %s" % ((diff,) + key))
+        print("%+10.2f  %s | sold %s | %s | %s | %s" % ((diff,) + key))
         print("            old: amount %.8f cost %.2f proceeds %.2f gain %.2f" % tuple(x))
         print("            new: amount %.8f cost %.2f proceeds %.2f gain %.2f" % tuple(y))
     return 1 if found else 0

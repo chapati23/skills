@@ -7,10 +7,10 @@
   year_close_record.py --list
 
 The record is <dir>/gates.json. Each gate keeps its latest result and the
-results that it replaced. --file stores the SHA-256 of an export beside the
+results that it replaced, with their file digests. --file stores the SHA-256 of an export beside the
 result. --summary exits 0 only when every gate of the list has the status
-pass or accepted; otherwise it exits 1. Exit 2: the record is missing, exists
-already (--init), or a named file is not there.
+pass or accepted; otherwise it exits 1. Exit 2: the record is missing or not
+a run record, exists already (--init), or a named file is not there.
 """
 
 from __future__ import annotations
@@ -54,7 +54,16 @@ def record_path(run: str) -> str:
 
 def load(run: str) -> dict:
     with open(record_path(run), encoding="utf-8") as handle:
-        return json.load(handle)
+        record = json.load(handle)
+    if not isinstance(record, dict) or not isinstance(record.get("gates"), dict):
+        raise ValueError("%s is not a run record" % record_path(run))
+    for key in ("tax_year", "started"):
+        if key not in record:
+            raise ValueError("%s lacks %r" % (record_path(run), key))
+    for gate, entry in record["gates"].items():
+        if not isinstance(entry, dict) or entry.get("status") not in STATUSES:
+            raise ValueError("%s: the entry of gate %r has no valid status" % (record_path(run), gate))
+    return record
 
 
 def save(run: str, record: dict) -> None:
@@ -111,7 +120,8 @@ def record_gate(run: str, record: dict, args: argparse.Namespace) -> int:
     }
     earlier = record["gates"].get(args.gate)
     if earlier:
-        kept = {key: earlier[key] for key in ("status", "evidence", "recorded")}
+        kept = {key: earlier.get(key) for key in ("status", "evidence", "recorded")}
+        kept["files"] = earlier.get("files", [])
         entry["earlier"] = earlier.get("earlier", []) + [kept]
     record["gates"][args.gate] = entry
     save(run, record)
