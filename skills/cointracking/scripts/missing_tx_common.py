@@ -276,7 +276,7 @@ def de_minimis_action(m, alias, others):
     act = 'Airdrop (steuerfrei), comment "Airdrop ohne Gegenleistung"; '
     if others:
         return act + no_spam_action(m['Cur.'])
-    return act + ('if clearly junk, Als Spam markieren (that deletes every row of the ticker; the book holds no '
+    return act + ('if clearly junk, Als Spam markieren (that deletes every row of the ticker and of any other ticker of its contract; the book holds no '
                   'other acquisition of it; backup first)')
 
 

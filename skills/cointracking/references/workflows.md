@@ -78,7 +78,7 @@ After a chain or an account is fully processed, set the start date of each of it
 - Record the old date and the new date of each job.
 - This section is for rows that the importer fetches again from old history. A deleted duplicate that an exchange import brings back follows the rule in the table of "Per-Wallet Test With Depot Separation": keep the copy and remove its effect.
 
-On the edit form of a job, write the date with the time 00:00:00 (`DD.MM.YYYY 00:00:00`), so that the whole start day is fetched. In one test, a value without seconds was not stored. Set the value of the field directly: a click into the field opens a date picker that can cover the `Update` button. After the save, read the date in the list of jobs.
+Open the edit form through the job's own edit link. Its address carries a version number that differs per chain, and an address with the wrong number shows an error page. On the edit form of a job, write the date with the time 00:00:00 (`DD.MM.YYYY 00:00:00`), so that the whole start day is fetched. In one test, a value without seconds was not stored. Set the value of the field directly: a click into the field opens a date picker that can cover the `Update` button. After the save, read the date in the list of jobs.
 
 ## Import Troubleshooting Order
 
@@ -233,7 +233,7 @@ Open the list with **Überprüfe Einkommen**. Give every row one outcome: a valu
 
 1. Wait for the recalculation, then run gates 1 to 5 again.
 2. Create a new report with the same settings. A finished report does not change when the book changes.
-3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date and type. Explain every difference. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference.
+3. Export the gains table of the old and the new report as CSV and compare them by coin, sale date and type. Explain every difference. A difference can also appear without an edit: on 2026-12-16 a later report valued three trades by their other side. Name each such trade with the values of both sides before you accept the difference. Open each report from the list of reports before you export its table: a change of the report number in the address alone leaves the old report on the page. Check one known line of the report first.
 
 ## Mispriced Trades
 
@@ -266,7 +266,7 @@ The rename is a bulk edit. Create a backup and get the user's confirmation for t
 1. Rename every row of the coin that carries the wrong ticker: all wallets, all years, and the buy, sell and fee side. A multi-row edit changes one side at a time, so run it once for each side. A change to some rows only splits the balance across two tickers and can make it negative.
 2. Check the linked transfer legs on other wallets: a deposit left on the old ticker no longer pairs with its withdrawal.
 3. Remove each manual value (**Asset Wert anpassen**) that was typed to make up for the wrong ticker. The automatic price must show again so that you can test it. Keep a manual value that has another, verified reason, and record it. On 2026-12-16, the multi-row rename removed the typed values of the edited rows; check which are left and which were lost, and type a lost verified value again.
-4. Values show 0 after a multi-row edit until the recalculation finishes. Wait for it, then read the prices again and check the notices list again.
+4. Values show 0 after a multi-row edit until the recalculation finishes. Wait for it, then read the prices again and check the notices list again. Only an automatic price comes back. A typed value stays lost (step 3).
 5. Test the price on every row date, not on one row. The right ticker can still carry a wrong price on some days. Example of 2026-12-16: after `TON` to `GRAM2`, two of three fills matched, and on one day CoinTracking's price was about a quarter of the fill. In a trade against fiat or USDC, the Best Price conversion method values the trade by the fiat or stablecoin side, so such a day does not change the result. CoinTracking's article "Conversion method" states that Purchase Prices and Transaction Prices can use the coin's own price instead. Check the account's conversion method and the report value of that trade before you call the day harmless, and record the day and the reason.
 
 ### When no variant fits
