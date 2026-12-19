@@ -335,6 +335,30 @@ Reload `missing_transactions.php`; the filters persist. A correctly reclassified
 list. If it is still there, the type still takes part in matching or the change did not save: check
 the entry before you assume the report is stale.
 
+## Tax report list
+
+The list of generated tax reports is on `/tax/`, below the settings box. The report settings and
+warnings are in [`references/workflows.md`](workflows.md) ("Tax Report Warnings").
+
+- **Open a report** with the **Bericht** button on its row. A direct visit to the report's hash
+  address (`/tax/#/std/<n>`) loads the list, not the report.
+- **Delete a report** only with the user's explicit approval for that report number. A deletion
+  cannot be undone. Before you ask, check that no year-close record or pending comparison still
+  needs the report ("Record A Year-Close Run" in [`references/workflows.md`](workflows.md)). Do not
+  delete while an import runs: its end reloads the page and closes open dialogs ("Running imports
+  discard open dialogs").
+  1. Open the row menu: the three dots at the end of the row.
+  2. Click **Bearbeiten / Löschen**. The dialog `Kommentiere oder lösche deinen Steuer Report #<n>`
+     opens, with the buttons **Kommentar speichern**, **Steuer Report löschen** and **Abbrechen**.
+  3. Read the report number in the dialog. If it is not the approved number, click **Abbrechen**.
+  4. Click **Steuer Report löschen**. A second dialog opens: `Steuerbericht #<n> löschen?`, with the
+     text `Diese Aktion kann nicht rückgängig gemacht werden`.
+  5. Read the report number again, then click **Ja, löschen**.
+- Both dialogs are part of the page, not browser dialogs: click their buttons in the page.
+- Do not use the link **Gruppiert Löschen/Umbenennen** in the first dialog.
+- After a deletion, the list holds one row less and the rows below it move up. Read the list again
+  before the next deletion, and do not reuse a row position from before.
+
 ## Scale
 
 CoinTracking suggests switching from CSP to SSP (server-side processing) above 10,000 trades. On a
