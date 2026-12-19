@@ -122,7 +122,7 @@ Load only the reference needed for the task:
 - `references/transfer-patterns.md`: worked recipes for recurring cases such as wrap mismatches, mass distributions, swap-and-bridge, un-imported chains, spam NFTs and intent swaps.
 - `references/chains.md`: Börse prefix to explorer mapping, trade-ID parsing, contract names, fringe chains, historical prices, and the Hyperliquid L1 and HyperEVM split.
 - `references/chain-rpc.md`: keyless public chain servers per chain, measured log-range limits, failed servers, and rules for scripted chain scans.
-- `references/ui-map.md`: German UI pages, filters, advanced search, edit dialog, type grid, spam and delete, and safe bulk selection.
+- `references/ui-map.md`: German UI pages, filters, advanced search, edit dialog, type grid, spam and delete, safe bulk selection, and the tax report list (open, delete).
 - `references/bulk-workflow.md`: offline classification and bulk apply for large backlogs, with the scripts above.
 - `references/hyperliquid-import.md`: Hyperliquid import paths and the cleanup of mis-booked `HYPE` rows.
 - `references/german-reporting.md`: Germany-focused reporting notes, German UI labels, CSV import format, timezone/number-format gotchas, and tax-report readiness caveats.
