@@ -94,7 +94,7 @@ Open the edit form through the **Editieren** link on the job's row in the list o
 
 - A run took between about 10 and 40 minutes. The list kept showing the old error while it ran.
 - Start one refresh per job, wait, then read the list again. Do not click again while a run may still be going.
-- Do not report the import as broken before that run has had time to finish.
+- Do not report the import as broken, and do not go on to step 3 above, before that run has had time to finish.
 
 ## Missing Transactions In The Close
 
@@ -170,7 +170,7 @@ Rules for the record:
 
 Without depot separation (`Depottrennung`), one pool covers all wallets, so a gap in one wallet stays hidden while another wallet holds the same coin. A test run with separation on shows these gaps. Run it once per close, after gate 4 is clean. When the final report itself uses separation, gate 4 already covers this test: skip it.
 
-1. Open the settings at `/tax/` and record them. Turn on **Depottrennung aktivieren**, change nothing else, and create a report. The year select and the rewards switches do not keep their values, so set them again to the recorded values before you create it (the settings list in "Tax Report Warnings"). This is a test report: note its number and never use its figures for the return, because the cost basis differs.
+1. Record the settings of the current final report. Take its tax year and its four rewards lines from the report itself (the rewards lines are in its block `Berichtseinstellungen (<n> Parameter)`), because the year select and the rewards switches in the settings box at `/tax/` do not keep their values ("Tax Report Warnings"); record the other settings from the settings box. In the settings box, set the year and the rewards switches to the recorded values, turn on **Depottrennung aktivieren**, change nothing else, and create a report. This is a test report: note its number and never use its figures for the return, because the cost basis differs.
 2. Read the warnings of the test report. They cover only its tax year. The report has a warning filter on the gains table and a second one on the fee table (`Gebührenbericht`); read both.
 3. Open the Transaction Flow Report, press **Refresh**, wait until `Last generated` shows the new time, then use **Show warnings only**. This list covers all years. The button `Vorschau des Transaktionsfluss Reports` in the tax settings does not replace this step: its settings list does not name depot separation.
 4. Group the rows by wallet and coin, and look at the first row of each group. One gap marks every later row until the balance recovers: in one book, a single futures account caused 1,228 of 1,264 rows. A separate gap starts at every row with `Bilanz bevor` at zero or more and `Bilanz danach` below zero. Both columns stay visible with the warning filter on, so check each of these rows. Set the page size to 1000 and read every page: the first page of a long list can hold one group only. A group whose first row lies after the closing year belongs to the next close: record it and go on.
@@ -261,7 +261,7 @@ That block also lists the settings that the report was created with: `Methode`, 
 The settings box next to the year select on `/tax/` shows only what the next report will use, and it does not keep every value. Check these before you create each report:
 
 - The year select returns to its default when the page reloads.
-- **Depottrennung aktivieren** is stored only when a report is created with it. A switch that you turn on or off without creating a report does not stay.
+- **Depottrennung aktivieren** is stored only when a report is created with it. A change to this switch without a new report is lost.
 - Under **Erweiterte Einstellungen anzeigen**, the switches in the block `Rewards den 'Einkünften aus Kapitalvermögen' zuordnen` do not keep the last choice. Set and check them for every report.
 
 A new report appears in the list after about 40 seconds.
