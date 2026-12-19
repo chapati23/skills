@@ -343,7 +343,10 @@ warnings are in [`references/workflows.md`](workflows.md) ("Tax Report Warnings"
 - **Open a report** with the **Bericht** button on its row. A direct visit to the report's hash
   address (`/tax/#/std/<n>`) loads the list, not the report.
 - **Delete a report** only with the user's explicit approval for that report number. A deletion
-  cannot be undone.
+  cannot be undone. Before you ask, check that no year-close record or pending comparison still
+  needs the report ("Record A Year-Close Run" in [`references/workflows.md`](workflows.md)). Do not
+  delete while an import runs: its end reloads the page and closes open dialogs ("Running imports
+  discard open dialogs").
   1. Open the row menu: the three dots at the end of the row.
   2. Click **Bearbeiten / Löschen**. The dialog `Kommentiere oder lösche deinen Steuer Report #<n>`
      opens, with the buttons **Kommentar speichern**, **Steuer Report löschen** and **Abbrechen**.
