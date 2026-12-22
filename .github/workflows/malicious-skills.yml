@@ -1,0 +1,70 @@
+name: Malicious skills
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # Weekly, for the comparison with the source.
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Malicious skill check
+    # A hosted runner: the job runs code from the pull request and needs no secret.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The steps need only python3 and git, which the runner image ships.
+      - name: Test the check on inert fixtures
+        run: python3 scripts/tests/check-malicious-skills/test_check_malicious_skills.py
+
+      - name: Check every tracked file
+        run: python3 scripts/check_malicious_skills.py
+
+  source:
+    name: Compare with the source
+    # Not on a pull request or a push: a change in the source repository or a
+    # network failure must not block an unrelated change here.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare both files with mento-protocol/agents
+        run: |
+          status=0
+          for file in scripts/check_malicious_skills.py \
+            scripts/tests/check-malicious-skills/test_check_malicious_skills.py; do
+            curl -fsSL --retry 3 -o "$RUNNER_TEMP/source" \
+              "https://raw.githubusercontent.com/mento-protocol/agents/main/$file"
+            if ! cmp "$RUNNER_TEMP/source" "$file"; then
+              echo "::error file=$file::Not the same as in mento-protocol/agents. Change it there, then copy it here."
+              status=1
+            fi
+          done
+          exit "$status"
