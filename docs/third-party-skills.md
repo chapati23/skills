@@ -22,7 +22,7 @@ To take upstream changes:
 | Skill | Upstream repository | Upstream path | License | Base | Upstream newer |
 |---|---|---|---|---|---|
 | `dune` | `duneanalytics/skills` | `skills/dune` | MIT | `cf5c7fa` | yes |
-| `find-skills` | `vercel-labs/skills` | `skills/find-skills` | MIT | `ceea008` | yes |
+| `find-skills` | `vercel-labs/skills` | `skills/find-skills` | MIT | `d466dd73a430742e69b57acca1e97a91f72bf5a3` | no |
 | `teach` | `mattpocock/skills` | `skills/productivity/teach` | MIT | unknown; closest is `321658273cb1d20b76026717d027d505790106d4` | yes |
 | `impeccable` | `pbakaus/impeccable` | `.agents/skills/impeccable` | Apache-2.0 | `b4bff1626c344067788c2679f048a20057c7cc5a` | no |
 | `wait-what` | `mattpocock/skills` | `skills/productivity/wait-what` | MIT | `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d` | no |
@@ -41,7 +41,14 @@ Two local edits. The `SKILL.md` frontmatter description is rewritten to route ag
 
 ### find-skills, wait-what
 
-The `find-skills` frontmatter matches upstream `ceea008`. The local body rewrites the upstream text in shorter form: one numbered "How to help" list replaces the six steps, and the example responses, the "Common Skill Categories" table and the "Tips for Effective Searches" section are dropped. A 3-way merge will conflict in most of the body. `wait-what` matches the recorded upstream commit. Its metadata prevents automatic invocation in Codex, Claude Code and OpenClaw.
+The `find-skills` frontmatter matches upstream `d466dd7`, including the narrower trigger from [vercel-labs/skills#2893](https://github.com/vercel-labs/skills/pull/2893). The local body is a rewrite, synced by hand on 2026-12-22, after malicious skills topped the skills.sh lists ([Vercel bulletin](https://vercel.com/kb/bulletin/security-bulletin-malicious-agent-skills-listed-on-skills-sh)):
+
+- Taken from upstream: search output is untrusted metadata, the user confirms before an install, no `-y`, and `-g` only on request ([#3226](https://github.com/vercel-labs/skills/pull/3226)).
+- Stricter than upstream: rank, install counts, stars and audit ratings do not count as evidence of safety; the publisher is verified, every file is read at one commit, and the install names that commit and folder.
+- Not taken: the leaderboard step, and the `check` and `update` commands ([#3233](https://github.com/vercel-labs/skills/pull/3233)). `check` was an alias of `update` in older CLI versions, and an update needs a diff review first.
+- Dropped as before: the example responses, the "Common Skill Categories" table and the "Tips for Effective Searches" section.
+
+Do not restore the popularity thresholds or a `-y` install in a sync. A 3-way merge will conflict in most of the body. `wait-what` matches the recorded upstream commit. Its metadata prevents automatic invocation in Codex, Claude Code and OpenClaw.
 
 ### teach
 
