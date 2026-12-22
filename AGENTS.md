@@ -48,11 +48,14 @@ bash scripts/test-skills.sh             # every skill's own tests
 npm run test:scripts                    # tests of the scripts in scripts/
 git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
 node scripts/check-shell-size.mjs       # shell file and function sizes
+python3 scripts/check_malicious_skills.py  # hidden loaders in tracked files
 bash scripts/leak-check.sh              # private-data shapes in tracked files
 gitleaks dir --redact=100 .             # secrets
 ```
 
 CI runs the same checks on every pull request and on every push to `main`. In CI, the leak check runs the generic rules only; the private-name rule needs the owner's list through `LEAK_CHECK_DIGESTS`.
+
+`scripts/check_malicious_skills.py` fails on an installed package that is committed in a `node_modules` folder, on a file that unpacks an encoded string and runs code from a string, and on text that orders the agent to run a script at install time. It has no exemption list. The script and its tests in `scripts/tests/check-malicious-skills/` are byte-identical copies from [mento-protocol/agents](https://github.com/mento-protocol/agents): change them there, then copy them, never edit the copies. The `Malicious skills` workflow runs the check on every pull request and compares the copies with the source every week. On a pull request it runs that pull request's own copy, so review a change to these files with that in mind.
 
 The skill tests that need actionlint, shfmt, markdownlint-cli2, gitleaks, cast or puppeteer-core skip on the hosted CI runner. They run in a local check where those tools are installed.
 
