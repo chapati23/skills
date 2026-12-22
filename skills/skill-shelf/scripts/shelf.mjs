@@ -456,9 +456,11 @@ export function installCommand(repo, skill) {
 	if (![repo.owner, repo.repo, skill.name].every((p) => word.test(p)) || !/^[0-9a-f]{40}$/.test(repo.commit) || !pathOk) {
 		throw new ShelfError(`no install command for ${repo.owner}/${repo.repo}:${shown(skill.name)}: a name holds unusual characters`);
 	}
-	// Without a usable frontmatter name, point at the folder instead.
-	if (skill.name_from_folder) return `npx skills add https://github.com/${repo.owner}/${repo.repo}/tree/${repo.commit}/${skill.path}`;
-	return `npx skills add ${repo.owner}/${repo.repo}@${repo.commit} --skill ${skill.name}`;
+	// The folder URL picks the shelved folder: a name alone installs the first
+	// folder that has it. `--skill` then keeps the CLI from taking a nested skill
+	// when it cannot load this one.
+	const url = `https://github.com/${repo.owner}/${repo.repo}/tree/${repo.commit}${skill.path ? `/${skill.path}` : ""}`;
+	return `npx skills add ${url}${skill.name_from_folder ? "" : ` --skill ${skill.name}`}`;
 }
 
 // describe: a description line for the installed skill that names the
@@ -504,7 +506,7 @@ usage: node shelf.mjs <command> [args]
   refresh [owner/repo]    compare the pin with upstream (changes nothing)
   refresh owner/repo --apply --to COMMIT
                           re-pin at the commit the preview showed
-  promote <skill>         print the command that installs the skill for real
+  promote <skill>         print what to review and the command that installs that folder
   unshelve <owner/repo>   remove a repository from the shelf
   describe                suggest a description line that names your shelf's domains
   path                    print the shelf file and cache locations
@@ -636,11 +638,7 @@ async function runFetch(ctx, rest, opts) {
 	} else out(`  more  file list unavailable: ${res.treeError}`);
 	out(`  used  on ${skill.uses ?? 0} day(s)${skill.last_used ? `, last ${skill.last_used}` : ""}${opts.peek ? "; a peek is not counted" : ""}`);
 	if (!opts.peek && (skill.uses ?? 0) >= PROMOTE_AFTER) {
-		try {
-			out(`  tip   used on ${skill.uses} days; to install it for real: ${installCommand(repo, skill)}`);
-		} catch (err) {
-			out(`  tip   used on ${skill.uses} days; ${err.message}`);
-		}
+		out(`  tip   used on ${skill.uses} days; to keep it for good, follow "Promote" in the skill-shelf SKILL.md`);
 	}
 	return 0;
 }
@@ -745,8 +743,12 @@ export async function main(argv, { env = process.env, transport = createTranspor
 		}
 		case "promote": {
 			const { repo, skill } = findSkill(await loadShelf(ctx.file), rest[0]);
-			out(`${skillId(repo, skill)} was used on ${skill.uses ?? 0} day(s). Install it at the pinned commit with:`);
-			out(`  ${installCommand(repo, skill)}`);
+			// Build it first: an unusable name must fail before any instruction.
+			const command = installCommand(repo, skill);
+			out(`${skillId(repo, skill)} was used on ${skill.uses ?? 0} day(s), which says nothing about its safety.`);
+			out(`First read every raw file in ${skill.path || "the repository root"} of ${repoId(repo)} at commit ${repo.commit}`);
+			out("Then, once the user agrees, install it at the pinned commit with:");
+			out(`  ${command}`);
 			out("Nothing is installed by this command.");
 			return 0;
 		}

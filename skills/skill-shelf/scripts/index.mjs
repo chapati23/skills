@@ -175,7 +175,7 @@ export function entryFromSkill({ path, sha, text }) {
 	return {
 		name,
 		// The frontmatter name was missing or not a plain slug; promote then
-		// names the folder instead of `--skill <name>`.
+		// leaves `--skill <name>` off the folder URL.
 		...(name !== fm.name ? { name_from_folder: true } : {}),
 		path: dir,
 		blob: sha,

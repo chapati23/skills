@@ -21,7 +21,7 @@ flowchart LR
     B --> D
     D -->|best match| E["fetch 3d-sky-background/SKILL.md<br/>at f83641b, hash-verified, vetted"]
     E --> F["Agent follows it<br/>for this task only"]
-    F -.->|"used on 3 days"| G["Suggest: npx skills add …@f83641b<br/>--skill 3d-sky-background"]
+    F -.->|"used on 3 days"| G["Suggest: promote<br/>review the folder, then install it"]
 ```
 
 ## Install
@@ -104,7 +104,7 @@ built the page.
 | (any specialist task) | ranks shelved skills against the task; the agent fetches at most three |
 | fetch | copies `SKILL.md` at the pinned commit, checks it against the git blob hash in the pinned tree, and scans it |
 | refresh | lists skills added, changed and removed upstream, with a compare link; re-pins only with `--apply --to <SHA>`, the commit you reviewed |
-| promote | prints `npx skills add owner/repo@<commit> --skill <name>` once a skill was used on three days |
+| promote | prints the folder to review and an `npx skills add` command for that folder at the pinned commit; `fetch` suggests promoting once a skill was used on three days |
 | list, search, show, tag | browse the shelf and fix entries by hand |
 
 ## Safety
@@ -127,7 +127,8 @@ A shelved skill is someone else's text, so the skill treats it as untrusted:
   command that promote prints.
 - **Nothing runs.** Bundled scripts are listed, never fetched by default and
   never run without your approval of that script.
-- **Nothing installs.** Promotion prints a command; you decide.
+- **Nothing installs.** Promotion prints a command for the exact folder on your
+  shelf; the agent reads every file in it first, and you decide.
 
 ## The trigger trade-off
 
