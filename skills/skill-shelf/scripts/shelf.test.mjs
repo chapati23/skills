@@ -298,10 +298,10 @@ test("CLI: shelve, search, fetch and promote against a temporary shelf", async (
 	}
 	assert.match(out, /using shelved skill sky-background from acme\/skills @ 1111111 \(not installed\)/);
 	assert.match(out, /code {2}1 script\(s\), not fetched or run: scripts\/bake\.sh/);
-	assert.match(out, /tip {3}used on 3 days; to review it for an install, run: promote acme\/skills:sky-background/);
+	assert.match(out, /tip {3}used on 3 days; to keep it for good, follow "Promote"/);
 	const promoted = await run("promote", "sky-background");
-	assert.match(promoted, /First read every file in https:\/\/github\.com\/acme\/skills\/tree\/1{40}\/skills\/3d\/sky-background\n/);
-	assert.match(promoted, /\n {2}npx skills add https:\/\/github\.com\/acme\/skills\/tree\/1{40}\/skills\/3d\/sky-background\n/);
+	assert.match(promoted, /First read every raw file in skills\/3d\/sky-background of acme\/skills at commit 1{40}\n/);
+	assert.match(promoted, /\n {2}npx skills add https:\/\/github\.com\/acme\/skills\/tree\/1{40}\/skills\/3d\/sky-background --skill sky-background\n/);
 	assert.match(promoted, /Nothing is installed by this command/);
 	const saved = JSON.parse(await readFile(env.SKILL_SHELF_FILE, "utf8"));
 	assert.equal(saved.repos[0].skills.find((s) => s.name === "sky-background").uses, 3);
@@ -328,7 +328,7 @@ test("upstream names never reach shell text unchecked", () => {
 	assert.equal(e.name, "ok-folder");
 	assert.equal(e.name_from_folder, true);
 	const repo = { owner: "acme", repo: "skills", commit: C1, skills: [] };
-	assert.equal(installCommand(repo, { name: "ok", path: "skills/ok" }), `npx skills add https://github.com/acme/skills/tree/${C1}/skills/ok`);
+	assert.equal(installCommand(repo, { name: "ok", path: "skills/ok" }), `npx skills add https://github.com/acme/skills/tree/${C1}/skills/ok --skill ok`);
 	assert.throws(() => installCommand(repo, { name: "$(id)", path: "skills/x" }), /unusual characters/);
 	assert.throws(() => installCommand(repo, { name: "x", path: "skills/$(id)" }), /unusual characters/);
 	assert.throws(() => installCommand({ ...repo, commit: "main; id" }, { name: "x", path: "x" }), /unusual characters/);
@@ -472,7 +472,7 @@ test("writeInCache allows names that merely start with two dots, refuses device 
 
 test("install commands for dot-named repos and folder-named skills", () => {
 	const repo = { owner: "acme", repo: ".github", commit: C1, skills: [] };
-	assert.equal(installCommand(repo, { name: "x", path: "skills/x" }), `npx skills add https://github.com/acme/.github/tree/${C1}/skills/x`);
+	assert.equal(installCommand(repo, { name: "x", path: "skills/x" }), `npx skills add https://github.com/acme/.github/tree/${C1}/skills/x --skill x`);
 	assert.equal(
 		installCommand(repo, { name: "my-skill", path: "skills/my-skill", name_from_folder: true }),
 		`npx skills add https://github.com/acme/.github/tree/${C1}/skills/my-skill`,
@@ -483,7 +483,19 @@ test("two skills with one name get install commands for their own folders", () =
 	const repo = { owner: "acme", repo: "skills", commit: C1, skills: [] };
 	const [a, b] = ["skills/a", "skills/b"].map((path) => installCommand(repo, { name: "hero", path }));
 	assert.notEqual(a, b);
-	assert.ok(a.endsWith("/skills/a") && b.endsWith("/skills/b"));
+	assert.ok(a.endsWith("/skills/a --skill hero") && b.endsWith("/skills/b --skill hero"));
+});
+
+test("promote prints no instructions for a folder it cannot install", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "shelf-cli-"));
+	const env = { SKILL_SHELF_FILE: join(dir, "shelf.json"), SKILL_SHELF_CACHE: join(dir, "cache") };
+	const { transport } = fakeRepo({ commits: { [C1]: { "skills/odd folder/SKILL.md": skillMd("odd", "Does a thing.") } } });
+	const lines = [];
+	const run = (...argv) => main(argv, { env, transport, out: (l) => lines.push(l) });
+	await run("shelve", "acme/skills");
+	lines.length = 0;
+	await assert.rejects(run("promote", "odd"), /unusual characters/);
+	assert.deepEqual(lines, []);
 });
 
 test("folders with control characters stay off the shelf; vet excerpts are escaped", async () => {
@@ -497,7 +509,7 @@ test("folders with control characters stay off the shelf; vet excerpts are escap
 
 test("a root-level SKILL.md gets an install command", () => {
 	const repo = { owner: "acme", repo: "one-skill", commit: C1, skills: [] };
-	assert.equal(installCommand(repo, { name: "one", path: "" }), `npx skills add acme/one-skill@${C1} --skill one`);
+	assert.equal(installCommand(repo, { name: "one", path: "" }), `npx skills add https://github.com/acme/one-skill/tree/${C1} --skill one`);
 });
 
 test("concurrent writes into a new cache folder both succeed", async () => {
