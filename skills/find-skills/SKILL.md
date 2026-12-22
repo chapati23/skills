@@ -48,14 +48,15 @@ all three scanners. A bad audit rating is still a reason to stop.
    ```bash
    git clone --no-checkout 'https://github.com/<owner>/<repo>' repo
    git -C repo rev-parse origin/HEAD
-   git -C repo ls-tree -r -l '<commit>' | grep -iF '<skill folder>/'
+   git -C repo ls-tree -r -l '<commit>' | grep -iF -e '<skill folder>/'
    git -C repo show '<commit>:<path>'
    ```
 
-   For a skill at the repository root, list without the `grep`. Ignore lines whose
-   path does not start with the folder, in any letter case. File names are
-   untrusted too, and a crafted one can run a command. Before you put a name in
-   any command, stop if the folder or a listed path:
+   For a skill at the repository root, list without the `grep`. File names are
+   untrusted too, and a crafted one can run a command. Stop if git prints a listed
+   path in double quotes: its name holds unusual characters. Then ignore lines
+   whose path does not start with the folder, in any letter case. Before you put a
+   name in any command, stop if the folder or a remaining path:
    - holds a character other than letters, digits, `.`, `_`, `-` and `/`
    - matches the skill folder, or another listed file or subfolder, except for
      letter case, because macOS and Windows merge the two
@@ -81,8 +82,9 @@ all three scanners. A bad audit rating is still a reason to stop.
 6. **Use it the least permanent way that works.** Prefer, in this order:
    - `skill-shelf`, when that skill is available: it uses a skill at a pinned
      commit without installing it. Ask first, shelve
-     `<owner>/<repo>@<full commit>` with `--only <skill folder>`, and check that
-     the shelf shows the commit you reviewed.
+     `<owner>/<repo>@<full commit>` with `--only <skill folder>` (no `--only` for a
+     skill at the repository root), and check that the shelf shows the commit you
+     reviewed.
    - A reviewed pull request that copies the files at that commit, when the user
      keeps their skills in Git.
    - An install, as below.
