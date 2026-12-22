@@ -456,8 +456,11 @@ export function installCommand(repo, skill) {
 	if (![repo.owner, repo.repo, skill.name].every((p) => word.test(p)) || !/^[0-9a-f]{40}$/.test(repo.commit) || !pathOk) {
 		throw new ShelfError(`no install command for ${repo.owner}/${repo.repo}:${shown(skill.name)}: a name holds unusual characters`);
 	}
-	// Without a usable frontmatter name, point at the folder instead.
-	if (skill.name_from_folder) return `npx skills add https://github.com/${repo.owner}/${repo.repo}/tree/${repo.commit}/${skill.path}`;
+	// Point at the folder: `--skill <name>` installs the first folder with that
+	// name, which can be a different skill from the one on the shelf.
+	const tree = `https://github.com/${repo.owner}/${repo.repo}/tree/${repo.commit}`;
+	if (skill.path) return `npx skills add ${tree}/${skill.path}`;
+	if (skill.name_from_folder) return `npx skills add ${tree}`;
 	return `npx skills add ${repo.owner}/${repo.repo}@${repo.commit} --skill ${skill.name}`;
 }
 
@@ -636,11 +639,7 @@ async function runFetch(ctx, rest, opts) {
 	} else out(`  more  file list unavailable: ${res.treeError}`);
 	out(`  used  on ${skill.uses ?? 0} day(s)${skill.last_used ? `, last ${skill.last_used}` : ""}${opts.peek ? "; a peek is not counted" : ""}`);
 	if (!opts.peek && (skill.uses ?? 0) >= PROMOTE_AFTER) {
-		try {
-			out(`  tip   used on ${skill.uses} days; to install it for real: ${installCommand(repo, skill)}`);
-		} catch (err) {
-			out(`  tip   used on ${skill.uses} days; ${err.message}`);
-		}
+		out(`  tip   used on ${skill.uses} days; to review it for an install, run: promote ${skillId(repo, skill)}`);
 	}
 	return 0;
 }
@@ -745,7 +744,9 @@ export async function main(argv, { env = process.env, transport = createTranspor
 		}
 		case "promote": {
 			const { repo, skill } = findSkill(await loadShelf(ctx.file), rest[0]);
-			out(`${skillId(repo, skill)} was used on ${skill.uses ?? 0} day(s). Install it at the pinned commit with:`);
+			out(`${skillId(repo, skill)} was used on ${skill.uses ?? 0} day(s), which says nothing about its safety.`);
+			out(`First read every file in ${repo.url}/tree/${repo.commit}/${skill.path}`);
+			out("Then, once the user agrees, install it at the pinned commit with:");
 			out(`  ${installCommand(repo, skill)}`);
 			out("Nothing is installed by this command.");
 			return 0;

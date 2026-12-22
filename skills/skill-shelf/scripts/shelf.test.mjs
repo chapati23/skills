@@ -298,7 +298,11 @@ test("CLI: shelve, search, fetch and promote against a temporary shelf", async (
 	}
 	assert.match(out, /using shelved skill sky-background from acme\/skills @ 1111111 \(not installed\)/);
 	assert.match(out, /code {2}1 script\(s\), not fetched or run: scripts\/bake\.sh/);
-	assert.match(out, /tip {3}used on 3 days; to install it for real: npx skills add acme\/skills@1{40} --skill sky-background/);
+	assert.match(out, /tip {3}used on 3 days; to review it for an install, run: promote acme\/skills:sky-background/);
+	const promoted = await run("promote", "sky-background");
+	assert.match(promoted, /First read every file in https:\/\/github\.com\/acme\/skills\/tree\/1{40}\/skills\/3d\/sky-background\n/);
+	assert.match(promoted, /\n {2}npx skills add https:\/\/github\.com\/acme\/skills\/tree\/1{40}\/skills\/3d\/sky-background\n/);
+	assert.match(promoted, /Nothing is installed by this command/);
 	const saved = JSON.parse(await readFile(env.SKILL_SHELF_FILE, "utf8"));
 	assert.equal(saved.repos[0].skills.find((s) => s.name === "sky-background").uses, 3);
 	assert.match(await run("list"), /acme\/skills @ 1111111 · 3 skills · shelved 2026-12-15 · demo/);
@@ -324,7 +328,7 @@ test("upstream names never reach shell text unchecked", () => {
 	assert.equal(e.name, "ok-folder");
 	assert.equal(e.name_from_folder, true);
 	const repo = { owner: "acme", repo: "skills", commit: C1, skills: [] };
-	assert.equal(installCommand(repo, { name: "ok", path: "skills/ok" }), `npx skills add acme/skills@${C1} --skill ok`);
+	assert.equal(installCommand(repo, { name: "ok", path: "skills/ok" }), `npx skills add https://github.com/acme/skills/tree/${C1}/skills/ok`);
 	assert.throws(() => installCommand(repo, { name: "$(id)", path: "skills/x" }), /unusual characters/);
 	assert.throws(() => installCommand(repo, { name: "x", path: "skills/$(id)" }), /unusual characters/);
 	assert.throws(() => installCommand({ ...repo, commit: "main; id" }, { name: "x", path: "x" }), /unusual characters/);
@@ -468,11 +472,18 @@ test("writeInCache allows names that merely start with two dots, refuses device 
 
 test("install commands for dot-named repos and folder-named skills", () => {
 	const repo = { owner: "acme", repo: ".github", commit: C1, skills: [] };
-	assert.equal(installCommand(repo, { name: "x", path: "skills/x" }), `npx skills add acme/.github@${C1} --skill x`);
+	assert.equal(installCommand(repo, { name: "x", path: "skills/x" }), `npx skills add https://github.com/acme/.github/tree/${C1}/skills/x`);
 	assert.equal(
 		installCommand(repo, { name: "my-skill", path: "skills/my-skill", name_from_folder: true }),
 		`npx skills add https://github.com/acme/.github/tree/${C1}/skills/my-skill`,
 	);
+});
+
+test("two skills with one name get install commands for their own folders", () => {
+	const repo = { owner: "acme", repo: "skills", commit: C1, skills: [] };
+	const [a, b] = ["skills/a", "skills/b"].map((path) => installCommand(repo, { name: "hero", path }));
+	assert.notEqual(a, b);
+	assert.ok(a.endsWith("/skills/a") && b.endsWith("/skills/b"));
 });
 
 test("folders with control characters stay off the shelf; vet excerpts are escaped", async () => {
