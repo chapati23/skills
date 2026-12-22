@@ -159,12 +159,13 @@ including scripts that `fetch` never showed you. So, then or when the user asks:
    ```bash
    git clone --no-checkout 'https://github.com/<owner>/<repo>' repo
    git -C repo fetch origin '<commit>'
-   git -C repo ls-tree -r -l '<commit>' | grep -iF '<folder>/'
+   git -C repo ls-tree -r -l '<commit>' | grep -iF -e '<folder>/'
    git -C repo show '<commit>:<path>'
    ```
 
-   For a skill at the repository root, list without the `grep`. Ignore lines whose
-   path does not start with the folder, in any letter case. Before you use a listed
+   For a skill at the repository root, list without the `grep`. Stop if git
+   prints a listed path in double quotes: its name holds unusual characters. Then
+   ignore lines whose path does not start with the folder, in any letter case. Before you use a listed
    path in a command, stop if it holds a character other than letters, digits, `.`,
    `_`, `-` and `/`, matches the folder or another listed file or subfolder except
    for letter case, or is a symlink (mode `120000`) or submodule (mode `160000`).
