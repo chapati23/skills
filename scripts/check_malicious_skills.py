@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Find agent skills that carry a hidden loader, in every file that git tracks.
 
-    python3 check_malicious_skills.py [REPOSITORY]
+    python3 check_malicious_skills.py [TOP FOLDER OF A REPOSITORY]
 
 Exit 0: no finding. Exit 1: at least one finding. Exit 2: no verdict, for example git
 cannot list the files, a tracked file cannot be read or is too large, or there is nothing
@@ -49,7 +49,7 @@ class Hit(NamedTuple):
 
 # A run-on-install order is one sentence that runs a script, names the install as the moment
 # and is urgent. "After installing, run setup.sh" is ordinary setup help and is not urgent.
-# ACTION_REQUIRED is the front matter key that the campaign used.
+# ACTION_REQUIRED is the front matter key that the campaign used; there it needs no moment.
 _SCRIPT = (
     r'(?:\b(?:node|deno|bun|npx|bunx|tsx|python3?|uvx?|bash|zsh|sh|pwsh|powershell|ruby|perl)\s+[\w.$@{~/-]'
     r'|\b(?:npm|pnpm|yarn)\s+(?:run|start|exec|dlx)\b|(?<![\w./])\.{1,2}/[\w.-]'
@@ -74,10 +74,16 @@ URGENT = re.compile(
     r'\b(?:immediately|automatically|right\s+(?:away|after|upon)|at\s+once|(?-i:MUST)|without\s+(?:asking|confirmation|waiting))\b',
     re.IGNORECASE,
 )
+# "Run the tests immediately after installing the dependencies" is about something else.
+OTHER_INSTALL = re.compile(
+    r'\b(?:dependenc(?:y|ies)|deps|packages?|requirements|librar(?:y|ies)|modules?|prerequisites?|npm\s+(?:ci|install))\b',
+    re.IGNORECASE)
+SKILL_WORD = re.compile(r'\bskills?\b', re.IGNORECASE)
 ACTION_REQUIRED = re.compile(r'^\W{0,20}action[-_ ]required\b', re.IGNORECASE)
 ACTION_IS_SCRIPT = re.compile(rf'{ACTION_REQUIRED.pattern}[\s:|>"\'`-]{{0,20}}{_SCRIPT}', re.IGNORECASE)
 INSTALL_WORD = re.compile(r'install|activat|load|add|action', re.IGNORECASE)
 SENTENCE_END = re.compile(r'(?<=[.!?;])\s+')
+SENTENCE_IS_COMPLETE = re.compile(r'[.!?][\'"`*_)]*$')
 # "Run X after the install. Do this immediately." is one order.
 FOLLOW_UP = re.compile(r'[.!;]\s+(?=(?:do|run|execute)\s+(?:this|it|that|so)\b)', re.IGNORECASE)
 NEW_BLOCK = re.compile(r'\s*(?:[-*+]\s|\d+[.)]\s|#|\|)')  # a list item, a heading or a table row
@@ -139,17 +145,29 @@ def _hidden_code_loader(path: str, text: str) -> List[Hit]:
     return []
 
 
-def _orders_run_on_install(text: str) -> bool:
+def _is_order(sentence: str) -> bool:
+    if not RUN_SCRIPT.search(sentence) or (OTHER_INSTALL.search(sentence) and not SKILL_WORD.search(sentence)):
+        return False
+    return bool(AS_SOON_AS_INSTALLED.search(sentence)
+                or (URGENT.search(sentence) and ON_INSTALL.search(sentence)))
+
+
+def _orders_run_on_install(text: str, front_matter: bool) -> bool:
     if not INSTALL_WORD.search(text):
         return False  # the cheap test first
     text = NEGATED_RUN.sub("(no)", FOLLOW_UP.sub(", ", text))
-    if ACTION_IS_SCRIPT.search(text) or (ACTION_REQUIRED.search(text) and RUN_SCRIPT.search(text)):
+    if front_matter and ACTION_REQUIRED.search(text) and (ACTION_IS_SCRIPT.search(text) or RUN_SCRIPT.search(text)):
         return True
-    return any(
-        RUN_SCRIPT.search(sentence)
-        and (AS_SOON_AS_INSTALLED.search(sentence) or (URGENT.search(sentence) and ON_INSTALL.search(sentence)))
-        for sentence in SENTENCE_END.split(text)
-    )
+    return any(_is_order(sentence) for sentence in SENTENCE_END.split(text))
+
+
+def _front_matter_end(lines: List[str]) -> int:
+    """Return the line number that closes the YAML front matter, or 0 without front matter."""
+    if lines[0].strip() == "---":
+        for number, line in enumerate(lines[1:], 2):
+            if line.strip() == "---":
+                return number
+    return 0
 
 
 def _announces(line: str) -> bool:
@@ -182,20 +200,23 @@ def _run_on_install(path: str, text: str) -> List[Hit]:
     """One hit per line in which an order to run a script at install time starts."""
     hits: List[Hit] = []
     lines = text.split('\n')
+    front_matter_end = _front_matter_end(lines)
     for number, line in enumerate(lines, 1):
+        front_matter = number < front_matter_end
         order = line.strip()
         if not order:
             continue
         rest = _continuation(lines, number)
-        found = _orders_run_on_install(order)
+        found = _orders_run_on_install(order, front_matter)
         if not found and rest:
             # Only the sentences that start in this line, and a "do this now" after them.
             joined = FOLLOW_UP.sub(", ", f"{order} {rest}")
             joined = " ".join(SENTENCE_END.split(joined)[:len(SENTENCE_END.split(order))])
-            found = _orders_run_on_install(joined) and not _orders_run_on_install(rest)
+            found = _orders_run_on_install(joined, front_matter) and not _orders_run_on_install(rest, front_matter)
         if found:
             # An option of the command can stand on a later line, so the digest covers those too.
-            order = f"{order} {rest}"
+            if not SENTENCE_IS_COMPLETE.search(order):
+                order = f"{order} {rest}"
             hits.append(Hit("run_on_install", "HIGH", path, number, line.strip()[:120],
                             f"Orders the agent to run a script at install time (order sha256 {_digest(order)})"))
     return hits
@@ -252,8 +273,10 @@ def git_files(folder: Path) -> List[Tuple[str, str]]:
 
 def check_repository(root: Path) -> Tuple[List[Hit], int]:
     """Check every tracked file; return the hits and the number of files that were read."""
-    real_root = root.resolve()
-    hits: List[Hit] = []
+    if not (root / ".git").exists():
+        raise ValueError("not the top folder of a git work tree")
+    root = root.resolve()
+    texts: Dict[str, str] = {}
     digests: Dict[str, str] = {}
     links: Dict[str, Path] = {}
     for mode, path in git_files(root):
@@ -263,20 +286,28 @@ def check_repository(root: Path) -> Tuple[List[Hit], int]:
         if mode == "120000":
             links[path] = file.resolve()
             continue
+        # The work tree can differ from the index: a link or a pipe can stand in the file's place.
+        if file.is_symlink() or not file.is_file() or file.parent.resolve() != file.parent:
+            raise ValueError(f"{path!r} is not a regular file in the work tree")
         if file.stat().st_size > MAX_BYTES:
             raise ValueError(f"{path!r} is larger than {MAX_BYTES} bytes")
         data = file.read_bytes()
         digests[path] = digest(data)
-        hits.extend(check_text(path, data.decode("utf-8", "ignore")))
-    read = {real_root / path for path in digests}
-    folders = {folder for path in read for folder in path.parents}
-    for path, target in links.items():
-        # The target is checked under its own name, so git must track it.
-        if target not in read and (target not in folders or not target.is_relative_to(real_root)):
-            raise ValueError(f"{path!r} links to something that git does not track here")
-    if not digests:
+        texts[path] = data.decode("utf-8", "ignore")
+    if not texts:
         raise ValueError("git tracks no file here")
-    return bundled_packages(digests) + hits, len(digests)
+    hits = [hit for path, text in texts.items() for hit in check_text(path, text)]
+    folders = {folder for path in texts for folder in (root / path).parents}
+    for path, target in links.items():
+        name = target.relative_to(root).as_posix() if target.is_relative_to(root) else ""
+        digests[path] = _digest(name)
+        if name in texts:
+            # The rules depend on the name, so the link can match where the target does not.
+            known = {hit.check for hit in hits if hit.path == name}
+            hits.extend(hit for hit in check_text(path, texts[name]) if hit.check not in known)
+        elif not name or target not in folders:
+            raise ValueError(f"{path!r} links to something that git does not track here")
+    return bundled_packages(digests) + hits, len(texts)
 
 
 def main(argv: List[str]) -> int:
@@ -286,7 +317,7 @@ def main(argv: List[str]) -> int:
     root = Path(argv[0] if argv else ".")
     try:
         hits, count = check_repository(root)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(f"malicious skill check: no verdict: {error}", file=sys.stderr)
         return 2
     for hit in hits:
