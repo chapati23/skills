@@ -148,12 +148,16 @@ const usableSkill = (s) => isPlainName(s?.name) && isPlainPath(s.path);
 // The shelf as commands may show and use it. The file can hold entries from
 // an older version or a hand edit that break the name rule; those are left
 // out here and stay in the file. Links are rebuilt from the checked names.
+// STORED keeps the full list, so that an id still means the folder it meant
+// before an entry was left out; JSON output skips a symbol key.
+const STORED = Symbol("stored skills");
 export function usableShelf(shelf) {
 	const repos = shelf.repos.filter(usableRepo).map((r) => ({
 		...r,
 		url: repoUrl(r),
 		ref: label(r.ref),
 		skills: r.skills.filter(usableSkill),
+		[STORED]: r.skills,
 	}));
 	return { ...shelf, repos };
 }
@@ -170,7 +174,7 @@ const foldersLeftOut = (n) => `left out ${n} skill folder(s): ${RULE}`;
 // owner/repo:name, or owner/repo:<folder path> when two folders of one
 // repository declare the same name.
 export function skillId(repo, skill) {
-	const twins = repo.skills.filter((s) => s.name.toLowerCase() === skill.name.toLowerCase()).length;
+	const twins = (repo[STORED] ?? repo.skills).filter((s) => String(s?.name).toLowerCase() === skill.name.toLowerCase()).length;
 	return `${repoId(repo)}:${twins > 1 ? skill.path : skill.name}`;
 }
 
@@ -249,7 +253,7 @@ export async function shelve(transport, shelf, input, { why = "", only = "", now
 	const dup = (s) => s.repos.find((r) => repoId(r).toLowerCase() === `${gh.owner}/${gh.repo}`.toLowerCase());
 	const existing = dup(shelf);
 	if (existing && !usableRepo(existing)) {
-		throw new ShelfError(`${entryError(`the shelf entry for ${repoId(gh)}`)}; run "unshelve ${repoId(gh)}", then shelve it again`);
+		throw new ShelfError(`${entryError(`the shelf entry for ${repoId(gh)}`)}; run "unshelve ${repoId(gh)}" to remove it; a folder outside the rule cannot be shelved again`);
 	}
 	if (existing) {
 		throw new ShelfError(`${repoId(existing)} is already shelved at ${short(existing.commit)}; use "refresh ${repoId(existing)}"`);
@@ -595,11 +599,16 @@ function fmtSize(n) {
 
 const flagNote = (s) => (s.flags ? `  [${s.flags} vet flag(s) in SKILL.md]` : "");
 
-// Say how many shelf entries a command left out. With --json the note goes
+// Say how many shelf entries a command left out, and in which repositories,
+// because a skill entry and a repository entry need different repairs. With --json the note goes
 // to stderr, so stdout stays one JSON value.
 function noteLeftOut(ctx, shelf, opts) {
 	const n = countLeftOut(shelf);
-	if (n) (opts.json ? ctx.err : ctx.out)(`${n} shelf entry(s) left out: ${ENTRY_RULE}`);
+	if (!n) return;
+	const where = shelf.repos
+		.filter((r) => countLeftOut({ repos: [r] }))
+		.map((r) => (!isPlainRepo(r) ? "a repository with an unusable name" : `${repoId(r)} (${usableRepo(r) ? countLeftOut({ repos: [r] }) : "whole repository"})`));
+	(opts.json ? ctx.err : ctx.out)(`${n} shelf entry(s) left out: ${ENTRY_RULE}. In: ${where.join(", ")}`);
 }
 
 const skillCount = (r) => `${r.skills.length} skills${r.left_out > 0 ? ` · ${Number(r.left_out)} left out` : ""}`;
@@ -657,10 +666,10 @@ async function runRefresh(ctx, rest, opts) {
 	}
 	for (const r of reports) {
 		if (r.from === r.to) {
-			ctx.out(`${r.repo}: ${opts.to ? "already pinned" : "up to date"} at ${short(r.to)}${r.applied ? "; removed or renamed the shelf entries that were left out" : ""}`);
-			continue;
+			ctx.out(`${r.repo}: ${opts.to ? "already pinned" : "up to date"} at ${short(r.to)}${r.applied ? "; checked its shelf entries again" : ""}`);
+			if (!r.applied) continue;
 		}
-		ctx.out(`${r.repo}: ${short(r.from)} -> ${short(r.to)}  ${r.compare}`);
+		if (r.from !== r.to) ctx.out(`${r.repo}: ${short(r.from)} -> ${short(r.to)}  ${r.compare}`);
 		ctx.out(`  added ${r.added.length} · changed ${r.changed.length} · removed ${r.removed.length}`);
 		for (const [label, list] of [["+", r.added], ["~", r.changed], ["-", r.removed]]) {
 			for (const p of list.slice(0, 20)) ctx.out(`  ${label} ${p}`);
@@ -669,7 +678,7 @@ async function runRefresh(ctx, rest, opts) {
 		if (r.leftOut) ctx.out(`  ${foldersLeftOut(r.leftOut)}`);
 		ctx.out(r.applied ? `  re-pinned at ${short(r.to)}` : `  not re-pinned; after review run: refresh ${r.repo} --apply --to ${r.to}`);
 	}
-	noteLeftOut(ctx, snapshot, opts);
+	noteLeftOut(ctx, rest[0] ? { repos: [findRepo(snapshot, rest[0])] } : snapshot, opts);
 	return 0;
 }
 
@@ -747,7 +756,7 @@ function runShow(ctx, shelf, rest, opts) {
 
 function runList(ctx, stored, rest, opts) {
 	const shelf = usableShelf(stored);
-	noteLeftOut(ctx, stored, opts);
+	noteLeftOut(ctx, rest[0] ? { repos: [findRepo(stored, rest[0])] } : stored, opts);
 	if (rest[0]) {
 		if (!usableRepo(findRepo(stored, rest[0]))) throw new ShelfError(entryError("the shelf entry for that repository"));
 		const repo = findRepo(shelf, rest[0]);

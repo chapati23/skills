@@ -630,7 +630,7 @@ for (const odd of ODD_NAMES) {
 			assert.ok(!out.includes(odd) && !out.includes(JSON.stringify(odd).slice(1, -1)), argv.join(" "));
 			assert.match(out, /1 shelf entry\(s\) left out: .*letters, digits/, argv.join(" "));
 		}
-		assert.match(await run("search", "hero"), /acme\/skills:hero\n/);
+		assert.match(await run("search", "hero"), /acme\/skills:skills\/a\n/);
 		for (const argv of [["search", "hero", "--json"], ["list", "--json"]]) {
 			await run(...argv);
 			JSON.parse(stdout.join("\n"));
@@ -724,7 +724,7 @@ test("re-pinning at the same commit cleans old entries and keeps hand edits", as
 	const { run, saved } = await cli(transport, oldShelf(renamed, entry("skills/b"), entry("skills/gone;x"), null));
 	assert.match(await run("list"), /3 shelf entry\(s\) left out/);
 	const out = await run("refresh", "acme/skills", "--apply", "--to", C1);
-	assert.match(out, /already pinned at 1111111; removed or renamed/);
+	assert.match(out, /already pinned at 1111111; checked its shelf entries again\n {2}added 0 · changed 1 · removed 0\n/);
 	const { skills } = (await saved()).repos[0];
 	assert.deepEqual(skills.map((s) => [s.path, s.name, s.purpose, s.uses]), [["skills/a", "hero", "My words", 2], ["skills/b", "hero", "Build a hero section.", 0]]);
 	assert.doesNotMatch(await run("list"), /left out/);
@@ -755,8 +755,15 @@ test("each command checks the shelf entry and GitHub's commit itself", async () 
 	await assert.rejects(run("shelve", "acme/skills"), /run "unshelve acme\/skills"/);
 	const shown = await cli({}, oldShelf({ ...entry("skills/a"), id: "x;y", repo: "x;y", commit: "x;y" }));
 	assert.ok(!(await shown.run("show", "hero", "--json")).includes("x;y"));
+	const mixed = oldShelf(entry("skills/a"));
+	mixed.repos.push({ ...mixed.repos[0], repo: "beta", skills: [entry("skills/b;x")] }, { ...mixed.repos[0], repo: "gamma", commit: "main" });
+	const several = await cli({}, mixed);
+	assert.match(await several.run("list"), /2 shelf entry\(s\) left out: .* In: acme\/beta \(1\), acme\/gamma \(whole repository\)/);
+	assert.doesNotMatch(await several.run("list", "acme/skills"), /left out/);
 	const quiet = (err) => err instanceof ShelfError && !err.message.includes(";x");
 	await assert.rejects(run("nope;x"), quiet);
+	const missing = createTransport({ fetchImpl: async () => ({ ok: false, status: 404 }), env: { GITHUB_TOKEN: "t" } });
+	await assert.rejects(missing.api("repos/a/b/commits/x'(y)"), (err) => /commits\/x__y_$/.test(err.message));
 	await assert.rejects(refresh(transport, oldShelf(entry("skills/a")), "acme/skills", { to: "main;x" }), quiet);
 	await assert.rejects(resolveTreePath({ api: async () => { throw new ShelfError("not found"); } }, { owner: "a", repo: "b" }, ["main;x"]), quiet);
 	await assert.rejects(assertReachable({ api: async () => ({ status: "diverged" }) }, { owner: "a", repo: "b" }, C1, "main;x"), quiet);
@@ -767,6 +774,12 @@ test("each command checks the shelf entry and GitHub's commit itself", async () 
 	await assert.rejects(refresh(odd, oldShelf(entry("skills/a")), "acme/skills", { apply: true, to: C2 }), /not a full commit SHA/);
 	const groups = oldShelf(entry("skills/web/a"), entry("skills/od;d/b"));
 	assert.doesNotMatch(suggestDescription(groups), /od d/);
+});
+
+test("an id keeps its folder when a neighbour is left out", () => {
+	const skills = [["landing", "hero"], ["old landing", "hero"], ["hero", "preview"], ["old preview", "preview"]].map(([path, name]) => entry(path, name));
+	assert.equal(findSkill(oldShelf(...skills), "acme/skills:hero").skill.path, "hero");
+	assert.equal(findSkill(oldShelf(...skills), "acme/skills:landing").skill.path, "landing");
 });
 
 test("a repository with no usable folder is not shelved, and the reason is given", async () => {

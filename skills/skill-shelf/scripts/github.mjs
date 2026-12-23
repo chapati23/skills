@@ -95,6 +95,8 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 	}
 
 	async function api(path) {
+		// For messages: percent-encoding keeps a few characters outside the name rule.
+		const said = path.replace(/[^\w./%?=-]/g, "_");
 		let apiSaid404 = false;
 		if (!down.has("api")) {
 			try {
@@ -108,7 +110,7 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 				// credentials, so a 404 without a token still tries gh, which
 				// carries its own login. With a token, a 404 is an answer.
 				// 422 is GitHub's answer for an unknown commit-ish.
-				if (err.status === 422 || (err.status === 404 && token)) throw notFound(path);
+				if (err.status === 422 || (err.status === 404 && token)) throw notFound(said);
 				if (err.status === 404) apiSaid404 = true;
 				else down.add("api");
 			}
@@ -117,14 +119,14 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 			try {
 				return await viaGh(path);
 			} catch (err) {
-				if (/HTTP (404|422)|Not Found|No commit found/.test(err.message)) throw notFound(path);
+				if (/HTTP (404|422)|Not Found|No commit found/.test(err.message)) throw notFound(said);
 				down.add("gh");
 			}
 		}
 		// gh is missing or logged out: the API's own 404 is the answer.
-		if (apiSaid404) throw notFound(path);
+		if (apiSaid404) throw notFound(said);
 		throw new ShelfError(
-			`cannot reach the GitHub API for ${path}; set GITHUB_TOKEN or install and log in to the GitHub CLI (gh)`,
+			`cannot reach the GitHub API for ${said}; set GITHUB_TOKEN or install and log in to the GitHub CLI (gh)`,
 		);
 	}
 

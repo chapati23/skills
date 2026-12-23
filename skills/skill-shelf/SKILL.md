@@ -136,12 +136,17 @@ the helper left out because of their names.
 
 `N shelf entry(s) left out` means that the shelf file holds entries whose names
 break the character rule, or whose commit is not a full SHA, from an older
-version or a hand edit. They cannot be fetched. For skill entries, offer a
-re-pin (below); `--to` may name the commit that `shelf list --json` shows, and
-the helper then drops or renames only those entries. For a repository entry
-with a bad commit or folder, offer `shelf unshelve owner/repo` and a new
-`shelve`, which loses its hand edits and use counts; when its owner or
-repository name is bad, ask the user to delete it in the shelf file.
+version or a hand edit. They cannot be fetched. The line names the repositories:
+
+- A number after the repository counts skill entries. Offer a re-pin (below);
+  `--to` may name the commit that `shelf list --json` shows. The helper then
+  drops or renames those entries and prints what changed.
+- `whole repository` means that its commit or its `--only` folder is bad. Offer
+  `shelf unshelve owner/repo`, which loses its hand edits and use counts. After
+  a bad commit, shelve it again. A folder outside the rule cannot be shelved;
+  offer a parent folder only when the skills in it have plain names.
+- For a repository with an unusable name, ask the user to delete the entry in
+  the shelf file.
 
 ## Refresh: check upstream
 
@@ -215,4 +220,4 @@ including scripts that `fetch` never showed you. So, then or when the user asks:
 - No Node.js: the shelf is plain JSON. Read it, pick the skill, and open
   `https://github.com/<owner>/<repo>/blob/<commit>/<path>/SKILL.md`, the
   pinned commit and path from the entry. Skip an entry whose names break the
-  character rule. Apply the same vetting rules.
+  character rule or whose commit is not 40 hex characters. Apply the same vetting rules.

@@ -128,7 +128,9 @@ A shelved skill is someone else's text, so the skill treats it as untrusted:
   letters, digits, `.`, `_` and `-`, and may not start with `-`. The helper
   leaves out every other name, says how many, and refuses it as an id or a
   `--file` value. Entries already in your shelf file follow the same rule:
-  the helper skips them, and the next re-pin removes such skills.
+  the helper skips them and names the repository. The next re-pin removes or
+  renames such skills; a repository entry that breaks the rule has to be
+  unshelved or deleted.
 - **Nothing runs.** Bundled scripts are listed, never fetched by default and
   never run without your approval of that script.
 - **Nothing installs.** Promotion prints a command for the exact folder on your
