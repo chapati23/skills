@@ -14,7 +14,7 @@
 
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { isPlainPath, label, nameError } from "./names.mjs";
+import { isPlainRepo, label, nameError } from "./names.mjs";
 
 const TIMEOUT_MS = 20_000;
 
@@ -27,7 +27,7 @@ export class ShelfError extends Error {}
 // ref and folder is left to resolveTreePath, which asks GitHub.
 export function parseRepo(input) {
 	const gh = splitRepo(input);
-	if (!isPlainPath(`${gh.owner}/${gh.repo}`)) throw new ShelfError(nameError("the repository name"));
+	if (!isPlainRepo(gh)) throw new ShelfError(nameError("the repository name"));
 	return gh;
 }
 
@@ -156,9 +156,11 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 // SHA too; pin such a branch by its URL instead.
 export const isSha = (ref) => /^[0-9a-f]{7,40}$/i.test(String(ref ?? ""));
 
-// The commit is printed in the command that re-pins, so only a SHA passes.
+// A pin is a full SHA: it is printed in commands, and a shorter one can name
+// something else later.
+export const isFullSha = (sha) => typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha);
 export function assertFullSha(sha) {
-	if (!/^[0-9a-f]{40}$/.test(String(sha))) throw new ShelfError("not a full commit SHA; refusing it");
+	if (!isFullSha(sha)) throw new ShelfError("not a full commit SHA; refusing it");
 }
 
 // Check that a commit is part of the tracked branch's history. GitHub serves

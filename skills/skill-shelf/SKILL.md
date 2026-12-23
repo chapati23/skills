@@ -36,7 +36,7 @@ One character rule covers every repository, folder, skill and file name: letters
 digits, `.`, `_` and `-` only, with no leading `-` in any part of a path. The
 helper leaves other names out, says how many, and refuses them as `<skill>` or
 `--file`. When you type a name from any other place, such as a `SKILL.md` or a
-GitHub page, check it against this rule first; quotes are not enough.
+GitHub page, check it against this rule first, also when you quote it.
 
 ## Pull: use a shelved skill for this task
 
@@ -135,9 +135,13 @@ folder, that none were installed, how many have vet flags, and how many folders
 the helper left out because of their names.
 
 `N shelf entry(s) left out` means that the shelf file holds entries whose names
-break the character rule, from an older version or a hand edit. They cannot be
-fetched. A re-pin drops such skills; for a repository entry, ask the user to
-correct or delete it in the shelf file.
+break the character rule, or whose commit is not a full SHA, from an older
+version or a hand edit. They cannot be fetched. For skill entries, offer a
+re-pin (below); `--to` may name the commit that `shelf list --json` shows, and
+the helper then drops or renames only those entries. For a repository entry
+with a bad commit or folder, offer `shelf unshelve owner/repo` and a new
+`shelve`, which loses its hand edits and use counts; when its owner or
+repository name is bad, ask the user to delete it in the shelf file.
 
 ## Refresh: check upstream
 
