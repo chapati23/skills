@@ -44,7 +44,7 @@ Two local edits. The `SKILL.md` frontmatter description is rewritten to route ag
 The `find-skills` frontmatter matches upstream `d466dd7`, including the narrower trigger from [vercel-labs/skills#2893](https://github.com/vercel-labs/skills/pull/2893). The local body is a rewrite, synced by hand on 2026-12-22, after malicious skills topped the skills.sh lists ([Vercel bulletin](https://vercel.com/kb/bulletin/security-bulletin-malicious-agent-skills-listed-on-skills-sh)):
 
 - Taken from upstream: search output is untrusted metadata, the user confirms before an install, no `-y`, and `-g` only on request ([#3226](https://github.com/vercel-labs/skills/pull/3226)).
-- Stricter than upstream: rank, install counts, stars and audit ratings do not count as evidence of safety; the publisher is verified, every file is read at one commit, and the install names that commit and folder.
+- Stricter than upstream: rank, install counts, stars and audit ratings do not count as evidence of safety; the publisher is verified, every file is read at one commit, and the install names that commit and folder. A skill name with a leading `-` or a `/` stops the install.
 - Not taken: the leaderboard step, and the `check` and `update` commands ([#3233](https://github.com/vercel-labs/skills/pull/3233)). `check` was an alias of `update` in older CLI versions, and an update needs a diff review first.
 - Dropped as before: the example responses, the "Common Skill Categories" table and the "Tips for Effective Searches" section.
 

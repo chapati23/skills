@@ -102,7 +102,7 @@ all three scanners. A bad audit rating is still a reason to stop.
      code, and a name can match a second skill you did not read. Omit the folder
      when `SKILL.md` is at the repository root.
    - `<name>` is the `name` in the reviewed `SKILL.md`; the character rule from
-     step 4 applies to it.
+     step 4 applies to it. Stop too if it starts with `-` or holds a `/`.
    - Never pass `-y`, `--all` or `--bypass-audit`. Add `-g` (all projects) only
      when the user asks for it.
 
