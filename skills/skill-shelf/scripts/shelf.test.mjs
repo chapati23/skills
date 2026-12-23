@@ -854,11 +854,29 @@ test("folder ids: the repository root, letter case, and forms that stay refused"
 	for (const key of ["/", "/top", "top/", "././top", "./../top", "./-top", ".//top", "web/./hero", "./$(id)"]) assert.match(refusal(shelf, `acme/skills:${key}`), /unusual characters/, key);
 });
 
-test("a repository that is on the shelf twice is refused by name", () => {
-	const shelf = shelfOf(repoOf("skills", entry("a")), repoOf("Skills", entry("a")));
-	assert.match(refusal(shelf, "acme/skills:hero"), /lists acme\/skills more than once/);
-	shelf.repos[1].commit = "main";
-	assert.equal(findSkill(shelf, "acme/skills:hero").skill, shelf.repos[0].skills[0], "an unusable copy does not get in the way");
+test("two records of one repository count as one repository", () => {
+	const landing = repoOf("skills", entry("landing"));
+	const other = shelfOf(landing, repoOf("Skills", entry("archive", "preview")));
+	assert.deepEqual(idsOf(other).map((x) => x.id), ["acme/skills:hero", "acme/Skills:preview"]);
+	for (const { id, skill } of idsOf(other)) assert.equal(findSkill(other, id).skill, skill);
+	const unusable = shelfOf(landing, { ...repoOf("Skills", entry("archive")), commit: "main" });
+	assert.deepEqual(idsOf(unusable).map((x) => x.id), ["acme/skills:./landing"]);
+	assert.match(refusal(unusable, "acme/skills:hero"), /ambiguous: acme\/skills:\.\/landing, and 1 left-out entry$/);
+	const sameFolder = shelfOf(landing, repoOf("skills", entry("landing")));
+	assert.deepEqual(idsOf(sameFolder).map((x) => x.skill), [landing.skills[0]], "the first record of a folder is the one in use");
+	assert.equal(findSkill(sameFolder, "acme/skills:./landing").skill, landing.skills[0]);
+});
+
+test("folders that differ only in letter case do not share a cache file", async () => {
+	const files = { "web/hero/SKILL.md": skillMd("hero", "Lower."), "web/Hero/SKILL.md": skillMd("hero", "Upper.") };
+	const { transport } = fakeRepo({ commits: { [C1]: files } });
+	const shelf = emptyShelf();
+	await shelve(transport, shelf, "acme/skills");
+	const cache = await mkdtemp(join(tmpdir(), "shelf-cache-"));
+	const local = {};
+	for (const dir of ["web/hero", "web/Hero"]) local[dir] = (await fetchSkill(transport, shelf, `acme/skills:${dir}`, { cache })).fetched[0].local;
+	for (const dir of ["web/hero", "web/Hero"]) assert.equal(await readFile(local[dir], "utf8"), files[`${dir}/SKILL.md`]);
+	assert.notEqual(local["web/hero"].toLowerCase(), local["web/Hero"].toLowerCase());
 });
 
 // The id that versions before folder ids got a "/" printed for a skill.
@@ -867,8 +885,8 @@ const formerId = (repo, skill, stored) => {
 	return `${repo.owner}/${repo.repo}:${twins > 1 ? skill.path : skill.name}`;
 };
 
-// Every shelf of one to three folders with these names and paths, next to a
-// second repository or not. "x;y" and "b;x" break the name rule.
+// Every shelf of one to three folders with these names and paths: alone, next
+// to a second repository, and next to a second record of the same one. "x;y" and "b;x" break the name rule.
 function* smallShelves() {
 	const NAMES = ["hero", "Hero", "a", "x;y"];
 	const PATHS = ["", "a", "hero", "Hero", "web/hero", "web/Hero", "b;x"];
@@ -880,6 +898,8 @@ function* smallShelves() {
 		if (!skills.length) continue;
 		yield shelfOf(repoOf("one", ...skills));
 		yield shelfOf(repoOf("one", ...skills), repoOf("two", entry("a")));
+		yield shelfOf(repoOf("one", ...skills), repoOf("One", entry("a"), entry("b", "a")));
+		yield shelfOf(repoOf("one", ...skills), { ...repoOf("One", entry("b")), commit: "main" });
 	}
 }
 
@@ -906,9 +926,10 @@ test("property: on every small shelf, each id leads to its own folder or is refu
 			if (msg === null) assert.deepEqual([findSkill(shelf, word).skill], fit, `${word} in ${say()}`);
 			else {
 				assert.ok(fit.length !== 1 || /is left out/.test(msg), `${word}: ${msg} in ${say()}`);
-				for (const id of listed(msg)) assert.ok(byId.has(id), `${word} names ${id} in ${say()}`);
+				const usable = printed.filter((x) => fit.includes(x.skill)).map((x) => x.id);
+				assert.deepEqual(listed(msg).sort(), usable.sort(), `${word}: ${msg} in ${say()}`);
 			}
 		}
 	}
-	assert.ok(shelves > 4000, String(shelves));
+	assert.ok(shelves > 8000, String(shelves));
 });

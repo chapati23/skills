@@ -19,6 +19,7 @@ import {
 	assertFullSha,
 	assertReachable,
 	createTransport,
+	gitBlobSha,
 	isFullSha,
 	isSha,
 	listTree,
@@ -149,18 +150,29 @@ const usableSkill = (s) => isPlainName(s?.name) && isPlainPath(s.path);
 // an older version or a hand edit that break the name rule; those are left
 // out here and stay in the file. Links are rebuilt from the checked names.
 // STORED keeps the full list, because a left-out entry still counts when an id
-// has to be unique; JSON output skips a symbol key.
+// has to be unique; JSON output skips a symbol key. Two records of one
+// repository, from a hand edit, share that list, and the first record of a
+// folder is the one in use.
 const STORED = Symbol("stored skills");
 export function usableShelf(shelf) {
+	const seen = new Set();
+	const first = (r) => (s) => {
+		const folder = `${repoId(r).toLowerCase()}:${s.path}`;
+		return !seen.has(folder) && seen.add(folder);
+	};
 	const repos = shelf.repos.filter(usableRepo).map((r) => ({
 		...r,
 		url: repoUrl(r),
 		ref: label(r.ref),
-		skills: r.skills.filter(usableSkill),
-		[STORED]: r.skills,
+		skills: r.skills.filter(usableSkill).filter(first(r)),
+		[STORED]: storedSkills(shelf, repoId(r)),
 	}));
 	return { ...shelf, repos };
 }
+
+const same = (value, word) => typeof value === "string" && value.toLowerCase() === word.toLowerCase();
+// Every stored entry of one repository, or of the whole shelf without an id.
+const storedSkills = (shelf, id) => shelf.repos.filter((r) => !id || same(repoId(r), id)).flatMap((r) => (Array.isArray(r?.skills) ? r.skills : []));
 
 // How many entries usableShelf leaves out; an unusable repository is one.
 function countLeftOut(shelf) {
@@ -171,7 +183,6 @@ const ENTRY_RULE = `${RULE}; a commit must be a full SHA`;
 const entryError = (what) => `${what} is left out, it holds unusual characters or a short commit: ${ENTRY_RULE}`;
 const foldersLeftOut = (n) => `left out ${n} skill folder(s): ${RULE}`;
 
-const same = (value, word) => typeof value === "string" && value.toLowerCase() === word.toLowerCase();
 // A short name can mean a skill's name or its folder.
 const fits = (s, word) => same(s?.name, word) || same(s?.path, word);
 
@@ -198,16 +209,13 @@ export function findSkill(shelf, id) {
 	const [rid, key] = text.includes(":") ? text.split(/:(.*)/s) : [null, text];
 	const folder = idFolder(key);
 	if (!isPlainPath(rid ?? "") || !isPlainPath(folder ?? key)) throw new ShelfError(nameError("that skill id"));
-	const named = (r) => !rid || same(repoId(r), rid);
-	const repos = usableShelf(shelf).repos.filter(named);
-	if (rid && repos.length > 1) throw new ShelfError(`the shelf file lists ${rid} more than once; delete one of the entries`);
+	const repos = usableShelf(shelf).repos.filter((r) => !rid || same(repoId(r), rid));
 	const matches = (s) => (folder === null ? fits(s, key) : same(s?.path, folder));
 	const hits = repos.flatMap((repo) => repo.skills.filter(matches).map((skill) => ({ repo, skill })));
 	// Folders can differ only in letter case; a full id names one exactly.
 	const exact = rid && folder !== null && hits.find((h) => h.skill.path === folder);
 	if (exact) return exact;
-	const stored = rid && repos.length ? repos.map((r) => r[STORED]) : shelf.repos.filter(named).map((r) => r?.skills);
-	const leftOut = stored.flatMap((skills) => (Array.isArray(skills) ? skills.filter(matches) : [])).length - hits.length;
+	const leftOut = storedSkills(shelf, rid).filter(matches).length - hits.length;
 	if (hits.length === 1 && !leftOut) return hits[0];
 	if (!hits.length) throw new ShelfError(leftOut ? entryError("the shelf entry for that skill") : `no shelved skill ${text}; run "search <words>" to find one`);
 	const ids = [...new Set(hits.map((h) => skillId(h.repo, h.skill)))];
@@ -447,7 +455,10 @@ export async function writeInCache(cache, relPath, buf) {
 export async function fetchSkill(transport, shelf, id, { files = [], cache } = {}) {
 	const { repo, skill } = findSkill(shelf, id);
 	const gh = { owner: repo.owner, repo: repo.repo };
-	const folder = `${repo.owner}-${repo.repo}@${repo.commit.slice(0, 12)}`;
+	// macOS and Windows merge folders that differ only in letter case, so each of
+	// those gets a cache folder of its own.
+	const merged = repo.skills.some((s) => s.path !== skill.path && same(s.path, skill.path));
+	const folder = `${repo.owner}-${repo.repo}@${repo.commit.slice(0, 12)}${merged ? `-${gitBlobSha(Buffer.from(skill.path)).slice(0, 12)}` : ""}`;
 	const wanted = [{ path: posix.join(skill.path, "SKILL.md"), sha: skill.blob }];
 	let tree = null;
 	let treeError = null;
