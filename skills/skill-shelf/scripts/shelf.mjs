@@ -600,8 +600,8 @@ function fmtSize(n) {
 const flagNote = (s) => (s.flags ? `  [${s.flags} vet flag(s) in SKILL.md]` : "");
 
 // Say how many shelf entries a command left out, and in which repositories,
-// because a skill entry and a repository entry need different repairs. With --json the note goes
-// to stderr, so stdout stays one JSON value.
+// because a skill entry and a repository entry need different repairs. With
+// --json the note goes to stderr, so stdout stays one JSON value.
 function noteLeftOut(ctx, shelf, opts) {
 	const n = countLeftOut(shelf);
 	if (!n) return;

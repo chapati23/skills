@@ -140,7 +140,8 @@ version or a hand edit. They cannot be fetched. The line names the repositories:
 
 - A number after the repository counts skill entries. Offer a re-pin (below);
   `--to` may name the commit that `shelf list --json` shows. The helper then
-  drops or renames those entries and prints what changed.
+  drops or renames those entries. Its `removed` count leaves out the dropped
+  entries whose folder name breaks the rule.
 - `whole repository` means that its commit or its `--only` folder is bad. Offer
   `shelf unshelve owner/repo`, which loses its hand edits and use counts. After
   a bad commit, shelve it again. A folder outside the rule cannot be shelved;
