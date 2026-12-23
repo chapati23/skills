@@ -16,6 +16,7 @@ import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	ShelfError,
+	assertFullSha,
 	assertReachable,
 	createTransport,
 	isSha,
@@ -25,7 +26,8 @@ import {
 	resolveCommit,
 	resolveTreePath,
 } from "./github.mjs";
-import { clean, entryFromSkill, rank } from "./index.mjs";
+import { entryFromSkill, rank } from "./index.mjs";
+import { RULE, isPlainName, isPlainPath, label, nameError } from "./names.mjs";
 import { isExecutable, isText, vet, visible } from "./vet.mjs";
 
 export const PROMOTE_AFTER = 3;
@@ -132,9 +134,33 @@ export async function mutateShelf(file, change) {
 }
 
 const repoId = (r) => `${r.owner}/${r.repo}`;
-const short = (sha) => sha.slice(0, 7);
+const repoUrl = (r) => `https://github.com/${repoId(r)}`;
+const short = (sha) => label(String(sha).slice(0, 7));
 // The user's local calendar day, so one evening's work counts as one day.
 const today = (now) => (now ?? new Date()).toLocaleDateString("en-CA");
+
+const usableRepo = (r) => isPlainPath(`${r?.owner}/${r?.repo}`) && isSha(r.commit) && isPlainPath(r.only ?? "") && Array.isArray(r.skills);
+const usableSkill = (s) => isPlainName(s?.name) && isPlainPath(s.path);
+
+// The shelf as commands may show and use it. The file can hold entries from
+// an older version or a hand edit that break the name rule; those are left
+// out here and stay in the file. Links are rebuilt from the checked names.
+export function usableShelf(shelf) {
+	const repos = shelf.repos.filter(usableRepo).map((r) => ({
+		...r,
+		url: repoUrl(r),
+		ref: label(r.ref),
+		skills: r.skills.filter(usableSkill),
+	}));
+	return { ...shelf, repos };
+}
+
+// How many entries usableShelf leaves out; an unusable repository is one.
+function countLeftOut(shelf) {
+	return shelf.repos.reduce((n, r) => n + (usableRepo(r) ? r.skills.filter((s) => !usableSkill(s)).length : 1), 0);
+}
+
+const foldersLeftOut = (n) => `left out ${n} skill folder(s): ${RULE}`;
 
 // owner/repo:name, or owner/repo:<folder path> when two folders of one
 // repository declare the same name.
@@ -144,8 +170,9 @@ export function skillId(repo, skill) {
 }
 
 function findRepo(shelf, id) {
-	const want = String(id ?? "").toLowerCase().replace(/\/$/, "");
-	const repo = shelf.repos.find((r) => repoId(r).toLowerCase() === want || r.url.toLowerCase() === want);
+	const want = String(id ?? "").toLowerCase().replace(/^https:\/\/github\.com\//, "").replace(/\/$/, "");
+	if (!isPlainPath(want)) throw new ShelfError(nameError("that repository name"));
+	const repo = shelf.repos.find((r) => repoId(r).toLowerCase() === want);
 	if (!repo) throw new ShelfError(`no shelved repository ${id}; run "list" to see the shelf`);
 	return repo;
 }
@@ -155,8 +182,9 @@ function findRepo(shelf, id) {
 export function findSkill(shelf, id) {
 	const text = String(id ?? "");
 	const [rid, key] = text.includes(":") ? text.split(/:(.*)/s) : [null, text];
+	if (!isPlainPath(rid ?? "") || !isPlainPath(key)) throw new ShelfError(nameError("that skill id"));
 	const want = key.toLowerCase();
-	const repos = shelf.repos.filter((r) => !rid || repoId(r).toLowerCase() === rid.toLowerCase());
+	const repos = usableShelf(shelf).repos.filter((r) => !rid || repoId(r).toLowerCase() === rid.toLowerCase());
 	// An id that search printed names exactly one skill; try that first.
 	const exact = [];
 	for (const r of repos) for (const s of r.skills) if (skillId(r, s).slice(repoId(r).length + 1).toLowerCase() === want) exact.push({ repo: r, skill: s });
@@ -166,6 +194,8 @@ export function findSkill(shelf, id) {
 		for (const s of r.skills) if (s.name.toLowerCase() === want || s.path.toLowerCase() === want) hits.push({ repo: r, skill: s });
 	}
 	if (hits.length === 1) return hits[0];
+	const unusable = () => shelf.repos.some((r) => r?.skills?.some?.((s) => [s?.name, s?.path].some((v) => String(v).toLowerCase() === want)));
+	if (!hits.length && unusable()) throw new ShelfError(nameError("the shelf entry for that skill"));
 	if (!hits.length) throw new ShelfError(`no shelved skill ${text}; run "search <words>" to find one`);
 	const ids = hits.map((h) => (h.skill.path.toLowerCase() === want ? `${repoId(h.repo)}:${h.skill.path}` : skillId(h.repo, h.skill)));
 	const unique = [...new Set(ids)];
@@ -186,10 +216,12 @@ async function mapLimit(items, limit, fn) {
 	return out;
 }
 
-// Paths are upstream text and appear in ids and output; a folder whose name
-// carries control or invisible characters is left off the shelf.
-const plainPath = (p) => clean(p) === p && !/[\u0000-\u001F\u007F-\u009F]/.test(p);
-const skillFiles = (tree) => tree.filter((e) => /(^|\/)SKILL\.md$/.test(e.path) && plainPath(e.path));
+// The SKILL.md files to index, and how many the name rule keeps off the shelf.
+function skillFiles(tree) {
+	const all = tree.filter((e) => /(^|\/)SKILL\.md$/.test(e.path));
+	const found = all.filter((e) => isPlainPath(e.path));
+	return { found, leftOut: all.length - found.length };
+}
 const shown = (p) => visible(p);
 
 // Index SKILL.md files. The vet scan runs here too, because search shows a
@@ -211,22 +243,25 @@ export async function shelve(transport, shelf, input, { why = "", only = "", now
 	if (existing) {
 		throw new ShelfError(`${repoId(existing)} is already shelved at ${short(existing.commit)}; use "refresh ${repoId(existing)}"`);
 	}
-	let folder = String(only ?? "").replace(/^\/+|\/+$/g, "");
+	let folder = String(only ?? "").split("/").filter(Boolean).join("/");
 	if (gh.treePath) {
 		const split = await resolveTreePath(transport, gh, gh.treePath);
 		gh.ref = split.ref;
 		folder ||= split.only;
 	}
+	if (!isPlainPath(folder)) throw new ShelfError(nameError("the folder to shelve"));
 	const head = await resolveCommit(transport, gh);
 	if (isSha(gh.ref)) await assertReachable(transport, gh, head.commit, head.track);
-	const found = skillFiles(await listTree(transport, gh, head.commit, folder));
-	if (!found.length) throw new ShelfError(`no SKILL.md files in ${gh.owner}/${gh.repo}${folder ? ` under ${folder}` : ""}`);
+	const { found, leftOut } = skillFiles(await listTree(transport, gh, head.commit, folder));
+	if (!found.length) {
+		throw new ShelfError(`no SKILL.md files to shelve in ${repoId(gh)}${folder ? ` under ${folder}` : ""}${leftOut ? `; ${foldersLeftOut(leftOut)}` : ""}`);
+	}
 	const skills = await indexSkills(transport, gh, head.commit, found);
 	skills.sort((a, b) => a.path.localeCompare(b.path));
 	const repo = {
 		owner: gh.owner,
 		repo: gh.repo,
-		url: `https://github.com/${gh.owner}/${gh.repo}`,
+		url: repoUrl(gh),
 		ref: head.track,
 		commit: head.commit,
 		commit_date: head.date,
@@ -234,6 +269,7 @@ export async function shelve(transport, shelf, input, { why = "", only = "", now
 		shelved_on: today(now),
 		pinned_on: today(now),
 		why,
+		...(leftOut ? { left_out: leftOut } : {}),
 		skills,
 	};
 	shelf.repos.push(repo);
@@ -248,7 +284,8 @@ export async function refresh(transport, shelf, id, { apply = false, to = null, 
 	if (apply && (!id || !to)) {
 		throw new ShelfError("--apply needs a repository and --to <commit> from the preview: refresh owner/repo --apply --to <commit>");
 	}
-	const repos = id ? [findRepo(shelf, id)] : shelf.repos;
+	const repos = id ? [findRepo(shelf, id)] : shelf.repos.filter(usableRepo);
+	if (!repos.every(usableRepo)) throw new ShelfError(nameError("the shelf entry for that repository"));
 	const reports = [];
 	for (const repo of repos) {
 		const gh = { owner: repo.owner, repo: repo.repo };
@@ -257,8 +294,9 @@ export async function refresh(transport, shelf, id, { apply = false, to = null, 
 		if (to) {
 			// Only a SHA names the commit the user reviewed; a branch name
 			// would pin whatever the branch points at now.
-			if (!isSha(to)) throw new ShelfError(`--to needs a commit SHA from the preview, not ${to}`);
+			if (!isSha(to)) throw new ShelfError(`--to needs a commit SHA from the preview, not ${label(to)}`);
 			const c = await transport.api(`repos/${repo.owner}/${repo.repo}/commits/${to}`);
+			assertFullSha(c.sha);
 			if (!c.sha.toLowerCase().startsWith(to.toLowerCase())) throw new ShelfError(`--to ${to} resolved to ${c.sha}; refusing`);
 			await assertReachable(transport, gh, c.sha, repo.ref);
 			target = c.sha;
@@ -271,11 +309,12 @@ export async function refresh(transport, shelf, id, { apply = false, to = null, 
 		const report = { repo: repoId(repo), from: repo.commit, to: target, added: [], removed: [], changed: [], applied: false };
 		reports.push(report);
 		if (target === repo.commit) continue;
-		report.compare = `${repo.url}/compare/${repo.commit.slice(0, 12)}...${target.slice(0, 12)}`;
+		report.compare = `${repoUrl(repo)}/compare/${repo.commit.slice(0, 12)}...${target.slice(0, 12)}`;
 		const nextTree = await listTree(transport, gh, target, repo.only);
 		const prevTree = await listTree(transport, gh, repo.commit, repo.only);
-		const found = skillFiles(nextTree);
-		const byDir = new Map(repo.skills.map((s) => [s.path, s]));
+		const { found, leftOut } = skillFiles(nextTree);
+		report.leftOut = leftOut;
+		const byDir = new Map(repo.skills.filter(usableSkill).map((s) => [s.path, s]));
 		const nextDirs = new Set();
 		const toIndex = [];
 		for (const e of found) {
@@ -306,6 +345,7 @@ export async function refresh(transport, shelf, id, { apply = false, to = null, 
 				return { ...neu, ...keep, uses: old.uses ?? 0, last_used: old.last_used };
 			})
 			.sort((a, b) => a.path.localeCompare(b.path));
+		repo.left_out = leftOut || undefined;
 		repo.commit = target;
 		repo.commit_date = targetDate;
 		repo.pinned_on = today(now);
@@ -324,10 +364,11 @@ function folderDigest(tree, dir) {
 		.join("\n");
 }
 
-// Normalise a file path given relative to the skill folder; refuse anything
-// that leaves the repository.
+// Normalise a file path given relative to the skill folder; refuse a name
+// outside the rule and anything that leaves the repository.
 export function resolveInRepo(skillDir, file) {
-	if (posix.isAbsolute(file) || /^[a-zA-Z]:/.test(file) || file.includes("\\")) throw new ShelfError(`not a relative path: ${file}`);
+	if (!file.split("/").filter(Boolean).every(isPlainName)) throw new ShelfError(nameError("that file path"));
+	if (posix.isAbsolute(file)) throw new ShelfError(`not a relative path: ${file}`);
 	const full = posix.normalize(posix.join(skillDir, file));
 	if (full === ".." || full.startsWith("../")) throw new ShelfError(`path leaves the repository: ${file}`);
 	return full;
@@ -424,12 +465,11 @@ export async function fetchSkill(transport, shelf, id, { files = [], cache } = {
 		fetched.push({ path: entry.path, local, bytes: buf.length, findings: vet(buf.toString("utf8"), { path: entry.path }) });
 	}
 	const prefix = skill.path ? `${skill.path}/` : "";
-	const siblings = tree
-		? tree
-				.filter((e) => e.path.startsWith(prefix) && e.path !== `${prefix}SKILL.md`)
-				.map((e) => ({ path: e.path.slice(prefix.length), size: e.size, executable: isExecutable(e.path) }))
+	const others = tree?.filter((e) => e.path.startsWith(prefix) && e.path !== `${prefix}SKILL.md`);
+	const siblings = others
+		? others.filter((e) => isPlainPath(e.path)).map((e) => ({ path: e.path.slice(prefix.length), size: e.size, executable: isExecutable(e.path) }))
 		: null;
-	return { repo, skill, fetched, siblings, treeError };
+	return { repo, skill, fetched, siblings, unlisted: others ? others.length - siblings.length : 0, treeError };
 }
 
 // Count a use at most once a day, so fetching a skill and then its reference
@@ -447,19 +487,15 @@ export function recordUse(shelf, owner, repoName, path, now) {
 }
 
 // The install command that promote prints. The parts come from the shelf,
-// which takes them from upstream, so each is checked to be a plain slug or
-// SHA before it goes into shell text.
+// which takes them from upstream, so each is checked against the name rule,
+// or to be a full SHA, before it goes into shell text.
 export function installCommand(repo, skill) {
-	const word = /^[A-Za-z0-9._][A-Za-z0-9._-]*$/;
-	// "" is a SKILL.md at the repository root.
-	const pathOk = skill.path === "" || skill.path.split("/").every((p) => word.test(p));
-	if (![repo.owner, repo.repo, skill.name].every((p) => word.test(p)) || !/^[0-9a-f]{40}$/.test(repo.commit) || !pathOk) {
-		throw new ShelfError(`no install command for ${repo.owner}/${repo.repo}:${shown(skill.name)}: a name holds unusual characters`);
-	}
+	if (!usableRepo({ ...repo, skills: [] }) || !usableSkill(skill)) throw new ShelfError(`no install command: ${nameError("a name or the commit")}`);
+	assertFullSha(repo.commit);
 	// The folder URL picks the shelved folder: a name alone installs the first
 	// folder that has it. `--skill` then keeps the CLI from taking a nested skill
 	// when it cannot load this one.
-	const url = `https://github.com/${repo.owner}/${repo.repo}/tree/${repo.commit}${skill.path ? `/${skill.path}` : ""}`;
+	const url = `${repoUrl(repo)}/tree/${repo.commit}${skill.path ? `/${skill.path}` : ""}`;
 	return `npx skills add ${url}${skill.name_from_folder ? "" : ` --skill ${skill.name}`}`;
 }
 
@@ -467,7 +503,7 @@ export function installCommand(repo, skill) {
 // domains on this shelf, so the runtime triggers it on those tasks.
 export function suggestDescription(shelf) {
 	const counts = new Map();
-	for (const r of shelf.repos)
+	for (const r of usableShelf(shelf).repos)
 		for (const s of r.skills) {
 			const group = s.path.split("/").slice(0, -1).filter((p) => !/^(skills?|agent-skills|\.agents|\.claude)$/i.test(p)).pop();
 			if (group) counts.set(group, (counts.get(group) ?? 0) + 1);
@@ -512,6 +548,8 @@ usage: node shelf.mjs <command> [args]
   path                    print the shelf file and cache locations
 
 <skill> is owner/repo:name, or a bare name when it is unique.
+Names from a repository may hold only letters, digits, ".", "_" and "-", and may
+not start with "-". Others are left out and counted.
 shelf: $SKILL_SHELF_FILE or ~/.skill-shelf/shelf.json
 cache: $SKILL_SHELF_CACHE or ~/.cache/skill-shelf`;
 
@@ -531,7 +569,7 @@ export function parseArgs(argv) {
 			opts[k] = true;
 			continue;
 		}
-		if (!VALUE_FLAGS.has(k)) throw new ShelfError(`unknown option --${k}; run with no arguments for help`);
+		if (!VALUE_FLAGS.has(k)) throw new ShelfError(`unknown option --${label(k)}; run with no arguments for help`);
 		const v = inline ?? argv[++i];
 		if (v === undefined) throw new ShelfError(`--${k} needs a value`);
 		if (k === "file") opts.file.push(v);
@@ -545,6 +583,15 @@ function fmtSize(n) {
 }
 
 const flagNote = (s) => (s.flags ? `  [${s.flags} vet flag(s) in SKILL.md]` : "");
+
+// Say how many shelf entries a command left out. With --json the note goes
+// to stderr, so stdout stays one JSON value.
+function noteLeftOut(ctx, shelf, opts) {
+	const n = countLeftOut(shelf);
+	if (n) (opts.json ? ctx.err : ctx.out)(`${n} shelf entry(s) left out: ${RULE}`);
+}
+
+const skillCount = (r) => `${r.skills.length} skills${r.left_out > 0 ? ` · ${Number(r.left_out)} left out` : ""}`;
 
 function groupCounts(repo) {
 	const groups = new Map();
@@ -566,8 +613,9 @@ async function runShelve(ctx, rest, opts) {
 		fresh.repos.push(repo);
 	});
 	const flagged = repo.skills.filter((s) => s.flags).length;
-	ctx.out(`shelved ${repoId(repo)} at ${short(repo.commit)} (tracking ${repo.ref}${repo.only ? `, folder ${repo.only}` : ""}): ${repo.skills.length} skills, none installed`);
+	ctx.out(`shelved ${repoId(repo)} at ${short(repo.commit)} (tracking ${label(repo.ref)}${repo.only ? `, folder ${repo.only}` : ""}): ${repo.skills.length} skills, none installed`);
 	ctx.out(`  ${groupCounts(repo)}`);
+	if (repo.left_out) ctx.out(`  ${foldersLeftOut(repo.left_out)}`);
 	if (flagged) ctx.out(`  ${flagged} skill(s) have vet flags; "show <skill>" marks them`);
 	ctx.out(`  shelf: ${ctx.file}`);
 	return 0;
@@ -585,7 +633,7 @@ async function runRefresh(ctx, rest, opts) {
 			// Merge into the current entry, so tag edits and uses made while
 			// this command ran survive: an unchanged skill keeps its current
 			// entry, a changed one keeps its current hand edits and uses.
-			const now = new Map(current.skills.map((s) => [s.path, s]));
+			const now = new Map(current.skills.filter(usableSkill).map((s) => [s.path, s]));
 			current.skills = updated.skills.map((s) => {
 				const c = now.get(s.path);
 				if (!c) return s;
@@ -593,7 +641,7 @@ async function runRefresh(ctx, rest, opts) {
 				const keep = c.curated ? { purpose: c.purpose, use_when: c.use_when, tags: c.tags, notes: c.notes, curated: true } : {};
 				return { ...s, ...keep, uses: c.uses ?? 0, last_used: c.last_used };
 			});
-			Object.assign(current, { commit: updated.commit, commit_date: updated.commit_date, pinned_on: updated.pinned_on });
+			Object.assign(current, { commit: updated.commit, commit_date: updated.commit_date, pinned_on: updated.pinned_on, left_out: updated.left_out });
 		});
 	}
 	for (const r of reports) {
@@ -607,8 +655,10 @@ async function runRefresh(ctx, rest, opts) {
 			for (const p of list.slice(0, 20)) ctx.out(`  ${label} ${p}`);
 			if (list.length > 20) ctx.out(`  ${label} … ${list.length - 20} more`);
 		}
+		if (r.leftOut) ctx.out(`  ${foldersLeftOut(r.leftOut)}`);
 		ctx.out(r.applied ? `  re-pinned at ${short(r.to)}` : `  not re-pinned; after review run: refresh ${r.repo} --apply --to ${r.to}`);
 	}
+	noteLeftOut(ctx, snapshot, opts);
 	return 0;
 }
 
@@ -635,6 +685,7 @@ async function runFetch(ctx, rest, opts) {
 		const code = res.siblings.filter((s) => s.executable);
 		if (docs.length) out(`  more  ${docs.slice(0, 12).map((s) => `${shown(s.path)} (${fmtSize(s.size)})`).join(", ")}${docs.length > 12 ? ", …" : ""}`);
 		if (code.length) out(`  code  ${code.length} script(s), not fetched or run: ${code.slice(0, 6).map((s) => shown(s.path)).join(", ")}${code.length > 6 ? ", …" : ""}`);
+		if (res.unlisted) out(`  left  ${res.unlisted} file(s) not listed: ${RULE}`);
 	} else out(`  more  file list unavailable: ${res.treeError}`);
 	out(`  used  on ${skill.uses ?? 0} day(s)${skill.last_used ? `, last ${skill.last_used}` : ""}${opts.peek ? "; a peek is not counted" : ""}`);
 	if (!opts.peek && (skill.uses ?? 0) >= PROMOTE_AFTER) {
@@ -643,9 +694,11 @@ async function runFetch(ctx, rest, opts) {
 	return 0;
 }
 
-function runSearch(ctx, shelf, rest, opts) {
+function runSearch(ctx, stored, rest, opts) {
 	const query = rest.join(" ");
 	if (!query) throw new ShelfError("search needs task words");
+	const shelf = usableShelf(stored);
+	noteLeftOut(ctx, stored, opts);
 	const all = shelf.repos.flatMap((r) => r.skills.map((s) => ({ ...s, _repo: r, _id: skillId(r, s) })));
 	const hits = rank(all, query, { limit: Number(opts.limit) || 8 });
 	if (opts.json) {
@@ -681,11 +734,13 @@ function runShow(ctx, shelf, rest, opts) {
 	return 0;
 }
 
-function runList(ctx, shelf, rest, opts) {
+function runList(ctx, stored, rest, opts) {
+	const shelf = usableShelf(stored);
+	noteLeftOut(ctx, stored, opts);
 	if (rest[0]) {
 		const repo = findRepo(shelf, rest[0]);
 		if (opts.json) return ctx.out(JSON.stringify(repo, null, 2)), 0;
-		ctx.out(`${repoId(repo)} @ ${short(repo.commit)} · ${repo.skills.length} skills`);
+		ctx.out(`${repoId(repo)} @ ${short(repo.commit)} · ${skillCount(repo)}`);
 		for (const s of repo.skills) ctx.out(`  ${skillId(repo, s).slice(repoId(repo).length + 1).padEnd(36)} ${s.purpose.slice(0, 90)}`);
 		return 0;
 	}
@@ -693,24 +748,24 @@ function runList(ctx, shelf, rest, opts) {
 		ctx.out(JSON.stringify(shelf.repos.map((r) => ({ id: repoId(r), commit: r.commit, skills: r.skills.length, why: r.why, shelved_on: r.shelved_on })), null, 2));
 		return 0;
 	}
-	if (!shelf.repos.length) {
+	if (!stored.repos.length) {
 		ctx.out(`the shelf is empty (${ctx.file}); add a repository with: shelve owner/repo --why "..."`);
 		return 0;
 	}
 	for (const r of shelf.repos) {
-		ctx.out(`${repoId(r)} @ ${short(r.commit)} · ${r.skills.length} skills · shelved ${r.shelved_on}${r.why ? ` · ${r.why}` : ""}`);
+		ctx.out(`${repoId(r)} @ ${short(r.commit)} · ${skillCount(r)} · shelved ${r.shelved_on}${r.why ? ` · ${r.why}` : ""}`);
 	}
 	return 0;
 }
 
-export async function main(argv, { env = process.env, transport = createTransport({ env }), out = console.log, now } = {}) {
+export async function main(argv, { env = process.env, transport = createTransport({ env }), out = console.log, err = console.error, now } = {}) {
 	const { pos, opts } = parseArgs(argv);
 	const [cmd, ...rest] = pos;
 	if (!cmd || opts.help || cmd === "help") {
 		out(HELP);
 		return 0;
 	}
-	const ctx = { env, transport, out, now, file: shelfPath(env) };
+	const ctx = { env, transport, out, err, now, file: shelfPath(env) };
 
 	switch (cmd) {
 		case "path":
@@ -765,7 +820,7 @@ export async function main(argv, { env = process.env, transport = createTranspor
 			out(suggestDescription(await loadShelf(ctx.file)));
 			return 0;
 		default:
-			throw new ShelfError(`unknown command ${cmd}; run with no arguments for help`);
+			throw new ShelfError(`unknown command ${label(cmd)}; run with no arguments for help`);
 	}
 }
 

@@ -1,0 +1,15 @@
+// The one rule for names that come from a repository or from the shelf file.
+// Ids, folders and file names go into commands, so a value is used, printed
+// or accepted only when every path segment passes; there is no quoting.
+
+export const RULE = 'a name may hold only letters, digits, ".", "_" and "-", and may not start with "-"';
+
+export const isPlainName = (s) => typeof s === "string" && /^[A-Za-z0-9._][A-Za-z0-9._-]*$/.test(s);
+
+// A path from the repository root. "" is the root itself.
+export const isPlainPath = (p) => p === "" || (typeof p === "string" && p.split("/").every((s) => isPlainName(s) && s !== "." && s !== ".."));
+
+// A value for a message: itself when plain, else a placeholder.
+export const label = (p) => (isPlainPath(p) ? p : "(a name with unusual characters)");
+
+export const nameError = (what) => `${what} holds unusual characters: ${RULE}`;
