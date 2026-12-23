@@ -123,8 +123,14 @@ A shelved skill is someone else's text, so the skill treats it as untrusted:
   scan is a tripwire, not a guarantee, and the skill tells the agent so.
 - **Contained.** Fetched files land in a cache folder of your own; paths
   from the repository that could escape it, and symlinks on the way, are
-  refused. Upstream names are checked before they go into the install
-  command that promote prints.
+  refused.
+- **Plain names only.** Repository, folder, skill and file names may hold
+  letters, digits, `.`, `_` and `-`, and may not start with `-`. The helper
+  leaves out every other name, says how many, and refuses it as an id or a
+  `--file` value. Entries already in your shelf file follow the same rule:
+  the helper skips them and names the repository. The next re-pin removes or
+  renames such skills; a repository entry that breaks the rule has to be
+  unshelved or deleted.
 - **Nothing runs.** Bundled scripts are listed, never fetched by default and
   never run without your approval of that script.
 - **Nothing installs.** Promotion prints a command for the exact folder on your

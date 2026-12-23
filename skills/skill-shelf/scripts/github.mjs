@@ -14,6 +14,7 @@
 
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
+import { isPlainRepo, label, nameError } from "./names.mjs";
 
 const TIMEOUT_MS = 20_000;
 
@@ -25,6 +26,12 @@ export class ShelfError extends Error {}
 // a ref may itself contain slashes ("feature/design"), so the split between
 // ref and folder is left to resolveTreePath, which asks GitHub.
 export function parseRepo(input) {
+	const gh = splitRepo(input);
+	if (!isPlainRepo(gh)) throw new ShelfError(nameError("the repository name"));
+	return gh;
+}
+
+function splitRepo(input) {
 	const text = String(input ?? "").trim();
 	let m = text.match(/^([\w.-]+)\/([\w.-]+?)(?:@([\w./-]+))?$/);
 	if (m && !text.includes("://")) {
@@ -38,15 +45,13 @@ export function parseRepo(input) {
 		try {
 			segs = m[3] ? m[3].split("/").filter(Boolean).map(decodeURIComponent) : null;
 		} catch {
-			throw new ShelfError(`not a valid GitHub URL: ${text}`);
+			throw new ShelfError("not a valid GitHub URL: it holds a malformed % escape");
 		}
 		// A /blob/ link names a file; the skill is the folder that holds it.
 		if (segs && /\/blob\//.test(text)) segs = segs.slice(0, -1);
 		return { owner: m[1], repo: m[2], ref: null, treePath: segs?.length ? segs : null };
 	}
-	throw new ShelfError(
-		`not a GitHub repository: ${text} (use owner/repo or https://github.com/owner/repo)`,
-	);
+	throw new ShelfError("not a GitHub repository: use owner/repo or https://github.com/owner/repo");
 }
 
 // The SHA-1 that git gives a blob with these bytes.
@@ -90,6 +95,8 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 	}
 
 	async function api(path) {
+		// For messages: percent-encoding keeps a few characters outside the name rule.
+		const said = path.replace(/[^\w./%?=-]/g, "_");
 		let apiSaid404 = false;
 		if (!down.has("api")) {
 			try {
@@ -103,7 +110,7 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 				// credentials, so a 404 without a token still tries gh, which
 				// carries its own login. With a token, a 404 is an answer.
 				// 422 is GitHub's answer for an unknown commit-ish.
-				if (err.status === 422 || (err.status === 404 && token)) throw notFound(path);
+				if (err.status === 422 || (err.status === 404 && token)) throw notFound(said);
 				if (err.status === 404) apiSaid404 = true;
 				else down.add("api");
 			}
@@ -112,14 +119,14 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 			try {
 				return await viaGh(path);
 			} catch (err) {
-				if (/HTTP (404|422)|Not Found|No commit found/.test(err.message)) throw notFound(path);
+				if (/HTTP (404|422)|Not Found|No commit found/.test(err.message)) throw notFound(said);
 				down.add("gh");
 			}
 		}
 		// gh is missing or logged out: the API's own 404 is the answer.
-		if (apiSaid404) throw notFound(path);
+		if (apiSaid404) throw notFound(said);
 		throw new ShelfError(
-			`cannot reach the GitHub API for ${path}; set GITHUB_TOKEN or install and log in to the GitHub CLI (gh)`,
+			`cannot reach the GitHub API for ${said}; set GITHUB_TOKEN or install and log in to the GitHub CLI (gh)`,
 		);
 	}
 
@@ -151,6 +158,13 @@ export function createTransport({ fetchImpl = globalThis.fetch, env = process.en
 // SHA too; pin such a branch by its URL instead.
 export const isSha = (ref) => /^[0-9a-f]{7,40}$/i.test(String(ref ?? ""));
 
+// A pin is a full SHA: it is printed in commands, and a shorter one can name
+// something else later.
+export const isFullSha = (sha) => typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha);
+export function assertFullSha(sha) {
+	if (!isFullSha(sha)) throw new ShelfError("not a full commit SHA; refusing it");
+}
+
 // Check that a commit is part of the tracked branch's history. GitHub serves
 // commits from any fork in a repository's network under the parent's name,
 // so a SHA alone does not prove the content is upstream's.
@@ -158,7 +172,7 @@ export async function assertReachable(transport, { owner, repo }, commit, track)
 	const cmp = await transport.api(`repos/${owner}/${repo}/compare/${commit}...${encodeURIComponent(track)}`);
 	if (cmp.status !== "ahead" && cmp.status !== "identical") {
 		throw new ShelfError(
-			`commit ${commit.slice(0, 7)} is not in the history of ${owner}/${repo} ${track} (compare status: ${cmp.status}); refusing to pin it`,
+			`commit ${commit.slice(0, 7)} is not in the history of ${owner}/${repo} ${label(track)} (compare status: ${cmp.status}); refusing to pin it`,
 		);
 	}
 }
@@ -170,6 +184,7 @@ export async function resolveCommit(transport, { owner, repo, ref }) {
 	let track = ref && !isSha(ref) ? ref : null;
 	if (!track) track = (await transport.api(`repos/${owner}/${repo}`)).default_branch;
 	const commit = await transport.api(`repos/${owner}/${repo}/commits/${encodeURIComponent(ref || track)}`);
+	assertFullSha(commit.sha);
 	return { commit: commit.sha, track, date: commit.commit?.committer?.date ?? null };
 }
 
@@ -214,7 +229,7 @@ export async function resolveTreePath(transport, { owner, repo }, segs) {
 			if (!(err instanceof ShelfError) || !/not found/.test(err.message)) throw err;
 		}
 	}
-	throw new ShelfError(`no branch, tag or commit in ${owner}/${repo} matches ${segs.join("/")}`);
+	throw new ShelfError(`no branch, tag or commit in ${owner}/${repo} matches ${label(segs.join("/"))}`);
 }
 
 // Read one file at a commit and refuse it unless it hashes to blobSha.

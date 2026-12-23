@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, symlink, utimes, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { ShelfError, createTransport, gitBlobSha, listTree, parseRepo, readVerified, resolveTreePath } from "./github.mjs";
+import { ShelfError, assertReachable, createTransport, gitBlobSha, listTree, parseRepo, readVerified, resolveTreePath } from "./github.mjs";
 import { entryFromSkill, parseFrontmatter, rank } from "./index.mjs";
 import {
 	fetchSkill,
@@ -191,7 +191,7 @@ test("fetch refuses paths outside the repository and unknown files", async () =>
 
 test("findSkill reports ambiguous bare names", () => {
 	const s = { name: "x", path: "x" };
-	const shelf = { repos: [{ owner: "a", repo: "r", skills: [s] }, { owner: "b", repo: "r", skills: [s] }] };
+	const shelf = { repos: [{ owner: "a", repo: "r", commit: C1, skills: [s] }, { owner: "b", repo: "r", commit: C1, skills: [s] }] };
 	assert.throws(() => findSkill(shelf, "x"), /ambiguous: a\/r:x, b\/r:x/);
 	assert.equal(findSkill(shelf, "b/r:x").repo.owner, "b");
 });
@@ -368,7 +368,7 @@ test("shelve vets SKILL.md at index time, so search can mark flagged skills", as
 test("two folders with one name get path ids that findSkill accepts", () => {
 	const a = { name: "hero", path: "web/hero" };
 	const b = { name: "hero", path: "3d/hero" };
-	const repo = { owner: "acme", repo: "skills", skills: [a, b] };
+	const repo = { owner: "acme", repo: "skills", commit: C1, skills: [a, b] };
 	const shelf = { repos: [repo] };
 	assert.equal(skillId(repo, a), "acme/skills:web/hero");
 	assert.equal(findSkill(shelf, "acme/skills:3d/hero").skill, b);
@@ -487,13 +487,7 @@ test("two skills with one name get install commands for their own folders", () =
 });
 
 test("promote prints no instructions for a folder it cannot install", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "shelf-cli-"));
-	const env = { SKILL_SHELF_FILE: join(dir, "shelf.json"), SKILL_SHELF_CACHE: join(dir, "cache") };
-	const { transport } = fakeRepo({ commits: { [C1]: { "skills/odd folder/SKILL.md": skillMd("odd", "Does a thing.") } } });
-	const lines = [];
-	const run = (...argv) => main(argv, { env, transport, out: (l) => lines.push(l) });
-	await run("shelve", "acme/skills");
-	lines.length = 0;
+	const { run, lines } = await cli({}, oldShelf(entry("skills/odd folder", "odd")));
 	await assert.rejects(run("promote", "odd"), /unusual characters/);
 	assert.deepEqual(lines, []);
 });
@@ -521,7 +515,7 @@ test("concurrent writes into a new cache folder both succeed", async () => {
 test("every id search prints resolves, also when a folder equals another skill's name", () => {
 	const a = { name: "hero", path: "hero" };
 	const b = { name: "hero", path: "web/hero" };
-	const repo = { owner: "acme", repo: "skills", skills: [a, b] };
+	const repo = { owner: "acme", repo: "skills", commit: C1, skills: [a, b] };
 	const shelf = { repos: [repo] };
 	assert.equal(findSkill(shelf, skillId(repo, a)).skill, a);
 	assert.equal(findSkill(shelf, skillId(repo, b)).skill, b);
@@ -587,4 +581,221 @@ test("two waiters on a stale lock never both run their edit at once", async () =
 	assert.equal(overlap, false);
 	const saved = JSON.parse(await readFile(file, "utf8"));
 	assert.deepEqual(saved.repos.map((r) => r.repo).sort(), ["one", "three", "two"]);
+});
+
+// Names outside the character rule. Inert text: nothing here reaches a shell.
+const ODD_NAMES = ["b$(printf x)", "b`printf x`", "b'c", 'b"c', "b;c", "b c", "-b"];
+
+// A CLI bound to a temporary shelf. `lines` holds everything it printed.
+async function cli(transport, shelf = null) {
+	const dir = await mkdtemp(join(tmpdir(), "shelf-names-"));
+	const env = { SKILL_SHELF_FILE: join(dir, "shelf.json"), SKILL_SHELF_CACHE: join(dir, "cache") };
+	if (shelf) await writeFile(env.SKILL_SHELF_FILE, JSON.stringify(shelf));
+	const lines = [];
+	const stdout = [];
+	const run = async (...argv) => {
+		lines.length = stdout.length = 0;
+		await main(argv, { env, transport, out: (l) => lines.push(l) && stdout.push(l), err: (l) => lines.push(l), now: new Date("2026-12-15") });
+		// The random folder name must not match a fixture name.
+		return lines.join("\n").replaceAll(dir, "<tmp>");
+	};
+	return { run, lines, stdout, saved: async () => JSON.parse(await readFile(env.SKILL_SHELF_FILE, "utf8")) };
+}
+
+const HERO = skillMd("hero", "Build a hero section.");
+const twins = (odd) => ({ "skills/a/SKILL.md": HERO, [`skills/${odd}/SKILL.md`]: HERO });
+const entry = (path, name = "hero") => ({ name, path, blob: gitBlobSha(Buffer.from(HERO)), purpose: "Build a hero section.", use_when: "", tags: ["hero"], uses: 0 });
+const oldShelf = (...skills) => ({
+	version: 1,
+	repos: [{ owner: "acme", repo: "skills", url: "https://github.com/acme/skills", ref: "main", commit: C1, shelved_on: "2026-12-15", pinned_on: "2026-12-15", why: "", skills }],
+});
+
+for (const odd of ODD_NAMES) {
+	test(`shelve leaves out a folder outside the name rule: ${JSON.stringify(odd)}`, async () => {
+		const { transport } = fakeRepo({ commits: { [C1]: twins(odd) } });
+		const { run, saved } = await cli(transport);
+		const out = await run("shelve", "acme/skills");
+		assert.ok(!out.includes(odd));
+		assert.match(out, /: 1 skills, none installed/);
+		assert.match(out, /left out 1 skill folder\(s\): .*letters, digits/);
+		assert.deepEqual((await saved()).repos[0].skills.map((s) => s.path), ["skills/a"]);
+		assert.match(await run("list"), /1 skills · 1 left out/);
+	});
+
+	test(`a shelf entry outside the name rule is counted, not printed: ${JSON.stringify(odd)}`, async () => {
+		const { transport } = fakeRepo({ commits: { [C1]: twins(odd) } });
+		const { run, stdout } = await cli(transport, oldShelf(entry("skills/a"), entry(`skills/${odd}`)));
+		for (const argv of [["search", "hero"], ["search", "hero", "--json"], ["list", "acme/skills"], ["list", "acme/skills", "--json"], ["list"]]) {
+			const out = await run(...argv);
+			assert.ok(!out.includes(odd) && !out.includes(JSON.stringify(odd).slice(1, -1)), argv.join(" "));
+			assert.match(out, /1 shelf entry\(s\) left out: .*letters, digits/, argv.join(" "));
+		}
+		assert.match(await run("search", "hero"), /acme\/skills:skills\/a\n/);
+		for (const argv of [["search", "hero", "--json"], ["list", "--json"]]) {
+			await run(...argv);
+			JSON.parse(stdout.join("\n"));
+		}
+	});
+
+	test(`fetch, show, tag and promote refuse an id outside the name rule: ${JSON.stringify(odd)}`, async () => {
+		const { transport, state } = fakeRepo({ commits: { [C1]: twins(odd) } });
+		const { run, lines } = await cli(transport, oldShelf(entry("skills/a"), entry(`skills/${odd}`)));
+		for (const cmd of ["fetch", "show", "tag", "promote"]) {
+			for (const id of [`acme/skills:skills/${odd}`, `skills/${odd}`]) {
+				await assert.rejects(run(cmd, id), (err) => err instanceof ShelfError && /unusual characters/.test(err.message) && !err.message.includes(odd), `${cmd} ${id}`);
+				assert.deepEqual(lines, []);
+			}
+		}
+		assert.deepEqual(state.calls, [], "refused before any request");
+		// The id that the other folder had before still works.
+		assert.match(await run("fetch", "acme/skills:skills/a"), /using shelved skill hero/);
+	});
+
+	test(`--file refuses a name outside the rule, and fetch does not list it: ${JSON.stringify(odd)}`, async () => {
+		const files = { ...twins("a"), "skills/a/ok.md": "ok\n", [`skills/a/${odd}.md`]: "odd\n", [`skills/a/${odd}.sh`]: "odd\n" };
+		const { transport } = fakeRepo({ commits: { [C1]: files } });
+		const { run } = await cli(transport, oldShelf(entry("skills/a")));
+		for (const f of [`${odd}.md`, `./${odd}.md`, `${odd}/../ok.md`]) {
+			await assert.rejects(run("fetch", "hero", "--file", f), (err) => err instanceof ShelfError && /unusual characters/.test(err.message) && !err.message.includes(odd), f);
+		}
+		const out = await run("fetch", "hero", "--file", "ok.md");
+		assert.ok(!out.includes(odd));
+		assert.match(out, /more {2}ok\.md/);
+		assert.match(out, /left {2}2 file\(s\) not listed: .*letters, digits/);
+	});
+}
+
+test("refresh counts folders outside the name rule and drops such entries on apply", async () => {
+	const odd = ODD_NAMES[0];
+	const next = { ...twins(odd), "skills/new/SKILL.md": skillMd("new", "New one."), "skills/n;w/SKILL.md": skillMd("nw", "Odd one.") };
+	const { transport } = fakeRepo({ head: C2, commits: { [C1]: twins(odd), [C2]: next } });
+	// The second entry has a plain folder and an odd name: apply indexes it anew.
+	const { run, saved } = await cli(transport, oldShelf(entry("skills/a", "x;y"), entry(`skills/${odd}`)));
+	const dry = await run("refresh");
+	assert.ok(!dry.includes(odd) && !dry.includes("n;w") && !dry.includes("x;y"));
+	assert.match(dry, /added 1 · changed 1 · removed 0/);
+	assert.match(dry, /left out 2 skill folder\(s\)/);
+	assert.match(dry, /2 shelf entry\(s\) left out/);
+	const applied = await run("refresh", "acme/skills", "--apply", "--to", C2);
+	assert.doesNotMatch(applied, /shelf entry\(s\) left out/);
+	const [repo] = (await saved()).repos;
+	assert.deepEqual(repo.skills.map((s) => [s.path, s.name]), [["skills/a", "hero"], ["skills/new", "new"]]);
+	assert.equal(repo.left_out, 2);
+});
+
+test("repository, branch and commit values from the shelf or GitHub follow the rule", async () => {
+	for (const bad of [{ repo: "s;x" }, { owner: "-acme" }, { commit: "main;x" }, { commit: C1.slice(0, 12) }, { owner: "acme/team" }, { only: "a;b" }]) {
+		const shelf = oldShelf(entry("skills/a"));
+		Object.assign(shelf.repos[0], bad);
+		const { transport, state } = fakeRepo();
+		const { run } = await cli(transport, shelf);
+		for (const argv of [["list"], ["search", "hero"], ["refresh"], ["list", "--json"]]) {
+			const out = await run(...argv);
+			assert.ok(!out.includes(Object.values(bad)[0]), `${argv} ${JSON.stringify(bad)}`);
+			assert.match(out, /1 shelf entry\(s\) left out/);
+		}
+		await assert.rejects(run("fetch", "hero"), /unusual characters/);
+		assert.deepEqual(state.calls, []);
+	}
+	// A wrong qualifier on a valid shelf is an ordinary miss.
+	const { run: valid } = await cli({}, oldShelf(entry("skills/a")));
+	await assert.rejects(valid("fetch", "other/repo:hero"), /no shelved skill other\/repo:hero/);
+	// A stored link is not used: links are built from the checked owner and repo.
+	const linked = oldShelf(entry("skills/a"));
+	linked.repos[0].url = "https://example.com/;x";
+	const { run: show } = await cli({}, linked);
+	assert.ok(!(await show("show", "hero")).includes(";x"));
+	assert.ok(!(await show("list", "acme/skills", "--json")).includes(";x"));
+
+	for (const name of ["acme/-skills", "https://github.com/acme/-skills", "acme/.."]) assert.throws(() => parseRepo(name), /unusual characters/, name);
+	const { transport } = fakeRepo();
+	const api = (over) => ({ ...transport, api: async (p) => over(p) ?? transport.api(p) });
+	const branch = api((p) => (p === "repos/acme/skills" ? { default_branch: "b;x" } : p.endsWith("/commits/b%3Bx") ? { sha: C1 } : null));
+	const { run } = await cli(branch);
+	assert.ok(!(await run("shelve", "acme/skills")).includes("b;x"));
+	assert.ok(!(await run("list", "acme/skills", "--json")).includes("b;x"));
+	await assert.rejects(shelve(api((p) => (p.includes("/commits/") ? { sha: "1;x" } : null)), emptyShelf(), "acme/skills"), /not a full commit SHA/);
+	await assert.rejects(shelve(transport, emptyShelf(), "acme/skills", { only: "a;b" }), /unusual characters/);
+});
+
+test("re-pinning at the same commit cleans old entries and keeps hand edits", async () => {
+	const { transport } = fakeRepo({ commits: { [C1]: twins("b") } });
+	const renamed = { ...entry("skills/a", "x;y"), purpose: "My words", curated: true, uses: 2 };
+	const { run, saved } = await cli(transport, oldShelf(renamed, entry("skills/b"), entry("skills/gone;x"), null));
+	assert.match(await run("list"), /3 shelf entry\(s\) left out/);
+	const out = await run("refresh", "acme/skills", "--apply", "--to", C1);
+	assert.match(out, /already pinned at 1111111; checked its shelf entries again\n {2}added 0 · changed 1 · removed 0\n/);
+	const { skills } = (await saved()).repos[0];
+	assert.deepEqual(skills.map((s) => [s.path, s.name, s.purpose, s.uses]), [["skills/a", "hero", "My words", 2], ["skills/b", "hero", "Build a hero section.", 0]]);
+	assert.doesNotMatch(await run("list"), /left out/);
+});
+
+test("an older shelf keeps working when its folder has extra slashes or a neighbour is broken", async () => {
+	const { transport } = fakeRepo({ commits: { [C1]: twins("b") } });
+	const shelf = oldShelf({ ...entry("skills/a"), name: "x;y" }, null, entry("skills/a"));
+	shelf.repos[0].only = "skills//a";
+	shelf.repos.push(null, { ...shelf.repos[0], owner: undefined });
+	const { run, saved } = await cli(transport, shelf);
+	const list = await run("list");
+	assert.match(list, /4 shelf entry\(s\) left out/);
+	assert.ok(!list.includes("undefined"));
+	assert.match(await run("fetch", "hero"), /using shelved skill hero/);
+	assert.deepEqual((await saved()).repos[0].skills.map((s) => s?.uses), [0, undefined, 1]);
+	assert.match(await run("refresh", "acme/skills"), /up to date/);
+});
+
+test("each command checks the shelf entry and GitHub's commit itself", async () => {
+	const { transport, state } = fakeRepo({ head: C2 });
+	const bad = oldShelf(entry("skills/a"));
+	bad.repos[0].commit = "main;x";
+	const { run } = await cli(transport, bad);
+	await assert.rejects(run("refresh", "acme/skills"), (err) => /full SHA/.test(err.message) && !err.message.includes("main;x"));
+	assert.deepEqual(state.calls, []);
+	await assert.rejects(run("list", "acme/skills"), /full SHA/);
+	await assert.rejects(run("shelve", "acme/skills"), /run "unshelve acme\/skills"/);
+	const shown = await cli({}, oldShelf({ ...entry("skills/a"), id: "x;y", repo: "x;y", commit: "x;y" }));
+	assert.ok(!(await shown.run("show", "hero", "--json")).includes("x;y"));
+	const mixed = oldShelf(entry("skills/a"));
+	mixed.repos.push({ ...mixed.repos[0], repo: "beta", skills: [entry("skills/b;x")] }, { ...mixed.repos[0], repo: "gamma", commit: "main" });
+	const several = await cli({}, mixed);
+	assert.match(await several.run("list"), /2 shelf entry\(s\) left out: .* In: acme\/beta \(1\), acme\/gamma \(whole repository\)/);
+	assert.doesNotMatch(await several.run("list", "acme/skills"), /left out/);
+	const quiet = (err) => err instanceof ShelfError && !err.message.includes(";x");
+	await assert.rejects(run("nope;x"), quiet);
+	const missing = createTransport({ fetchImpl: async () => ({ ok: false, status: 404 }), env: { GITHUB_TOKEN: "t" } });
+	await assert.rejects(missing.api("repos/a/b/commits/x'(y)"), (err) => /commits\/x__y_$/.test(err.message));
+	await assert.rejects(refresh(transport, oldShelf(entry("skills/a")), "acme/skills", { to: "main;x" }), quiet);
+	await assert.rejects(resolveTreePath({ api: async () => { throw new ShelfError("not found"); } }, { owner: "a", repo: "b" }, ["main;x"]), quiet);
+	await assert.rejects(assertReachable({ api: async () => ({ status: "diverged" }) }, { owner: "a", repo: "b" }, C1, "main;x"), quiet);
+	await assert.rejects(run("list", "a/b;x"), (err) => /unusual characters/.test(err.message) && !err.message.includes("b;x"));
+	assert.throws(() => installCommand({ owner: "acme", repo: "skills", commit: C1.slice(0, 12) }, { name: "x", path: "x" }), /full SHA/);
+	for (const name of [".", ".."]) assert.throws(() => installCommand({ owner: "acme", repo: "skills", commit: C1 }, { name, path: "x" }), /unusual characters/);
+	const odd = { ...transport, api: async (p) => (p.endsWith(`/commits/${C2}`) ? { sha: `${C2};x` } : transport.api(p)) };
+	await assert.rejects(refresh(odd, oldShelf(entry("skills/a")), "acme/skills", { apply: true, to: C2 }), /not a full commit SHA/);
+	const groups = oldShelf(entry("skills/web/a"), entry("skills/od;d/b"));
+	assert.doesNotMatch(suggestDescription(groups), /od d/);
+});
+
+test("an id keeps its folder when a neighbour is left out", () => {
+	const skills = [["landing", "hero"], ["old landing", "hero"], ["hero", "preview"], ["old preview", "preview"]].map(([path, name]) => entry(path, name));
+	assert.equal(findSkill(oldShelf(...skills), "acme/skills:hero").skill.path, "hero");
+	assert.equal(findSkill(oldShelf(...skills), "acme/skills:landing").skill.path, "landing");
+});
+
+test("a repository with no usable folder is not shelved, and the reason is given", async () => {
+	const { transport } = fakeRepo({ commits: { [C1]: { "skills/a;b/SKILL.md": skillMd("ab", "Does a thing.") } } });
+	await assert.rejects(shelve(transport, emptyShelf(), "acme/skills"), (err) => /left out 1 skill folder/.test(err.message) && !err.message.includes("a;b"));
+});
+
+test("plain names with dots, underscores, capitals and inner hyphens stay usable", async () => {
+	const files = { ".agents/skills/My_skill-2.0/SKILL.md": skillMd("hero", "One hero."), "_drafts/hero/SKILL.md": skillMd("hero", "Two hero."), "SKILL.md": skillMd("root", "Root hero.") };
+	const { transport } = fakeRepo({ commits: { [C1]: files } });
+	const { run, saved } = await cli(transport);
+	assert.doesNotMatch(await run("shelve", "acme/skills"), /left out/);
+	const ids = JSON.parse(await run("search", "hero", "--json")).map((h) => h.id);
+	assert.deepEqual(ids.sort(), ["acme/skills:.agents/skills/My_skill-2.0", "acme/skills:_drafts/hero", "acme/skills:root"]);
+	for (const id of ids) assert.match(await run("fetch", id), /using shelved skill/);
+	assert.match(await run("tag", ids[0], "--purpose", "My words"), /^updated /);
+	assert.equal((await saved()).repos[0].skills.filter((s) => s.purpose === "My words").length, 1);
+	assert.match(await run("unshelve", "https://github.com/acme/skills/"), /^unshelved acme\/skills \(3 skills\)/);
 });
