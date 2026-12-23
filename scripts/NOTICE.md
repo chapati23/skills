@@ -7,7 +7,7 @@ These files are copied unchanged from `mento-protocol/agents`, commit `fcc71854e
 - `scripts/check-shell-size.mjs`, `scripts/shell-size-baseline.txt` and `scripts/tests/check-shell-size/`
 - `.shellcheckrc`
 
-These files are copied unchanged from the same repository, commit `3220f1d83dd31ceef6523fad9a4ff6e6010b2ddf`:
+These files are copied unchanged from the same repository, commit `acc49ba9f18ce042dfdb102e8767e29db39201d6`:
 
 - `scripts/check_malicious_skills.py` and `scripts/tests/check-malicious-skills/`
 
