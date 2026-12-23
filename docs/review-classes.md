@@ -4,6 +4,10 @@ The finding-class catalogue of this repository. Every `(class: <slug>)` tag in `
 
 ## Classes
 
+- `case-insensitive-path-merge`: Paths that differ only in letter case are treated as separate, but a case-insensitive file system merges them, so the result holds content that was not expected. First seen 2026-12-22.
 - `hand-parser-misreads-valid-syntax`: A hand-written parser of a formal language or file syntax (YAML, shell, gitignore, CODEOWNERS, Markdown) misreads valid input, so the input is mis-measured, mistyped or rejected. First seen 2026-12-15.
 - `overbroad-string-match`: A regex, substring or pattern match is unanchored, greedy or position-insensitive and matches more than intended. First seen 2026-12-15.
+- `review-listing-omits-files`: A listing that a reviewer relies on leaves out items that a later step copies or runs, so unread content passes the review. First seen 2026-12-22.
+- `reviewed-state-not-pinned`: The step after a review is not bound to the exact version, folder and name that was reviewed, so it can use something else. First seen 2026-12-15. Aliases: `install-target-not-verified`, `toctou-approval-binding`.
 - `unbounded-input-cost`: Work on input from outside the program (a regular expression, a scan or a loop) has no bound on time or size, so a crafted or large input stalls it. First seen 2026-12-15. Aliases: `regex-quadratic-backtracking`, `unbounded-work-on-untrusted-input`.
+- `untrusted-name-in-shell-command`: A name from an untrusted source is placed in a shell command without a character check, so a crafted name changes what runs. First seen 2026-12-15. Aliases: `shell-injection-from-data`.
