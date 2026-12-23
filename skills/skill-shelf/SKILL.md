@@ -28,12 +28,18 @@ full usage. The shelf file is `$SKILL_SHELF_FILE`, or
 `~/.skill-shelf/shelf.json` when that variable is unset; `shelf path` prints
 both the shelf file and the fetch cache.
 
-`<skill>` is the id that `search` prints: `owner/repo:name`, or
-`owner/repo:<folder>` when two folders of one repository share a name. A bare
-name works when it is unique on the shelf.
+`<skill>` is the id that `search` and `list owner/repo` print: `owner/repo:name`,
+or `owner/repo:<folder>` when the name also fits another skill in that
+repository. A folder in an id always holds a `/`: `web/hero`, `./hero` for a
+top-level folder, `./` for the repository root. A bare name works when it fits
+exactly one skill on the whole shelf, by name or by folder; entries that were
+left out count too. When a name or an older id is refused as `ambiguous`, choose
+from the ids in the message by repository and purpose (`shelf show <id>`), or
+ask the user; do not take the first one.
 
 One character rule covers every repository, folder, skill and file name: letters,
-digits, `.`, `_` and `-` only, with no leading `-` in any part of a path. The
+digits, `.`, `_` and `-` only, with no leading `-` in any part of a path (the
+`./` that starts a folder id is the one exception). The
 helper leaves other names out, says how many, and refuses them as `<skill>` or
 `--file`. When you type a name from any other place, such as a `SKILL.md` or a
 GitHub page, check it against this rule first, also when you quote it.

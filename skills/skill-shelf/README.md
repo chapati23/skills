@@ -131,6 +131,11 @@ A shelved skill is someone else's text, so the skill treats it as untrusted:
   the helper skips them and names the repository. The next re-pin removes or
   renames such skills; a repository entry that breaks the rule has to be
   unshelved or deleted.
+- **One id, one skill.** An id is `owner/repo:name`, or `owner/repo:<folder>`
+  when the name also fits another skill in that repository. A folder always
+  holds a `/` (`web/hero`, `./hero`, or `./` for the root), which no name can.
+  A name that fits two skills, by name or by folder, is refused with the ids
+  that work. This includes an id you saved from an older version.
 - **Nothing runs.** Bundled scripts are listed, never fetched by default and
   never run without your approval of that script.
 - **Nothing installs.** Promotion prints a command for the exact folder on your

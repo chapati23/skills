@@ -28,7 +28,7 @@ import {
 	resolveTreePath,
 } from "./github.mjs";
 import { entryFromSkill, rank } from "./index.mjs";
-import { RULE, isPlainName, isPlainPath, isPlainRepo, label, nameError } from "./names.mjs";
+import { RULE, folderId, idFolder, isPlainName, isPlainPath, isPlainRepo, label, nameError } from "./names.mjs";
 import { isExecutable, isText, vet, visible } from "./vet.mjs";
 
 export const PROMOTE_AFTER = 3;
@@ -148,8 +148,8 @@ const usableSkill = (s) => isPlainName(s?.name) && isPlainPath(s.path);
 // The shelf as commands may show and use it. The file can hold entries from
 // an older version or a hand edit that break the name rule; those are left
 // out here and stay in the file. Links are rebuilt from the checked names.
-// STORED keeps the full list, so that an id still means the folder it meant
-// before an entry was left out; JSON output skips a symbol key.
+// STORED keeps the full list, because a left-out entry still counts when an id
+// has to be unique; JSON output skips a symbol key.
 const STORED = Symbol("stored skills");
 export function usableShelf(shelf) {
 	const repos = shelf.repos.filter(usableRepo).map((r) => ({
@@ -171,11 +171,15 @@ const ENTRY_RULE = `${RULE}; a commit must be a full SHA`;
 const entryError = (what) => `${what} is left out, it holds unusual characters or a short commit: ${ENTRY_RULE}`;
 const foldersLeftOut = (n) => `left out ${n} skill folder(s): ${RULE}`;
 
-// owner/repo:name, or owner/repo:<folder path> when two folders of one
-// repository declare the same name.
+const same = (value, word) => typeof value === "string" && value.toLowerCase() === word.toLowerCase();
+// A short name can mean a skill's name or its folder.
+const fits = (s, word) => same(s?.name, word) || same(s?.path, word);
+
+// The id to print: owner/repo:name when the name fits only this skill in its
+// repository, else owner/repo:<folder>. findSkill leads it back to its folder.
 export function skillId(repo, skill) {
-	const twins = (repo[STORED] ?? repo.skills).filter((s) => String(s?.name).toLowerCase() === skill.name.toLowerCase()).length;
-	return `${repoId(repo)}:${twins > 1 ? skill.path : skill.name}`;
+	const alone = (repo[STORED] ?? repo.skills).filter((s) => fits(s, skill.name)).length < 2;
+	return `${repoId(repo)}:${alone ? skill.name : folderId(skill.path)}`;
 }
 
 function findRepo(shelf, id) {
@@ -186,33 +190,28 @@ function findRepo(shelf, id) {
 	return repo;
 }
 
-// Accept owner/repo:name, owner/repo:<folder path>, or a bare name or path
-// that is unique on the shelf.
+// Accept an id that skillId gives, or a name or folder that fits exactly one
+// skill: in the repository when the id names one, else on the whole shelf.
+// Left-out entries count too, so a name never moves on to the next skill.
 export function findSkill(shelf, id) {
 	const text = String(id ?? "");
 	const [rid, key] = text.includes(":") ? text.split(/:(.*)/s) : [null, text];
-	if (!isPlainPath(rid ?? "") || !isPlainPath(key)) throw new ShelfError(nameError("that skill id"));
-	const want = key.toLowerCase();
-	const repos = usableShelf(shelf).repos.filter((r) => !rid || repoId(r).toLowerCase() === rid.toLowerCase());
-	// An id that search printed names exactly one skill; try that first.
-	const exact = [];
-	for (const r of repos) for (const s of r.skills) if (skillId(r, s).slice(repoId(r).length + 1).toLowerCase() === want) exact.push({ repo: r, skill: s });
-	if (exact.length === 1) return exact[0];
-	const hits = [];
-	for (const r of repos) {
-		for (const s of r.skills) if (s.name.toLowerCase() === want || s.path.toLowerCase() === want) hits.push({ repo: r, skill: s });
-	}
-	if (hits.length === 1) return hits[0];
-	const leftOut = (r, s) => (!rid || repoId(r).toLowerCase() === rid.toLowerCase()) && !(usableRepo(r) && usableSkill(s));
-	const matches = (s) => [s?.name, s?.path].some((v) => String(v).toLowerCase() === want);
-	if (!hits.length && shelf.repos.some((r) => r?.skills?.some?.((s) => matches(s) && leftOut(r, s)))) {
-		throw new ShelfError(entryError("the shelf entry for that skill"));
-	}
-	if (!hits.length) throw new ShelfError(`no shelved skill ${text}; run "search <words>" to find one`);
-	const ids = hits.map((h) => (h.skill.path.toLowerCase() === want ? `${repoId(h.repo)}:${h.skill.path}` : skillId(h.repo, h.skill)));
-	const unique = [...new Set(ids)];
-	const listed = unique.length === hits.length ? unique : hits.map((h) => `${repoId(h.repo)}:${h.skill.path}`);
-	throw new ShelfError(`${text} is ambiguous: ${listed.join(", ")}`);
+	const folder = idFolder(key);
+	if (!isPlainPath(rid ?? "") || !isPlainPath(folder ?? key)) throw new ShelfError(nameError("that skill id"));
+	const named = (r) => !rid || same(repoId(r), rid);
+	const repos = usableShelf(shelf).repos.filter(named);
+	if (rid && repos.length > 1) throw new ShelfError(`the shelf file lists ${rid} more than once; delete one of the entries`);
+	const matches = (s) => (folder === null ? fits(s, key) : same(s?.path, folder));
+	const hits = repos.flatMap((repo) => repo.skills.filter(matches).map((skill) => ({ repo, skill })));
+	// Folders can differ only in letter case; a full id names one exactly.
+	const exact = rid && folder !== null && hits.find((h) => h.skill.path === folder);
+	if (exact) return exact;
+	const stored = rid && repos.length ? repos.map((r) => r[STORED]) : shelf.repos.filter(named).map((r) => r?.skills);
+	const leftOut = stored.flatMap((skills) => (Array.isArray(skills) ? skills.filter(matches) : [])).length - hits.length;
+	if (hits.length === 1 && !leftOut) return hits[0];
+	if (!hits.length) throw new ShelfError(leftOut ? entryError("the shelf entry for that skill") : `no shelved skill ${text}; run "search <words>" to find one`);
+	const ids = [...new Set(hits.map((h) => skillId(h.repo, h.skill)))];
+	throw new ShelfError(`${text} is ambiguous: ${ids.join(", ")}${leftOut ? `, and ${leftOut} left-out entr${leftOut > 1 ? "ies" : "y"}` : ""}`);
 }
 
 async function mapLimit(items, limit, fn) {
@@ -562,7 +561,10 @@ usage: node shelf.mjs <command> [args]
   describe                suggest a description line that names your shelf's domains
   path                    print the shelf file and cache locations
 
-<skill> is owner/repo:name, or a bare name when it is unique.
+<skill> is the id that search and list print: owner/repo:name, or
+owner/repo:<folder> when the name fits two skills. A folder holds a "/":
+web/hero, ./hero at the top, ./ for the root. A bare name works when it fits
+exactly one skill on the shelf, by name or by folder.
 Names from a repository may hold only letters, digits, ".", "_" and "-", and may
 not start with "-". Others are left out and counted.
 shelf: $SKILL_SHELF_FILE or ~/.skill-shelf/shelf.json
@@ -762,7 +764,7 @@ function runList(ctx, stored, rest, opts) {
 		const repo = findRepo(shelf, rest[0]);
 		if (opts.json) return ctx.out(JSON.stringify(repo, null, 2)), 0;
 		ctx.out(`${repoId(repo)} @ ${short(repo.commit)} · ${skillCount(repo)}`);
-		for (const s of repo.skills) ctx.out(`  ${skillId(repo, s).slice(repoId(repo).length + 1).padEnd(36)} ${s.purpose.slice(0, 90)}`);
+		for (const s of repo.skills) ctx.out(`  ${skillId(repo, s).padEnd(48)} ${s.purpose.slice(0, 90)}`);
 		return 0;
 	}
 	if (opts.json) {

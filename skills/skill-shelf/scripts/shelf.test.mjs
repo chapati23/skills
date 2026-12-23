@@ -21,6 +21,7 @@ import {
 	shelve,
 	skillId,
 	suggestDescription,
+	usableShelf,
 	writeInCache,
 } from "./shelf.mjs";
 import { isText, vet } from "./vet.mjs";
@@ -739,7 +740,9 @@ test("an older shelf keeps working when its folder has extra slashes or a neighb
 	const list = await run("list");
 	assert.match(list, /4 shelf entry\(s\) left out/);
 	assert.ok(!list.includes("undefined"));
-	assert.match(await run("fetch", "hero"), /using shelved skill hero/);
+	// The broken repository entry holds a "hero" too, so the short name is refused.
+	await assert.rejects(run("fetch", "hero"), /ambiguous: acme\/skills:hero, and 1 left-out entry$/);
+	assert.match(await run("fetch", "acme/skills:hero"), /using shelved skill hero/);
 	assert.deepEqual((await saved()).repos[0].skills.map((s) => s?.uses), [0, undefined, 1]);
 	assert.match(await run("refresh", "acme/skills"), /up to date/);
 });
@@ -778,7 +781,9 @@ test("each command checks the shelf entry and GitHub's commit itself", async () 
 
 test("an id keeps its folder when a neighbour is left out", () => {
 	const skills = [["landing", "hero"], ["old landing", "hero"], ["hero", "preview"], ["old preview", "preview"]].map(([path, name]) => entry(path, name));
-	assert.equal(findSkill(oldShelf(...skills), "acme/skills:hero").skill.path, "hero");
+	// Two skills fit "hero", one of them by its folder, so the old id is refused.
+	assert.throws(() => findSkill(oldShelf(...skills), "acme/skills:hero"), /ambiguous: acme\/skills:\.\/landing, acme\/skills:\.\/hero, and 1 left-out entry$/);
+	assert.equal(findSkill(oldShelf(...skills), "acme/skills:./hero").skill.path, "hero");
 	assert.equal(findSkill(oldShelf(...skills), "acme/skills:landing").skill.path, "landing");
 });
 
@@ -798,4 +803,112 @@ test("plain names with dots, underscores, capitals and inner hyphens stay usable
 	assert.match(await run("tag", ids[0], "--purpose", "My words"), /^updated /);
 	assert.equal((await saved()).repos[0].skills.filter((s) => s.purpose === "My words").length, 1);
 	assert.match(await run("unshelve", "https://github.com/acme/skills/"), /^unshelved acme\/skills \(3 skills\)/);
+});
+
+// ---------- ids ----------
+
+const repoOf = (repo, ...skills) => ({ ...oldShelf(...skills).repos[0], repo, skills });
+const shelfOf = (...repos) => ({ version: 1, repos });
+const idsOf = (shelf) => usableShelf(shelf).repos.flatMap((repo) => repo.skills.map((skill) => ({ repo, skill, id: skillId(repo, skill) })));
+const refusal = (shelf, id) => {
+	try {
+		findSkill(shelf, id);
+	} catch (err) {
+		assert.ok(err instanceof ShelfError, err.stack);
+		return err.message;
+	}
+	return null;
+};
+
+test("a skill name that is another skill's folder gives two different ids", async () => {
+	const shelf = shelfOf(repoOf("skills", entry("a", "hero"), entry("hero", "tool"), entry("b", "tool")));
+	const { run } = await cli({}, shelf);
+	const ids = JSON.parse(await run("search", "hero", "--json")).map((h) => h.id);
+	assert.deepEqual(ids.sort(), ["acme/skills:./a", "acme/skills:./b", "acme/skills:./hero"]);
+	for (const id of ids) assert.equal(`acme/skills:./${findSkill(shelf, id).skill.path}`, id);
+	const list = (await run("list", "acme/skills")).split("\n").slice(1).map((l) => l.trim().split(" ")[0]);
+	assert.deepEqual(list.sort(), ids);
+	assert.match(refusal(shelf, "acme/skills:hero"), /ambiguous: acme\/skills:\.\/a, acme\/skills:\.\/hero$/);
+});
+
+test("a short name that fits one skill by name and another by folder is refused", () => {
+	const shelf = shelfOf(repoOf("skills", entry("hero", "preview"), entry("design", "hero")));
+	for (const id of ["hero", "acme/skills:hero"]) assert.match(refusal(shelf, id), /ambiguous: acme\/skills:preview, acme\/skills:\.\/design$/);
+	assert.equal(findSkill(shelf, "preview").skill.path, "hero");
+});
+
+test("a short name counts every skill on the shelf, also twins in one repository", () => {
+	const shelf = shelfOf(repoOf("one", entry("a"), entry("b")), repoOf("two", entry("c")));
+	assert.match(refusal(shelf, "hero"), /ambiguous: acme\/one:\.\/a, acme\/one:\.\/b, acme\/two:hero$/);
+	assert.equal(findSkill(shelf, "acme/two:hero").skill.path, "c");
+});
+
+test("folder ids: the repository root, letter case, and forms that stay refused", () => {
+	const shelf = shelfOf(repoOf("skills", entry(""), entry("web/hero"), entry("web/Hero"), entry("top", "single")));
+	assert.deepEqual(idsOf(shelf).map((x) => x.id), ["acme/skills:./", "acme/skills:web/hero", "acme/skills:web/Hero", "acme/skills:single"]);
+	for (const { id, skill } of idsOf(shelf)) assert.equal(findSkill(shelf, id).skill, skill);
+	assert.equal(findSkill(shelf, "acme/skills:").skill.path, "", "the id that the root had before");
+	assert.equal(findSkill(shelf, "acme/skills:./web/Hero").skill.path, "web/Hero");
+	assert.match(refusal(shelf, "web/hero"), /ambiguous: acme\/skills:web\/hero, acme\/skills:web\/Hero$/);
+	assert.match(refusal(shelf, "acme/skills:./single"), /no shelved skill/, "a folder id never matches a name");
+	for (const key of ["/", "/top", "top/", "././top", "./../top", "./-top", ".//top", "web/./hero", "./$(id)"]) assert.match(refusal(shelf, `acme/skills:${key}`), /unusual characters/, key);
+});
+
+test("a repository that is on the shelf twice is refused by name", () => {
+	const shelf = shelfOf(repoOf("skills", entry("a")), repoOf("Skills", entry("a")));
+	assert.match(refusal(shelf, "acme/skills:hero"), /lists acme\/skills more than once/);
+	shelf.repos[1].commit = "main";
+	assert.equal(findSkill(shelf, "acme/skills:hero").skill, shelf.repos[0].skills[0], "an unusable copy does not get in the way");
+});
+
+// The id that versions before folder ids got a "/" printed for a skill.
+const formerId = (repo, skill, stored) => {
+	const twins = stored.filter((s) => s.name.toLowerCase() === skill.name.toLowerCase()).length;
+	return `${repo.owner}/${repo.repo}:${twins > 1 ? skill.path : skill.name}`;
+};
+
+// Every shelf of one to three folders with these names and paths, next to a
+// second repository or not. "x;y" and "b;x" break the name rule.
+function* smallShelves() {
+	const NAMES = ["hero", "Hero", "a", "x;y"];
+	const PATHS = ["", "a", "hero", "Hero", "web/hero", "web/Hero", "b;x"];
+	const pick = function* (from, left) {
+		yield [];
+		if (left) for (let i = from; i < PATHS.length; i++) for (const name of NAMES) for (const rest of pick(i + 1, left - 1)) yield [entry(PATHS[i], name), ...rest];
+	};
+	for (const skills of pick(0, 3)) {
+		if (!skills.length) continue;
+		yield shelfOf(repoOf("one", ...skills));
+		yield shelfOf(repoOf("one", ...skills), repoOf("two", entry("a")));
+	}
+}
+
+test("property: on every small shelf, each id leads to its own folder or is refused with ids that do", () => {
+	let shelves = 0;
+	for (const shelf of smallShelves()) {
+		shelves++;
+		const say = () => JSON.stringify(shelf.repos.map((r) => r.skills.map((s) => [s.path, s.name])));
+		const printed = idsOf(shelf);
+		const byId = new Map(printed.map((x) => [x.id, x.skill]));
+		assert.equal(byId.size, printed.length, `ids differ: ${say()}`);
+		const listed = (msg) => (msg.split("is ambiguous: ")[1] ?? "").split(", ").filter((id) => id && !id.startsWith("and "));
+		for (const [id, skill] of byId) assert.equal(refusal(shelf, id) ?? findSkill(shelf, id).skill, skill, `${id} in ${say()}`);
+		for (const { repo, skill, id } of printed) {
+			const former = formerId(repo, skill, shelf.repos.find((r) => r.repo === repo.repo).skills);
+			const msg = refusal(shelf, former);
+			if (msg === null) assert.equal(findSkill(shelf, former).skill, skill, `former ${former} in ${say()}`);
+			else assert.ok(listed(msg).includes(id), `former ${former}: ${msg} in ${say()}`);
+		}
+		const all = shelf.repos.flatMap((r) => r.skills);
+		for (const word of ["hero", "a"]) {
+			const fit = all.filter((s) => s.name.toLowerCase() === word || s.path.toLowerCase() === word);
+			const msg = refusal(shelf, word);
+			if (msg === null) assert.deepEqual([findSkill(shelf, word).skill], fit, `${word} in ${say()}`);
+			else {
+				assert.ok(fit.length !== 1 || /is left out/.test(msg), `${word}: ${msg} in ${say()}`);
+				for (const id of listed(msg)) assert.ok(byId.has(id), `${word} names ${id} in ${say()}`);
+			}
+		}
+	}
+	assert.ok(shelves > 4000, String(shelves));
 });
