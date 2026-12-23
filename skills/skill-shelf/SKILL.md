@@ -32,8 +32,8 @@ both the shelf file and the fetch cache.
 or `owner/repo:<folder>` when the name also fits another skill in that
 repository. A folder in an id always holds a `/`: `web/hero`, `./hero` for a
 top-level folder, `./` for the repository root. A bare name works when it fits
-exactly one skill on the whole shelf, by name or by folder; entries that were
-left out count too. When a name or an older id is refused as `ambiguous`, choose
+exactly one skill on the whole shelf, by name or by folder; unusable entries
+that are still in the shelf file count too. When a name or an older id is refused as `ambiguous`, choose
 from the ids in the message by repository and purpose (`shelf show <id>`), or
 ask the user; do not take the first one.
 

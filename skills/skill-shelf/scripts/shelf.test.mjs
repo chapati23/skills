@@ -741,7 +741,7 @@ test("an older shelf keeps working when its folder has extra slashes or a neighb
 	assert.match(list, /4 shelf entry\(s\) left out/);
 	assert.ok(!list.includes("undefined"));
 	// The broken repository entry holds a "hero" too, so the short name is refused.
-	await assert.rejects(run("fetch", "hero"), /ambiguous: acme\/skills:hero, and 1 left-out entry$/);
+	await assert.rejects(run("fetch", "hero"), /ambiguous: acme\/skills:hero, and 1 entry without an id$/);
 	assert.match(await run("fetch", "acme/skills:hero"), /using shelved skill hero/);
 	assert.deepEqual((await saved()).repos[0].skills.map((s) => s?.uses), [0, undefined, 1]);
 	assert.match(await run("refresh", "acme/skills"), /up to date/);
@@ -782,7 +782,7 @@ test("each command checks the shelf entry and GitHub's commit itself", async () 
 test("an id keeps its folder when a neighbour is left out", () => {
 	const skills = [["landing", "hero"], ["old landing", "hero"], ["hero", "preview"], ["old preview", "preview"]].map(([path, name]) => entry(path, name));
 	// Two skills fit "hero", one of them by its folder, so the old id is refused.
-	assert.throws(() => findSkill(oldShelf(...skills), "acme/skills:hero"), /ambiguous: acme\/skills:\.\/landing, acme\/skills:\.\/hero, and 1 left-out entry$/);
+	assert.throws(() => findSkill(oldShelf(...skills), "acme/skills:hero"), /ambiguous: acme\/skills:\.\/landing, acme\/skills:\.\/hero, and 1 entry without an id$/);
 	assert.equal(findSkill(oldShelf(...skills), "acme/skills:./hero").skill.path, "hero");
 	assert.equal(findSkill(oldShelf(...skills), "acme/skills:landing").skill.path, "landing");
 });
@@ -861,22 +861,42 @@ test("two records of one repository count as one repository", () => {
 	for (const { id, skill } of idsOf(other)) assert.equal(findSkill(other, id).skill, skill);
 	const unusable = shelfOf(landing, { ...repoOf("Skills", entry("archive")), commit: "main" });
 	assert.deepEqual(idsOf(unusable).map((x) => x.id), ["acme/skills:./landing"]);
-	assert.match(refusal(unusable, "acme/skills:hero"), /ambiguous: acme\/skills:\.\/landing, and 1 left-out entry$/);
+	assert.match(refusal(unusable, "acme/skills:hero"), /ambiguous: acme\/skills:\.\/landing, and 1 entry without an id$/);
 	const sameFolder = shelfOf(landing, repoOf("skills", entry("landing")));
 	assert.deepEqual(idsOf(sameFolder).map((x) => x.skill), [landing.skills[0]], "the first record of a folder is the one in use");
 	assert.equal(findSkill(sameFolder, "acme/skills:./landing").skill, landing.skills[0]);
 });
 
+test("an old id of a folder that another record holds names the id in use", async () => {
+	const shelf = shelfOf(repoOf("skills", entry("landing", "current")), repoOf("skills", entry("landing", "former"), entry("other")));
+	assert.match(refusal(shelf, "acme/skills:former"), /ambiguous: acme\/skills:current, and 1 entry without an id$/);
+	const { transport } = fakeRepo({ commits: { [C1]: { "other/SKILL.md": HERO } } });
+	const { run } = await cli(transport, shelf);
+	assert.match(await run("fetch", "acme/skills:hero"), /used {2}on 1 day/, "a use counts in the record that holds the skill");
+	assert.deepEqual(JSON.parse(await run("list", "acme/skills", "--json")).skills.map((s) => s.id), ["acme/skills:current"]);
+});
+
 test("folders that differ only in letter case do not share a cache file", async () => {
-	const files = { "web/hero/SKILL.md": skillMd("hero", "Lower."), "web/Hero/SKILL.md": skillMd("hero", "Upper.") };
+	const files = {
+		"web/hero/SKILL.md": skillMd("hero", "Lower."),
+		"web/Hero/SKILL.md": skillMd("hero", "Upper."),
+		"Web/nav/SKILL.md": skillMd("nav", "Nav."),
+		"web/shared.md": "lower\n",
+		"Web/shared.md": "upper\n",
+	};
 	const { transport } = fakeRepo({ commits: { [C1]: files } });
-	const shelf = emptyShelf();
-	await shelve(transport, shelf, "acme/skills");
-	const cache = await mkdtemp(join(tmpdir(), "shelf-cache-"));
-	const local = {};
-	for (const dir of ["web/hero", "web/Hero"]) local[dir] = (await fetchSkill(transport, shelf, `acme/skills:${dir}`, { cache })).fetched[0].local;
-	for (const dir of ["web/hero", "web/Hero"]) assert.equal(await readFile(local[dir], "utf8"), files[`${dir}/SKILL.md`]);
-	assert.notEqual(local["web/hero"].toLowerCase(), local["web/Hero"].toLowerCase());
+	const one = emptyShelf();
+	await shelve(transport, one, "acme/skills");
+	const [repo] = one.repos;
+	const two = shelfOf(...repo.skills.map((s) => ({ ...repo, skills: [s] })));
+	for (const shelf of [one, two]) {
+		const cache = await mkdtemp(join(tmpdir(), "shelf-cache-"));
+		const got = [];
+		for (const { id } of idsOf(shelf)) got.push(...(await fetchSkill(transport, shelf, id, { cache, files: ["../shared.md"] })).fetched);
+		assert.equal(got.length, 6);
+		for (const f of got) assert.equal(await readFile(f.local, "utf8"), files[f.path], f.path);
+		assert.equal(new Set(got.map((f) => f.local.toLowerCase())).size, 6);
+	}
 });
 
 // The id that versions before folder ids got a "/" printed for a skill.
@@ -913,11 +933,16 @@ test("property: on every small shelf, each id leads to its own folder or is refu
 		assert.equal(byId.size, printed.length, `ids differ: ${say()}`);
 		const listed = (msg) => (msg.split("is ambiguous: ")[1] ?? "").split(", ").filter((id) => id && !id.startsWith("and "));
 		for (const [id, skill] of byId) assert.equal(refusal(shelf, id) ?? findSkill(shelf, id).skill, skill, `${id} in ${say()}`);
-		for (const { repo, skill, id } of printed) {
-			const former = formerId(repo, skill, shelf.repos.find((r) => r.repo === repo.repo).skills);
-			const msg = refusal(shelf, former);
-			if (msg === null) assert.equal(findSkill(shelf, former).skill, skill, `former ${former} in ${say()}`);
-			else assert.ok(listed(msg).includes(id), `former ${former}: ${msg} in ${say()}`);
+		// The id in use for a stored entry: its own, or that of the record which
+		// holds the same folder first.
+		const inUse = (repo, s) => printed.find((x) => x.repo.repo.toLowerCase() === repo.repo.toLowerCase() && x.skill.path === s.path);
+		for (const repo of shelf.repos.filter((r) => r.commit === C1)) {
+			for (const s of repo.skills.filter((x) => !/;/.test(x.name + x.path))) {
+				const former = formerId(repo, s, repo.skills);
+				const msg = refusal(shelf, former);
+				if (msg === null) assert.equal(findSkill(shelf, former).skill.path, s.path, `former ${former} in ${say()}`);
+				else assert.ok(listed(msg).includes(inUse(repo, s).id), `former ${former}: ${msg} in ${say()}`);
+			}
 		}
 		const all = shelf.repos.flatMap((r) => r.skills);
 		for (const word of ["hero", "a"]) {
@@ -925,8 +950,8 @@ test("property: on every small shelf, each id leads to its own folder or is refu
 			const msg = refusal(shelf, word);
 			if (msg === null) assert.deepEqual([findSkill(shelf, word).skill], fit, `${word} in ${say()}`);
 			else {
-				assert.ok(fit.length !== 1 || /is left out/.test(msg), `${word}: ${msg} in ${say()}`);
-				const usable = printed.filter((x) => fit.includes(x.skill)).map((x) => x.id);
+				assert.ok(fit.length !== 1 || !printed.some((x) => x.skill === fit[0]), `${word}: ${msg} in ${say()}`);
+				const usable = printed.filter((x) => shelf.repos.some((r) => r.skills.some((s) => fit.includes(s) && inUse(r, s) === x))).map((x) => x.id);
 				assert.deepEqual(listed(msg).sort(), usable.sort(), `${word}: ${msg} in ${say()}`);
 			}
 		}

@@ -82,7 +82,7 @@ $ shelf search "build a landing page hero with a 3D sky background" --limit 3
 
 $ shelf fetch MengTo/Skills:3d-sky-background
 using shelved skill 3d-sky-background from MengTo/Skills @ f83641b (not installed)
-  file  ~/.cache/skill-shelf/MengTo-Skills@f83641b8d988/agent-skills/3d/3d-sky-background/SKILL.md
+  file  ~/.cache/skill-shelf/MengTo-Skills@f83641b8d988-f28bd1a25f4f/agent-skills/3d/3d-sky-background/SKILL.md
         (4.9 KB, verified against the pinned tree)
   vet   no flags; still read it as untrusted text
   more  REFERENCES.md (387 B), agents/openai.yaml (228 B)

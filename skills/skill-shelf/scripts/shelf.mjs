@@ -217,9 +217,10 @@ export function findSkill(shelf, id) {
 	if (exact) return exact;
 	const leftOut = storedSkills(shelf, rid).filter(matches).length - hits.length;
 	if (hits.length === 1 && !leftOut) return hits[0];
-	if (!hits.length) throw new ShelfError(leftOut ? entryError("the shelf entry for that skill") : `no shelved skill ${text}; run "search <words>" to find one`);
-	const ids = [...new Set(hits.map((h) => skillId(h.repo, h.skill)))];
-	throw new ShelfError(`${text} is ambiguous: ${ids.join(", ")}${leftOut ? `, and ${leftOut} left-out entr${leftOut > 1 ? "ies" : "y"}` : ""}`);
+	// The ids in use, also for a folder whose match is in a record not in use.
+	const ids = repos.flatMap((r) => r.skills.filter((s) => r[STORED].some((o) => o?.path === s.path && matches(o))).map((s) => skillId(r, s)));
+	if (!ids.length) throw new ShelfError(leftOut ? entryError("the shelf entry for that skill") : `no shelved skill ${text}; run "search <words>" to find one`);
+	throw new ShelfError(`${text} is ambiguous: ${ids.join(", ")}${leftOut ? `, and ${leftOut} entr${leftOut > 1 ? "ies" : "y"} without an id` : ""}`);
 }
 
 async function mapLimit(items, limit, fn) {
@@ -455,10 +456,9 @@ export async function writeInCache(cache, relPath, buf) {
 export async function fetchSkill(transport, shelf, id, { files = [], cache } = {}) {
 	const { repo, skill } = findSkill(shelf, id);
 	const gh = { owner: repo.owner, repo: repo.repo };
-	// macOS and Windows merge folders that differ only in letter case, so each of
-	// those gets a cache folder of its own.
-	const merged = repo.skills.some((s) => s.path !== skill.path && same(s.path, skill.path));
-	const folder = `${repo.owner}-${repo.repo}@${repo.commit.slice(0, 12)}${merged ? `-${gitBlobSha(Buffer.from(skill.path)).slice(0, 12)}` : ""}`;
+	// Each skill gets a cache folder of its own, because macOS and Windows merge
+	// paths that differ only in letter case.
+	const folder = `${repo.owner}-${repo.repo}@${repo.commit.slice(0, 12)}-${gitBlobSha(Buffer.from(skill.path)).slice(0, 12)}`;
 	const wanted = [{ path: posix.join(skill.path, "SKILL.md"), sha: skill.blob }];
 	let tree = null;
 	let treeError = null;
@@ -501,8 +501,8 @@ export async function fetchSkill(transport, shelf, id, { files = [], cache } = {
 // Count a use at most once a day, so fetching a skill and then its reference
 // files for one task counts once. Returns the updated skill.
 export function recordUse(shelf, owner, repoName, path, now) {
-	const repo = shelf.repos.find((r) => usableRepo(r) && r.owner === owner && r.repo === repoName);
-	const skill = repo?.skills.find((s) => usableSkill(s) && s.path === path);
+	const repos = shelf.repos.filter((r) => usableRepo(r) && r.owner === owner && r.repo === repoName);
+	const skill = repos.flatMap((r) => r.skills).find((s) => usableSkill(s) && s.path === path);
 	if (!skill) return null;
 	const day = today(now);
 	if (skill.last_used !== day) {
@@ -773,7 +773,7 @@ function runList(ctx, stored, rest, opts) {
 	if (rest[0]) {
 		if (!usableRepo(findRepo(stored, rest[0]))) throw new ShelfError(entryError("the shelf entry for that repository"));
 		const repo = findRepo(shelf, rest[0]);
-		if (opts.json) return ctx.out(JSON.stringify(repo, null, 2)), 0;
+		if (opts.json) return ctx.out(JSON.stringify({ ...repo, skills: repo.skills.map((s) => ({ ...s, id: skillId(repo, s) })) }, null, 2)), 0;
 		ctx.out(`${repoId(repo)} @ ${short(repo.commit)} · ${skillCount(repo)}`);
 		for (const s of repo.skills) ctx.out(`  ${skillId(repo, s).padEnd(48)} ${s.purpose.slice(0, 90)}`);
 		return 0;
