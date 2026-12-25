@@ -51,6 +51,13 @@ Every interactive component has: default, hover, focus, active, disabled, loadin
 - Heavy color or full-saturation accents on inactive states.
 - Modal as first thought. Modals are usually laziness. Exhaust inline / progressive alternatives first.
 
+## Task-screen defaults (local addition)
+
+Read this section with [craft-floor.md](craft-floor.md) before every UI edit on an Operate surface. These are defaults: the brief, the design system in place, or the task can earn an exception. They apply to what the task adds or changes; elsewhere, report what you see.
+
+- **Row targets.** Where opening the item is a list row's main action, the whole row is the target, not a small "View" link at its end. Use one real link or button named after the item, with visible keyboard focus and a cue, such as a chevron, that shows before hover. The row's other controls sit outside that link. A data table keeps its table markup: the link stays in its cell, and its hit area covers the row only where it hides no other control.
+- **Delete before you show the work.** In the rendered result, take out each thing you added that the task works without: a welcome line, a number tile nobody acts on, filters over a short list, a line of metadata. Look again in the next batched check, because the first cut exposes the next one. What the brief requires, states, recovery paths, and accessible names stay.
+
 ## Product permissions
 
 Product can afford things brand surfaces can't.

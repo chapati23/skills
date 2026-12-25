@@ -12,7 +12,7 @@ Read the entire interaction path, not isolated strings. Identify:
 - missing consequences, recovery, or timing;
 - inconsistent terminology and capitalization;
 - redundant headings, intros, helper text, and confirmations;
-- builder's context, standing-state labels, slogans on task screens, and instructions used as control labels, as "Copy and status tells" in [craft-floor.md](craft-floor.md) defines them (local edit);
+- builder's context, standing-state labels, slogans on task screens, instructions used as control labels, and explanations nobody needs, as "Copy and status tells" in [craft-floor.md](craft-floor.md) defines them (local edit);
 - text that breaks at realistic widths or in translation;
 - tone that ignores stress, risk, success, or urgency.
 

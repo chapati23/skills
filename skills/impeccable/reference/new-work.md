@@ -28,6 +28,8 @@ Across modes, ask what success looks like, what must remain untouched, and what 
 
 ## 3. Choose the right amount of invention
 
+(Local addition.) For a standard Operate flow (checkout, booking, sign-up, settings), first compare how two or three established products order it: what comes first, what sits next to the final action, what they leave out. Use products the user names, screens you can already open, or what you know of them, and say which. Take the order and the placement, never the look. This informs every structure you propose; it does not choose one.
+
 ### Extend an existing surface
 
 Inherit its world and composition. Resolve only the new purpose, content, hierarchy, states, interaction, and how the addition joins the surrounding experience. No concept tournament, and no DESIGN.md change unless the user approves a durable system change.
