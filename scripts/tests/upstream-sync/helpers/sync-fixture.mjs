@@ -29,12 +29,12 @@ function git(cwd, ...args) {
 	return result.stdout.trim();
 }
 
-// A null value deletes the file; { linkTo } makes a symlink.
+// A null value deletes the file or folder; { linkTo } makes a symlink.
 function writeFiles(folder, files) {
 	for (const [path, content] of Object.entries(files)) {
 		const file = join(folder, path);
 		if (content === null) {
-			rmSync(file);
+			rmSync(file, { recursive: true });
 			continue;
 		}
 		mkdirSync(dirname(file), { recursive: true });

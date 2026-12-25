@@ -1,8 +1,8 @@
 // merge, verify and record-base: one skill, from upstream into the working
 // tree. git merge-tree does the 3-way merge; this file applies its result.
 
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { matchLineEndings } from "./line-endings.mjs";
 import { findLostChanges } from "./local-edits.mjs";
 import { reviewUpstream } from "./review.mjs";
@@ -63,7 +63,11 @@ function statOf(file) {
 // symlinked folder would land outside the skill.
 function requireFreePaths(folder, changes) {
 	const deleted = new Set(changes.filter(({ change }) => change === "deleted").map(({ path }) => path));
-	const leavesFolder = (path) => [...deleted].some((other) => other.startsWith(`${path}/`));
+	// A folder makes room for a file only when the merge deletes all it holds.
+	const makesRoom = (path) => {
+		const entries = readdirSync(join(folder, path), { recursive: true, withFileTypes: true });
+		return entries.every((entry) => entry.isDirectory() || deleted.has(relative(folder, join(entry.parentPath, entry.name))));
+	};
 	if (statOf(folder).isSymbolicLink()) {
 		throw new Error(`${folder} is a symlink`);
 	}
@@ -75,8 +79,9 @@ function requireFreePaths(folder, changes) {
 				throw new Error(`${parent} is an ignored file or symlink where ${path} needs a folder; move it away first`);
 			}
 		}
-		if (change === "added" && !leavesFolder(path) && statOf(join(folder, path))) {
-			throw new Error(`${path} exists as an ignored file; move it away first`);
+		const stat = change === "added" ? statOf(join(folder, path)) : undefined;
+		if (stat && !(stat.isDirectory() && makesRoom(path))) {
+			throw new Error(`${path} exists as, or holds, an ignored file; move it away first`);
 		}
 	}
 }
@@ -193,6 +198,13 @@ function atBasePaths(files, renames) {
 	return new Map([...files].map(([path, file]) => [oldPath.has(path) && !files.has(oldPath.get(path)) ? oldPath.get(path) : path, file]));
 }
 
+// Comparing contents under one path does not show that a rename was undone.
+function undoneRenames(renames, local, working) {
+	return [...renames]
+		.filter(([before, after]) => working.has(before) || (local.has(before) && !working.has(after)))
+		.map(([before, after]) => ({ path: before, kind: "rename is not applied", text: after }));
+}
+
 function inspect(root, git, state) {
 	const [base, local, upstream] = [state.baseTree, state.localTree, state.upstreamTree].map((tree) =>
 		withContent(git, listTree(git, tree)),
@@ -206,7 +218,10 @@ function inspect(root, git, state) {
 	return {
 		markers,
 		lost: findLostChanges({ base, side: local, other: theirs, merged, unsettled }),
-		missing: findLostChanges({ base, side: theirs, other: local, merged, unsettled }),
+		missing: [
+			...findLostChanges({ base, side: theirs, other: local, merged, unsettled }),
+			...undoneRenames(renames, local, working),
+		],
 	};
 }
 

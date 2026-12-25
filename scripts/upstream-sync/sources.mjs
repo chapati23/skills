@@ -10,6 +10,8 @@ const TABLE_FILE = "docs/third-party-skills.md";
 const COLUMNS = ["Skill", "Upstream repository", "Upstream path", "License", "Base", "Release tags", "Sync"];
 const COMMIT = /^[0-9a-f]{40}$/;
 
+const isRow = (line) => line?.includes("|") ?? false;
+
 function cells(line) {
 	return line
 		.trim()
@@ -56,7 +58,7 @@ export function readSources(root) {
 		throw new Error(`${TABLE_FILE}: no table with the columns ${COLUMNS.join(", ")}`);
 	}
 	const rows = [];
-	for (let i = header + 2; lines[i]?.startsWith("|"); i += 1) {
+	for (let i = header + 2; isRow(lines[i]); i += 1) {
 		rows.push(parseRow(lines[i]));
 	}
 	if (rows.length === 0 || new Set(rows.map((row) => row.skill)).size !== rows.length) {
@@ -77,7 +79,7 @@ export function writeBase(root, skill, base) {
 	const source = findSource(root, skill);
 	const file = join(root, TABLE_FILE);
 	const lines = readFileSync(file, "utf8").split("\n");
-	const row = lines.findIndex((line) => line.startsWith("|") && cells(line).length === COLUMNS.length && cells(line)[0] === skill);
+	const row = lines.findIndex((line) => isRow(line) && cells(line).length === COLUMNS.length && cells(line)[0] === skill);
 	lines[row] = lines[row].replace(source.base, base);
 	writeFileSync(file, lines.join("\n"));
 }

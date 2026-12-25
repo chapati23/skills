@@ -243,3 +243,28 @@ test("a license file that upstream drops is listed", (t) => {
 	fixture.release("v1.2.0", { "scripts/tool.LICENSE": null });
 	assert.deepEqual(fixture.json("merge", "demo").review.licenses, [{ path: "scripts/tool.LICENSE", text: "deleted" }]);
 });
+
+test("an undone upstream rename is a missing change", (t) => {
+	const fixture = createFixture(t);
+	const renamed = { "reference/old.md": null, "reference/renamed.md": BASE_FILES["reference/old.md"] };
+	fixture.release("v1.1.0", renamed);
+	assert.equal(fixture.json("merge", "demo").status, 0);
+	fixture.write({ "reference/old.md": BASE_FILES["reference/old.md"], "reference/renamed.md": null });
+	assert.deepEqual(fixture.json("verify", "demo").missing, [{ path: "reference/old.md", kind: "rename is not applied", text: "reference/renamed.md" }]);
+	assert.equal(fixture.run("record-base", "demo").status, 10);
+});
+
+test("a folder that still holds an ignored file is not replaced by a file", (t) => {
+	const fixture = createFixture(t);
+	fixture.edit({ "../../.gitignore": "*.log\n" });
+	fixture.write({ "scripts/keep.log": "mine\n" });
+	fixture.release("v1.1.0", { scripts: null });
+	fixture.release("v1.2.0", { scripts: "now a file\n" });
+	const result = fixture.run("merge", "demo");
+	assert.equal(result.status, 2);
+	assert.match(result.stderr, /ignored file/);
+	assert.equal(fixture.status(), "");
+	fixture.write({ "scripts/keep.log": null });
+	assert.equal(fixture.json("merge", "demo").status, 0);
+	assert.equal(fixture.read("scripts"), "now a file\n");
+});

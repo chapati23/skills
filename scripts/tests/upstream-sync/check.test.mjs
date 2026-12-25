@@ -111,3 +111,11 @@ test("a skill without a row stops the run", (t) => {
 	assert.equal(result.status, 2);
 	assert.match(result.stderr, /no row for missing/);
 });
+
+test("an indented row is read, not taken as the end of the table", (t) => {
+	const fixture = createFixture(t);
+	const row = fixture.table().split("\n").find((line) => line.startsWith("| `demo`"));
+	const table = fixture.table().replace(row, `${row}\n ${row.replace("`demo`", "`other`")}`);
+	fixture.edit({ "../../docs/third-party-skills.md": table });
+	assert.deepEqual(fixture.json("check").skills.map(({ skill }) => skill), ["demo", "other"]);
+});

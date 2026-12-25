@@ -48,7 +48,8 @@ export function renderMerge(result) {
 	const { skill, base, target, upstreamChanges, review } = result;
 	return [
 		`${skill}: merged ${base.slice(0, 12)} -> ${printable(target.ref)} ${target.commit.slice(0, 12)}; the recorded base is unchanged`,
-		`Upstream changed ${countChanges(upstreamChanges)}`,
+		`Upstream changed ${countChanges(upstreamChanges)}:`,
+		...upstreamChanges.map(({ path, change: kind }) => `  ${kind} ${printable(path).replaceAll("\n", "\\n")}`),
 		section("Conflicts", result.conflicts, ({ type, message }) => `${type}: ${message}`),
 		...renderState(result),
 		section("Files kept in our line endings", result.lineEndings, (path) => path),
