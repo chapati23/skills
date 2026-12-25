@@ -55,7 +55,7 @@ Every interactive component has: default, hover, focus, active, disabled, loadin
 
 Read this section with [craft-floor.md](craft-floor.md) before every UI edit on an Operate surface. These are defaults: the brief, the design system in place, or the task can earn an exception. They apply to what the task adds or changes; elsewhere, report what you see.
 
-- **Row targets.** Where opening the item is a list row's main action, the whole row is the target, not a small "View" link at its end. Use one real link or button named after the item, with visible keyboard focus and a cue, such as a chevron, that shows before hover. The row's other controls sit outside that link. A data table keeps its table markup: the link stays in its cell, and its hit area covers the row only where it hides no other control.
+- **Row targets.** Where opening the item is a list row's main action, the whole row is the target, not a small "View" link at its end. Use one real link or button named after the item, with visible keyboard focus and a cue, such as a chevron, that shows before hover. The row's other controls sit outside that link. A data table keeps its table markup: the link stays in its cell, and its hit area covers the row only where it hides no other control and people can still select text they copy, such as an invoice number.
 - **Delete before you show the work.** In the rendered result, take out each thing you added that the task works without: a welcome line, a number tile nobody acts on, filters over a short list, a count, a timestamp, a second copy of a fact the page already shows. Remove its dead code with it. Look again in the next batched check, because the first cut exposes the next one. What the brief requires, states, recovery paths, and accessible names stay.
 - **Quiet copy.** Labels, buttons, and column headings use sentence case, not all caps; codes and acronyms keep theirs. Background that only some people want goes in a tooltip or a disclosure, not in a line under each label; it opens by keyboard and touch, and never holds anything the task needs. Separate pieces of metadata with space, alignment, or a second line, not with a middle dot or a pipe; breadcrumbs and running text keep their marks.
 - **Icons and logos.** An icon stays when it helps people recognize an action or an object. Choose it by meaning: sparkles name no action. Show a brand or an integration by its real logo beside its name.
@@ -65,7 +65,7 @@ Read this section with [craft-floor.md](craft-floor.md) before every UI edit on 
 - **Long content.** An overview leads with the summary and cuts a long list to the first few items with "Show more". A list people work through, or a data table, keeps pagination or virtual scrolling.
 - **Views in the URL.** On the web, the selected tab, filters, sort, and page live in the URL, so a reload, the Back button, and a shared link restore the view. Personal or secret values stay out of it.
 - **Sibling screens.** Reuse the component the app already has. When your change makes sibling screens differ, change the ones in scope and name the others in your report.
-- **Charts.** A data point with gaps on both sides gets a visible marker; a line alone does not draw it.
+- **Charts.** In a line chart, a data point that no line segment reaches gets a visible marker; otherwise it does not show.
 
 ## Product permissions
 
