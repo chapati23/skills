@@ -1,7 +1,7 @@
 // The upstream changes that a reviewer reads line by line before a sync.
 // The patterns point to places to look. An empty list proves nothing.
 
-const SCRIPT_NAME = /\.(sh|bash|zsh|fish|[cm]?[jt]sx?|py|rb|pl|php|lua|ps1|cmd|bat|exe|dll|so|dylib|jar|wasm|html?|svg)$|(^|\/)(hooks?[^/]*\.json|Makefile|package\.json)$/i;
+const SCRIPT_NAME = /\.(sh|bash|zsh|fish|[cm]?[jt]sx?|py|rb|pl|php|lua|ps1|cmd|bat|exe|dll|so|dylib|jar|wasm|html?|svg)$|(^|\/)(hooks?[^/]*\.json|Makefile|package\.json|\.gitattributes)$/i;
 const PIN_NAME = /(checksum|sha256|\.lock$|lock\.json$|(^|\/)[^/]*version[^/]*$)/i;
 const PIN_LINE = /\b[0-9a-f]{40,}\b|\bversion\b.{0,20}\d+\.\d+|\b(engine|launcher)\b.{0,40}\d+\.\d+/i;
 const REACH_LINE =
@@ -44,10 +44,17 @@ function frontmatter(content) {
 	return /^---\r?\n(.*?)\r?\n---(\r?\n|$)/s.exec(content.toString("utf8"))?.[1] ?? "";
 }
 
-function frontmatterChanges(path, before, after) {
+function frontmatterChanges(before, after) {
 	const [old, now] = [before, after].map((content) => Buffer.from(frontmatter(content)));
-	const label = (sign) => ({ text }) => ({ path, text: `${sign} ${text}` });
+	const label = (sign) => ({ text }) => ({ text: `${sign} ${text}` });
 	return [...addedLines(now, old).map(label("-")), ...addedLines(old, now).map(label("+"))];
+}
+
+// One push per hit: a spread of a very long list overflows the call stack.
+function append(list, path, hits) {
+	for (const hit of hits) {
+		list.push({ path, ...hit });
+	}
 }
 
 function reviewFile(review, { path, change }, before, after, mode) {
@@ -62,13 +69,13 @@ function reviewFile(review, { path, change }, before, after, mode) {
 	if (PIN_NAME.test(path)) {
 		review.pins.push({ path, text: `${change}, ${removed.length} lines out, ${added.length} lines in` });
 	} else {
-		review.pins.push(...pins.map(({ line, text }) => ({ path, line, text })));
+		append(review.pins, path, pins);
 	}
-	review.reach.push(...matches(REACH_LINE, added).map((hit) => ({ path, ...hit })));
+	append(review.reach, path, matches(REACH_LINE, added));
 	if (path === "SKILL.md") {
-		review.invocation.push(...frontmatterChanges(path, before, after));
+		append(review.invocation, path, frontmatterChanges(before, after));
 	} else {
-		review.invocation.push(...matches(POLICY_LINE, [...added, ...removed]).map((hit) => ({ path, ...hit })));
+		append(review.invocation, path, matches(POLICY_LINE, [...added, ...removed]));
 	}
 }
 

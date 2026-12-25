@@ -119,3 +119,35 @@ test("an indented row is read, not taken as the end of the table", (t) => {
 	fixture.edit({ "../../docs/third-party-skills.md": table });
 	assert.deepEqual(fixture.json("check").skills.map(({ skill }) => skill), ["demo", "other"]);
 });
+
+test("a row below a broken table line stops the run", (t) => {
+	const fixture = createFixture(t);
+	const row = fixture.table().split("\n").find((line) => line.startsWith("| `demo`"));
+	const other = row.replace("`demo`", "`other`");
+	fixture.edit({ "../../docs/third-party-skills.md": fixture.table().replace(row, `${row}\na note\n${other}`) });
+	const result = fixture.run("check");
+	assert.equal(result.status, 2);
+	assert.match(result.stderr, /outside the sources table/);
+});
+
+test("a patch release that does not contain the base is diverged, and merge refuses it", (t) => {
+	const fixture = createFixture(t);
+	const base = fixture.release(null, CHANGED);
+	fixture.edit({ ...CHANGED, "../../docs/third-party-skills.md": fixture.table().replace(fixture.base, base) });
+	fixture.releaseFrom("v1.0.0", "v1.0.1", { "reference/old.md": "patched\n" });
+	const result = fixture.json("check");
+	assert.equal(result.status, 10);
+	assert.equal(result.skills[0].status, "diverged");
+	const merge = fixture.run("merge", "demo");
+	assert.equal(merge.status, 2);
+	assert.match(merge.stderr, /does not contain its base/);
+	assert.equal(fixture.status(), "");
+});
+
+test("an upstream path that is not one plain folder stops the run", (t) => {
+	for (const path of [".", "skills/demo/", "./skills/demo", "skills//demo"]) {
+		const fixture = createFixture(t);
+		fixture.edit({ "../../docs/third-party-skills.md": fixture.table().replace("`skills/demo`", `\`${path}\``) });
+		assert.equal(fixture.run("check").status, 2, path);
+	}
+});

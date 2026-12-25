@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readSources } from "./sources.mjs";
-import { changedFiles, createRepository, fetchVersions, isAncestor, listTree, treeAt } from "./upstream.mjs";
+import { changedFiles, compareHistory, createRepository, fetchVersions, listTree, treeAt } from "./upstream.mjs";
 
 function compare(git, source) {
 	const target = fetchVersions(git, source);
@@ -17,10 +17,14 @@ function compare(git, source) {
 	}
 	// A base taken from a commit after the newest tag: merging that tag would
 	// take upstream changes back out.
-	if (isAncestor(git, target.commit, source.base)) {
+	const history = compareHistory(git, source.base, target.commit);
+	if (history === "older") {
 		return { status: "up-to-date", target, note: "the base is newer than the newest release tag" };
 	}
 	const files = changedFiles(listTree(git, baseTree), listTree(git, targetTree));
+	if (history === "diverged") {
+		return { status: "diverged", target, files, note: "the target does not contain the base; merge needs --to" };
+	}
 	return { status: "behind", target, files };
 }
 
@@ -56,5 +60,5 @@ export function checkExitCode(results, { OK, WORK_LEFT, NO_VERDICT }) {
 	if (has("error")) {
 		return NO_VERDICT;
 	}
-	return has("behind") ? WORK_LEFT : OK;
+	return has("behind") || has("diverged") ? WORK_LEFT : OK;
 }

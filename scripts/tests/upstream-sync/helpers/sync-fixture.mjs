@@ -79,6 +79,11 @@ export function createFixture(t, { tags = "`v*`", sync = "merge", base } = {}) {
 			}
 			return commit;
 		},
+		releaseFrom(start, tag, files) {
+			git(upstream, "checkout", "--quiet", "-b", tag.replace("v", "patch-"), start);
+			fixture.release(tag, files);
+			git(upstream, "checkout", "--quiet", "main");
+		},
 		moveSkillUpstream: () => git(upstream, "mv", "skills/demo", "skills/other"),
 		commitUpstream: (files) => {
 			writeFiles(upstream, files);

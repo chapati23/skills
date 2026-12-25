@@ -30,7 +30,7 @@ function run(args, { env = {}, input, allow = [0], encoding = "utf8" } = {}) {
 	});
 	if (result.error || !allow.includes(result.status)) {
 		const reason = result.error?.message ?? String(result.stderr).trim().split("\n").slice(-3).join("; ");
-		throw new Error(`git ${args.slice(2, 5).join(" ")} failed: ${reason || `exit ${result.status}`}`);
+		throw new Error(`git ${args.filter((arg) => arg !== "-c" && !arg.startsWith("core.")).slice(2, 5).join(" ")} failed: ${reason || `exit ${result.status}`}`);
 	}
 	return { status: result.status, stdout: result.stdout };
 }
@@ -43,6 +43,7 @@ export function localGit(root) {
 const ISOLATED = {
 	GIT_CONFIG_GLOBAL: "/dev/null",
 	GIT_CONFIG_NOSYSTEM: "1",
+	GIT_ATTR_NOSYSTEM: "1",
 	GIT_AUTHOR_NAME: "upstream-sync",
 	GIT_AUTHOR_EMAIL: "upstream-sync@localhost",
 	GIT_COMMITTER_NAME: "upstream-sync",
@@ -50,7 +51,7 @@ const ISOLATED = {
 };
 
 export function openRepository(directory) {
-	return (args, options = {}) => run(["-C", directory, ...args], { ...options, env: ISOLATED });
+	return (args, options = {}) => run(["-C", directory, "-c", "core.attributesFile=/dev/null", ...args], { ...options, env: ISOLATED });
 }
 
 export function createRepository(directory, url) {
@@ -90,8 +91,8 @@ function commitOf(git, ref) {
 
 export function treeAt(git, commit, path) {
 	const entry = git(["ls-tree", "-z", commit, "--", path]).stdout.split("\0")[0];
-	const [, type, oid] = /^\d+ (\w+) ([0-9a-f]+)\t/.exec(entry) ?? [];
-	if (type !== "tree") {
+	const [, type, oid, name] = /^\d+ (\w+) ([0-9a-f]+)\t(.*)$/s.exec(entry) ?? [];
+	if (type !== "tree" || name !== path) {
 		throw new Error(`upstream has no folder ${path} at ${commit}; it may have moved`);
 	}
 	return oid;
@@ -119,8 +120,14 @@ export function fetchVersions(git, source, to) {
 	return { ref: tag, commit: commitOf(git, "refs/sync/target") };
 }
 
-export function isAncestor(git, older, newer) {
-	return git(["merge-base", "--is-ancestor", older, newer], { allow: [0, 1] }).status === 0;
+// Is the target newer than the base, older (or the same), or on another line
+// of history, such as a patch release cut from an old branch?
+export function compareHistory(git, base, target) {
+	const contains = (newer, older) => git(["merge-base", "--is-ancestor", older, newer], { allow: [0, 1] }).status === 0;
+	if (contains(base, target)) {
+		return "older";
+	}
+	return contains(target, base) ? "newer" : "diverged";
 }
 
 export function listTree(git, tree, { recursive = true } = {}) {

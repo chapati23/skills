@@ -1,10 +1,15 @@
-// Plain-text output. Names and lines come from upstream, so control and
-// direction characters are printed as escapes.
+// Plain-text output. Names and lines come from upstream, so control
+// characters and invisible ones, which can carry hidden text, are printed as
+// escapes. The escapes are valid inside JSON strings.
 
-const UNPRINTABLE = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+const UNPRINTABLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
+
+function escapeUnits(text) {
+	return text.split("").map((unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
+}
 
 export function printable(text) {
-	return text.replace(UNPRINTABLE, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+	return text.replace(UNPRINTABLE, (char) => (char === "\n" ? char : escapeUnits(char)));
 }
 
 function countChanges(files) {

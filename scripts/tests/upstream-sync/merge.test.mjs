@@ -268,3 +268,60 @@ test("a folder that still holds an ignored file is not replaced by a file", (t) 
 	assert.equal(fixture.json("merge", "demo").status, 0);
 	assert.equal(fixture.read("scripts"), "now a file\n");
 });
+
+test("marker lines in upstream text do not hide a real conflict", (t) => {
+	const fixture = createFixture(t);
+	fixture.edit(edited("two", "two, local"));
+	const example = "<<<<<<< local\n=======\n>>>>>>> upstream\n";
+	fixture.release("v1.1.0", { [GUIDE]: replaceLine(GUIDE, "two", "two, upstream") + example });
+	assert.deepEqual(fixture.json("merge", "demo").markers, [{ path: GUIDE, conflicts: 1 }]);
+	assert.match(fixture.run("record-base", "demo").stdout, /conflict markers left/);
+	fixture.write({ [GUIDE]: replaceLine(GUIDE, "two", "two, local\ntwo, upstream") + example });
+	assert.deepEqual(fixture.json("verify", "demo").markers, []);
+	assert.equal(fixture.run("record-base", "demo").status, 0);
+});
+
+test("the longer markers of a conflict across renames are found", (t) => {
+	const fixture = createFixture(t);
+	const old = (text) => BASE_FILES["reference/old.md"].replace("old two", text);
+	fixture.edit({ "reference/old.md": null, "reference/mine.md": old("old two, local") });
+	fixture.release("v1.1.0", { "reference/old.md": null, "reference/theirs.md": old("old two, upstream") });
+	const result = fixture.json("merge", "demo");
+	assert.equal(result.status, 10);
+	assert.ok(result.markers.length > 0);
+	const settled = result.conflicts.flatMap(({ path }) => ["--settled", path]);
+	assert.match(fixture.run("record-base", "demo", ...settled).stdout, /conflict markers left/);
+});
+
+test("renames on our side, or the same one on both, are no lost edits", (t) => {
+	const old = (text) => BASE_FILES["reference/old.md"].replace("old two", text);
+	const cases = [
+		{ "reference/old.md": null, "reference/new.md": BASE_FILES["reference/old.md"] },
+		{ "reference/old.md": old("old two").replace("old nine", "old nine, upstream") },
+	];
+	for (const upstream of cases) {
+		const fixture = createFixture(t);
+		fixture.edit({ "reference/old.md": null, "reference/new.md": old("old two, local") });
+		fixture.release("v1.1.0", upstream);
+		const result = fixture.json("merge", "demo");
+		assert.equal(result.status, 0, JSON.stringify(result));
+		assert.match(fixture.read("reference/new.md"), /old two, local/);
+	}
+});
+
+test("a rename of only the letter case is applied", (t) => {
+	const fixture = createFixture(t);
+	fixture.release("v1.1.0", { [GUIDE]: null });
+	fixture.release("v1.2.0", { "reference/Guide.md": BASE_FILES[GUIDE] });
+	const result = fixture.json("merge", "demo");
+	assert.equal(result.status, 0, JSON.stringify(result));
+	assert.deepEqual(readdirSync(join(fixture.localSkill, "reference")).sort(), ["Guide.md", "old.md"]);
+});
+
+test("an empty folder in the way of an upstream file is replaced", (t) => {
+	const fixture = createFixture(t);
+	mkdirSync(join(fixture.localSkill, "notes/empty"), { recursive: true });
+	fixture.release("v1.1.0", { notes: "a file\n" });
+	assert.equal(fixture.json("merge", "demo").status, 0);
+	assert.equal(fixture.read("notes"), "a file\n");
+});

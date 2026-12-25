@@ -10,7 +10,7 @@ const TABLE_FILE = "docs/third-party-skills.md";
 const COLUMNS = ["Skill", "Upstream repository", "Upstream path", "License", "Base", "Release tags", "Sync"];
 const COMMIT = /^[0-9a-f]{40}$/;
 
-const isRow = (line) => line?.includes("|") ?? false;
+const isRow = (line) => /^\s*\|/.test(line ?? "");
 
 function cells(line) {
 	return line
@@ -22,7 +22,7 @@ function cells(line) {
 }
 
 function requireMatch(value, pattern, name, skill) {
-	if (!pattern.test(value) || value.split("/").includes("..")) {
+	if (!pattern.test(value) || value.split("/").some((part) => ["", ".", ".."].includes(part))) {
 		throw new Error(`${TABLE_FILE}: ${skill}: cannot read ${name} "${value}"`);
 	}
 	return value;
@@ -58,8 +58,15 @@ export function readSources(root) {
 		throw new Error(`${TABLE_FILE}: no table with the columns ${COLUMNS.join(", ")}`);
 	}
 	const rows = [];
-	for (let i = header + 2; isRow(lines[i]); i += 1) {
-		rows.push(parseRow(lines[i]));
+	let next = header + 2;
+	for (; isRow(lines[next]); next += 1) {
+		rows.push(parseRow(lines[next]));
+	}
+	// A line that breaks the table would drop every row below it.
+	for (; next < lines.length && !lines[next].startsWith("#"); next += 1) {
+		if (cells(lines[next]).length === COLUMNS.length) {
+			throw new Error(`${TABLE_FILE}: line ${next + 1} looks like a row outside the sources table`);
+		}
 	}
 	if (rows.length === 0 || new Set(rows.map((row) => row.skill)).size !== rows.length) {
 		throw new Error(`${TABLE_FILE}: the sources table is empty or lists a skill twice`);

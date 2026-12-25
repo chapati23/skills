@@ -4,7 +4,8 @@
 // the new upstream version). For each line, the side holds some number more,
 // or fewer, than the base. The merged file must keep that difference on top
 // of the other side, or at least match the side itself. The check counts
-// lines, so it does not see a line that only moved.
+// lines, so it does not see a line that only moved, or one that is gone here
+// while the other side added the same line elsewhere in the file.
 
 const isBinary = (content) => content.includes(0);
 
@@ -70,7 +71,7 @@ export function findLostChanges({ base, side, other, merged, unsettled }) {
 		}
 		const versions = { base: before, side: now, other: other.get(path), merged: merged.get(path) };
 		for (const item of lostInFile(versions, unsettled.has(path))) {
-			lost.push({ path, ...item });
+			lost.push({ path: versions.merged?.place ?? path, ...item });
 		}
 	}
 	return lost;

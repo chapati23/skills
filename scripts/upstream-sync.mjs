@@ -22,7 +22,7 @@
 //              --accept-missing (default 0).
 //
 // Exit status: 0 up to date, or done with nothing left to settle. 10 a skill
-// is behind, or conflicts, lost local edits or missing upstream changes are left. 2 no verdict: bad
+// is behind or diverged, or conflicts, lost local edits or missing upstream changes are left. 2 no verdict: bad
 // usage, a failed lookup, or a refused merge. When one skill is behind and
 // another could not be checked, check exits 2 and still prints both.
 //

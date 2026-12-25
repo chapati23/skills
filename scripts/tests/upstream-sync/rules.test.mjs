@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { requireSafeTree } from "../../upstream-sync/merge.mjs";
+import { printable } from "../../upstream-sync/render.mjs";
 import { reviewUpstream } from "../../upstream-sync/review.mjs";
 import { listTree } from "../../upstream-sync/upstream.mjs";
 
@@ -46,4 +47,14 @@ test("one long crafted line is searched in bounded time", () => {
 		review("SKILL.md", "", unit.repeat(1_000_000 / unit.length));
 		assert.ok(performance.now() - started < 10_000, JSON.stringify(unit));
 	}
+});
+
+test("a very long list of hits does not overflow the stack", () => {
+	assert.equal(review("a.md", "", "https://example.com\n".repeat(200_000)).reach.length, 200_000);
+});
+
+test("invisible characters are printed as JSON-safe escapes", () => {
+	const hidden = "a\u{e0041}\u061c\u200b\u001b\nb";
+	assert.equal(printable(hidden), "a\\udb40\\udc41\\u061c\\u200b\\u001b\nb");
+	assert.equal(JSON.parse(printable(JSON.stringify(hidden))), hidden);
 });

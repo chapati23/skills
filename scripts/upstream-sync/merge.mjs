@@ -2,12 +2,12 @@
 // tree. git merge-tree does the 3-way merge; this file applies its result.
 
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { matchLineEndings } from "./line-endings.mjs";
 import { findLostChanges } from "./local-edits.mjs";
 import { reviewUpstream } from "./review.mjs";
 import { findSource, writeBase } from "./sources.mjs";
-import { changedFiles, createRepository, fetchVersions, listTree, isAncestor, localGit, openRepository, readBlob, treeAt } from "./upstream.mjs";
+import { changedFiles, compareHistory, createRepository, fetchVersions, listTree, localGit, openRepository, readBlob, treeAt } from "./upstream.mjs";
 
 const FILE_MODES = new Set(["100644", "100755"]);
 
@@ -25,6 +25,8 @@ function requireClean(root, folder) {
 	}
 }
 
+const foldPath = (path) => path.normalize("NFC").toLowerCase();
+
 // Upstream chooses these paths, so check each one before it is written.
 export function requireSafeTree(files, label) {
 	const seen = new Map();
@@ -38,13 +40,18 @@ export function requireSafeTree(files, label) {
 		// Folders too: Scripts/a and scripts/b land in one folder on macOS.
 		const parts = path.split("/");
 		for (const prefix of parts.map((_, index) => parts.slice(0, index + 1).join("/"))) {
-			const folded = prefix.normalize("NFC").toLowerCase();
+			const folded = foldPath(prefix);
 			if ((seen.get(folded) ?? prefix) !== prefix) {
 				throw new Error(`${label} holds ${seen.get(folded)} and ${prefix}, which are one path on macOS`);
 			}
 			seen.set(folded, prefix);
 		}
 	}
+}
+
+// The path of a directory entry in the form that git prints.
+function slashPath(top, entry) {
+	return relative(top, join(entry.parentPath, entry.name)).split(sep).join("/");
 }
 
 // Undefined when nothing is there, also when a parent is a file.
@@ -63,10 +70,11 @@ function statOf(file) {
 // symlinked folder would land outside the skill.
 function requireFreePaths(folder, changes) {
 	const deleted = new Set(changes.filter(({ change }) => change === "deleted").map(({ path }) => path));
+	const foldedDeleted = new Set([...deleted].map(foldPath));
 	// A folder makes room for a file only when the merge deletes all it holds.
 	const makesRoom = (path) => {
 		const entries = readdirSync(join(folder, path), { recursive: true, withFileTypes: true });
-		return entries.every((entry) => entry.isDirectory() || deleted.has(relative(folder, join(entry.parentPath, entry.name))));
+		return entries.every((entry) => entry.isDirectory() || deleted.has(slashPath(folder, entry)));
 	};
 	if (statOf(folder).isSymbolicLink()) {
 		throw new Error(`${folder} is a symlink`);
@@ -79,7 +87,9 @@ function requireFreePaths(folder, changes) {
 				throw new Error(`${parent} is an ignored file or symlink where ${path} needs a folder; move it away first`);
 			}
 		}
-		const stat = change === "added" ? statOf(join(folder, path)) : undefined;
+		// On macOS the old name of a file answers to a new letter case.
+		const recased = foldedDeleted.has(foldPath(path)) && !deleted.has(path);
+		const stat = change === "added" && !recased ? statOf(join(folder, path)) : undefined;
 		if (stat && !(stat.isDirectory() && makesRoom(path))) {
 			throw new Error(`${path} exists as, or holds, an ignored file; move it away first`);
 		}
@@ -144,46 +154,72 @@ function applyTree(folder, before, after) {
 	for (const { path } of changes.filter(({ change }) => change !== "deleted")) {
 		const file = join(folder, path);
 		mkdirSync(dirname(file), { recursive: true });
+		if (statOf(file)?.isDirectory()) {
+			// requireFreePaths found no file in it, so only empty folders go.
+			rmSync(file, { recursive: true });
+		}
 		writeFileSync(file, after.get(path).read());
 		chmodSync(file, after.get(path).mode === "100755" ? 0o755 : 0o644);
 	}
 }
 
+// The files on disk that a commit can hold. The names come from the folder and
+// not from the index: after a rename of only the letter case, a macOS index
+// still answers to the old name.
 function workingFiles(root, folder) {
+	const top = join(root, folder);
+	const paths = readdirSync(top, { recursive: true, withFileTypes: true })
+		.filter((entry) => entry.isFile())
+		.map((entry) => slashPath(top, entry));
+	const input = paths.map((path) => `${folder}/${path}\0`).join("");
+	const ignored = new Set(localGit(root)(["check-ignore", "-z", "--stdin"], { input, allow: [0, 1] }).stdout.split("\0"));
 	const files = new Map();
-	const listed = localGit(root)(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", folder]).stdout;
-	for (const path of new Set(listed.split("\0").filter(Boolean))) {
-		const file = join(root, path);
-		// A path still in the index can be deleted, or a folder by now.
-		const stat = statOf(file);
-		if (stat?.isFile()) {
-			const mode = stat.mode & 0o100 ? "100755" : "100644";
-			files.set(path.slice(folder.length + 1), { mode, read: () => readFileSync(file) });
-		}
+	for (const path of paths.filter((name) => !ignored.has(`${folder}/${name}`)).sort()) {
+		const file = join(top, path);
+		files.set(path, { place: path, mode: statOf(file).mode & 0o100 ? "100755" : "100644", read: () => readFileSync(file) });
 	}
 	return files;
 }
 
-// A line that looks like a marker counts only when neither side holds it.
-function filesWithMarkers(merged, local, upstream) {
+// Git writes longer markers for nested conflicts and across renames.
+const MARKER = /^(<{7,}|\|{7,}|={7,}|>{7,})( |\r?$)/;
+
+function countMarkers(file) {
+	const counts = new Map();
+	for (const line of file ? file.read().toString("utf8").split("\n") : []) {
+		if (MARKER.test(line)) {
+			counts.set(line, (counts.get(line) ?? 0) + 1);
+		}
+	}
+	return counts;
+}
+
+// A file can hold lines that look like markers. Only copies beyond what the
+// two sides bring are markers of this merge, so upstream text cannot excuse a
+// real one.
+function filesWithMarkers({ base, local, theirs, merged }) {
 	const found = [];
 	for (const [path, file] of merged) {
-		const markers = (content) => content.toString("utf8").split("\n").filter((line) => /^(<{7}|\|{7}|={7}|>{7})( |\r?$)/.test(line));
-		const present = markers(file.read());
-		if (present.length === 0) {
+		const present = countMarkers(file);
+		if (present.size === 0) {
 			continue;
 		}
-		const known = new Set([local, upstream].flatMap((side) => (side.has(path) ? markers(side.get(path).read()) : [])));
-		const left = present.filter((line) => !known.has(line));
+		const [inBase, inLocal, inTheirs] = [base, local, theirs].map((side) => countMarkers(side.get(path)));
+		const extra = (line) => {
+			const [before, mine, upstream] = [inBase, inLocal, inTheirs].map((counts) => counts.get(line) ?? 0);
+			return present.get(line) - Math.max(mine, upstream, mine + upstream - before);
+		};
+		const left = [...present.keys()].filter((line) => extra(line) > 0);
 		if (left.length > 0) {
-			found.push({ path, conflicts: left.filter((line) => line.startsWith("<")).length });
+			const conflicts = left.filter((line) => line.startsWith("<")).reduce((sum, line) => sum + extra(line), 0);
+			found.push({ path, place: file.place, conflicts });
 		}
 	}
 	return found;
 }
 
-function renamedUpstream(git, baseTree, upstreamTree) {
-	const fields = git(["diff-tree", "-r", "-z", "-M", "--diff-filter=R", "--name-status", baseTree, upstreamTree]).stdout.split("\0");
+function renamedFiles(git, before, after) {
+	const fields = git(["diff-tree", "-r", "-z", "-M", "--diff-filter=R", "--name-status", before, after]).stdout.split("\0");
 	const renames = new Map();
 	for (let i = 0; i + 2 < fields.length; i += 3) {
 		renames.set(fields[i + 1], fields[i + 2]);
@@ -193,15 +229,15 @@ function renamedUpstream(git, baseTree, upstreamTree) {
 
 // The same files under the paths of the base. A file that sits at both paths
 // keeps its own, so neither one hides the other.
-function atBasePaths(files, renames) {
-	const oldPath = new Map([...renames].map(([before, after]) => [after, before]));
+function atBasePaths(files, ...renameMaps) {
+	const oldPath = new Map(renameMaps.flatMap((renames) => [...renames].map(([before, after]) => [after, before])));
 	return new Map([...files].map(([path, file]) => [oldPath.has(path) && !files.has(oldPath.get(path)) ? oldPath.get(path) : path, file]));
 }
 
 // Comparing contents under one path does not show that a rename was undone.
-function undoneRenames(renames, local, working) {
+function undoneRenames(renames, otherSide, working) {
 	return [...renames]
-		.filter(([before, after]) => working.has(before) || (local.has(before) && !working.has(after)))
+		.filter(([before, after]) => working.has(before) || (otherSide.has(before) && !working.has(after)))
 		.map(([before, after]) => ({ path: before, kind: "rename is not applied", text: after }));
 }
 
@@ -210,17 +246,21 @@ function inspect(root, git, state) {
 		withContent(git, listTree(git, tree)),
 	);
 	const working = workingFiles(root, `skills/${state.skill}`);
-	const markers = filesWithMarkers(working, local, upstream);
-	const renames = renamedUpstream(git, state.baseTree, state.upstreamTree);
-	const [theirs, merged] = [upstream, working].map((files) => atBasePaths(files, renames));
-	const marked = new Map(markers.map(({ path }) => [path, true]));
-	const unsettled = atBasePaths(marked, renames);
+	const [ourRenames, theirRenames] = [state.localTree, state.upstreamTree].map((tree) => renamedFiles(git, state.baseTree, tree));
+	const ours = atBasePaths(local, ourRenames);
+	const theirs = atBasePaths(upstream, theirRenames);
+	const merged = atBasePaths(working, ourRenames, theirRenames);
+	const markers = filesWithMarkers({ base, local: ours, theirs, merged });
+	const unsettled = new Set(markers.map(({ path }) => path));
 	return {
-		markers,
-		lost: findLostChanges({ base, side: local, other: theirs, merged, unsettled }),
+		markers: markers.map(({ place, conflicts }) => ({ path: place, conflicts })),
+		lost: [
+			...findLostChanges({ base, side: ours, other: theirs, merged, unsettled }),
+			...undoneRenames(ourRenames, upstream, working),
+		],
 		missing: [
-			...findLostChanges({ base, side: theirs, other: local, merged, unsettled }),
-			...undoneRenames(renames, local, working),
+			...findLostChanges({ base, side: theirs, other: ours, merged, unsettled }),
+			...undoneRenames(theirRenames, local, working),
 		],
 	};
 }
@@ -228,7 +268,7 @@ function inspect(root, git, state) {
 // License files in the skill folder, and in the repository root, where the
 // LICENSE of some local copies came from.
 function changedLicenses(git, base, target, upstreamChanges) {
-	const isLicense = ({ path }) => /(^|\/|\.)(licen[cs]e|notice|copying)[^/]*$/i.test(path);
+	const isLicense = ({ path }) => /licen[cs]e|notice|copying|copyright/i.test(path);
 	const atRoot = changedFiles(...[base, target].map((commit) => listTree(git, commit, { recursive: false }))).filter(isLicense);
 	return [
 		...upstreamChanges.filter(isLicense).map(({ path, change }) => ({ path, text: change })),
@@ -249,9 +289,12 @@ export function merge(context, skill, to) {
 	rmSync(paths.file, { force: true });
 	const git = createRepository(paths.repository, `${context.upstreamUrl}${source.repository}`);
 	const target = fetchVersions(git, source, to);
-	// An older version is a downgrade; it needs an explicit --to.
-	if (!to && isAncestor(git, target.commit, source.base)) {
-		throw new Error(`${skill} has nothing to merge: its base already holds ${target.ref}`);
+	// Without --to, only a version that contains the base is merged: any other
+	// one would take upstream changes back out.
+	const history = compareHistory(git, source.base, target.commit);
+	if (!to && history !== "newer") {
+		const reason = { older: `its base already holds ${target.ref}`, diverged: `${target.ref} does not contain its base; compare them, then pass --to` };
+		throw new Error(`${skill} has nothing to merge: ${reason[history]}`);
 	}
 	// Lets the upstream repository read the local copy without a transfer.
 	const objects = resolve(root, local(["rev-parse", "--git-path", "objects"]).stdout.trim());
