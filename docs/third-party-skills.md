@@ -227,7 +227,9 @@ Local additions for task screens (2026-12-25). The ideas come from the video
 there names an earlier post by `@gwevans6` as the origin of the tips
 (`https://x.com/gwevans6/status/2135441238375489556`, 22 Dec 2026); the details
 on hover, selected and loading states and on the row cue come from that post.
-Neither post states a license, so no text is copied; the rules are written in
+The remaining tips
+of that earlier post are covered in the second table. Neither post states a
+license, so no text is copied; the rules are written in
 this repository's words.
 
 | Lesson | Already covered by | Added here |
@@ -246,8 +248,8 @@ this repository's words.
 Not adopted: absolute bans. Each new rule is a default with its exception, as
 the rest of `craft-floor.md` is: a short confirmation may open on a dialog, a
 list that people scan by status shows it on every row as plain text, and a
-helper line stays where people would otherwise go wrong. The other tips of the
-earlier post are out of scope, and its skill is not installed. `design-me` and
+helper line stays where people would otherwise go wrong. The skill that the
+earlier post offers is not installed. `design-me` and
 `design-review` are unchanged, because the lessons concern task screens and
 those skills make and review explanatory pages.
 
@@ -269,6 +271,39 @@ A 3-way merge can conflict at the "States" check, at the modal line of the
 Refuse list, at the start of section 3 in `new-work.md`, before "Product
 permissions" in `operate.md`, and at Setup step 3 in `SKILL.md`, besides the
 places that the 2026-12-09 entry names.
+
+The remaining tips of the `@gwevans6` post, checked the same way. Every
+addition is in "Task-screen defaults" in `operate.md` unless the row names
+another file.
+
+| Tip | Already covered by | Added here, or why not adopted |
+|---|---|---|
+| Plain customer words, one term per concept, exact button names | `clarify.md`; `craft-floor.md` "Copy" check | nothing |
+| Secondary explanations in a tooltip | `onboard.md`, for first-run help | "Quiet copy", narrowed: works by keyboard and touch, and holds nothing the task needs |
+| Each fact once per page | `clarify.md` and `distill.md`, only as commands | "Delete before you show the work" |
+| No eyebrows, zero-padded numbers, all caps | `craft-floor.md` Refuse list for the first two | "Quiet copy": sentence case |
+| No separator characters | nothing | "Quiet copy", except breadcrumbs and running text |
+| Drop unused counts, timestamps, number tiles, share bars | the deletion pass above, in part | "Delete before you show the work" names counts and timestamps |
+| Fewest borders, never nested | `craft-floor.md`: nested cards, one elevation | "Width and boxes" |
+| Color only for meaning | `operate.md` "Color", for the accent | not adopted as a general rule: Persuade and Experience choose their own color, and `mode-operate.md` allows a committed palette |
+| No glows, gradients, pulsing dots | `craft-floor.md`; detector rules `dark-glow`, `gradient-text`, `pulsing-dot` | nothing; a ban on every gradient is not adopted, for the same reason |
+| No decorative icons, no sparkles | `craft-floor.md`, for glyphs and one icon style | "Icons and logos" |
+| Hide what does not apply; empty state with an action | `clarify.md` and `operate.md` on empty states | "Sections that do not apply" |
+| Group by proximity, align exactly | `craft-floor.md` "Spacing"; `layout.md`; `polish.md` | nothing |
+| Control next to what it changes; same size for siblings | `operate.md`: same button shape | "First screen" |
+| Main content on the first laptop screen; narrow widths | `new-work.md` section 7 on viewports | "First screen"; narrow widths were covered |
+| One dominant element, one filled primary button | `distill.md` and `layout.md`, only as commands | "First screen" |
+| Shared container, no extra text widths | nothing | "Width and boxes", narrowed: prose keeps the 65-75ch measure |
+| Summary first, "Show more" | `harden.md` on pagination | "Long content", narrowed to overviews |
+| Tabs and filters in the URL | nothing | "Views in the URL" |
+| Reuse components; change all sibling pages | `polish.md` on shared components | "Sibling screens", narrowed: siblings out of scope are reported, not changed |
+| Simple but not bland, one visual anchor | `mode-operate.md`: the signature move | nothing |
+| Logos instead of words | nothing | "Icons and logos", narrowed: the logo stands beside the name |
+| Monospace only for machine text | `craft-floor.md` Refuse list | nothing |
+| Straight chart lines, square marks, isolated points | nothing | "Charts", for isolated points; the line and mark style is taste and not adopted |
+| Three options before a large redesign | `new-work.md`: the direction round | nothing; a second gate is not adopted |
+| Study a pattern library | the flow comparison above | `new-work.md` names it as a source |
+| Remove the dead code of removed UI | `polish.md` and `distill.md`, only as commands | "Delete before you show the work" |
 
 ### architecture-diagram
 
