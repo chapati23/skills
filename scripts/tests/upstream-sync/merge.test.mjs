@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { BASE_FILES, createFixture, replaceLine, SKILL } from "./helpers/sync-fixture.mjs";
@@ -335,4 +335,19 @@ test("an empty folder in the way of an upstream file is replaced", (t) => {
 	fixture.release("v1.1.0", { notes: "a file\n" });
 	assert.equal(fixture.json("merge", "demo").status, 0);
 	assert.equal(fixture.read("notes"), "a file\n");
+});
+
+test("a tracked symlink that upstream turns into a file is refused, not written through", (t) => {
+	const fixture = createFixture(t);
+	const outside = join(fixture.root, "../outside.md");
+	writeFileSync(outside, "keep\n");
+	const base = fixture.release("v1.1.0", { "link.md": { linkTo: outside } });
+	fixture.edit({ "link.md": { linkTo: outside }, "../../docs/third-party-skills.md": fixture.table().replace(fixture.base, base) });
+	fixture.release(null, { "link.md": null });
+	fixture.release("v1.2.0", { "link.md": "from upstream\n" });
+	const result = fixture.run("merge", "demo");
+	assert.equal(result.status, 2);
+	assert.match(result.stderr, /the local copy holds a symlink/);
+	assert.equal(readFileSync(outside, "utf8"), "keep\n");
+	assert.equal(fixture.status(), "");
 });

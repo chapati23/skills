@@ -311,6 +311,8 @@ export function merge(context, skill, to) {
 	const [base, mine, upstream, result] = [original.baseTree, original.localTree, original.upstreamTree, tree].map((oid) =>
 		withContent(git, listTree(git, oid)),
 	);
+	requireSafeTree(mine, "the local copy");
+	requireSafeTree(result, "the merge result");
 	// Together, so that a rename of only the letter case is refused too.
 	requireSafeTree(new Map([...mine, ...result]), "the merge");
 	const upstreamChanges = changedFiles(base, upstream);
