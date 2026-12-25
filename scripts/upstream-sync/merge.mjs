@@ -25,8 +25,6 @@ function requireClean(root, folder) {
 	}
 }
 
-const foldPath = (path) => path.normalize("NFC").toLowerCase();
-
 // Upstream chooses these paths, so check each one before it is written.
 export function requireSafeTree(files, label) {
 	const seen = new Map();
@@ -40,9 +38,9 @@ export function requireSafeTree(files, label) {
 		// Folders too: Scripts/a and scripts/b land in one folder on macOS.
 		const parts = path.split("/");
 		for (const prefix of parts.map((_, index) => parts.slice(0, index + 1).join("/"))) {
-			const folded = foldPath(prefix);
+			const folded = prefix.normalize("NFC").toLowerCase();
 			if ((seen.get(folded) ?? prefix) !== prefix) {
-				throw new Error(`${label} holds ${seen.get(folded)} and ${prefix}, which are one path on macOS`);
+				throw new Error(`${label} holds ${seen.get(folded)} and ${prefix}, which are one path on macOS; sync this skill by hand`);
 			}
 			seen.set(folded, prefix);
 		}
@@ -70,7 +68,6 @@ function statOf(file) {
 // symlinked folder would land outside the skill.
 function requireFreePaths(folder, changes) {
 	const deleted = new Set(changes.filter(({ change }) => change === "deleted").map(({ path }) => path));
-	const foldedDeleted = new Set([...deleted].map(foldPath));
 	// A folder makes room for a file only when the merge deletes all it holds.
 	const makesRoom = (path) => {
 		const entries = readdirSync(join(folder, path), { recursive: true, withFileTypes: true });
@@ -87,9 +84,7 @@ function requireFreePaths(folder, changes) {
 				throw new Error(`${parent} is an ignored file or symlink where ${path} needs a folder; move it away first`);
 			}
 		}
-		// On macOS the old name of a file answers to a new letter case.
-		const recased = foldedDeleted.has(foldPath(path)) && !deleted.has(path);
-		const stat = change === "added" && !recased ? statOf(join(folder, path)) : undefined;
+		const stat = change === "added" ? statOf(join(folder, path)) : undefined;
 		if (stat && !(stat.isDirectory() && makesRoom(path))) {
 			throw new Error(`${path} exists as, or holds, an ignored file; move it away first`);
 		}
@@ -163,9 +158,7 @@ function applyTree(folder, before, after) {
 	}
 }
 
-// The files on disk that a commit can hold. The names come from the folder and
-// not from the index: after a rename of only the letter case, a macOS index
-// still answers to the old name.
+// The files on disk that a commit can hold.
 function workingFiles(root, folder) {
 	const top = join(root, folder);
 	const paths = readdirSync(top, { recursive: true, withFileTypes: true })
@@ -197,9 +190,11 @@ function countMarkers(file) {
 // A file can hold lines that look like markers. Only copies beyond what the
 // two sides bring are markers of this merge, so upstream text cannot excuse a
 // real one.
-function filesWithMarkers({ base, local, theirs, merged }) {
+function filesWithMarkers({ base, local, theirs, working, basePath }) {
 	const found = [];
-	for (const [path, file] of merged) {
+	// Every file on disk: a conflicting rename leaves two files with one base.
+	for (const [place, file] of working) {
+		const path = basePath.get(place) ?? place;
 		const present = countMarkers(file);
 		if (present.size === 0) {
 			continue;
@@ -212,7 +207,7 @@ function filesWithMarkers({ base, local, theirs, merged }) {
 		const left = [...present.keys()].filter((line) => extra(line) > 0);
 		if (left.length > 0) {
 			const conflicts = left.filter((line) => line.startsWith("<")).reduce((sum, line) => sum + extra(line), 0);
-			found.push({ path, place: file.place, conflicts });
+			found.push({ path, place, conflicts });
 		}
 	}
 	return found;
@@ -227,10 +222,14 @@ function renamedFiles(git, before, after) {
 	return renames;
 }
 
+function basePaths(...renameMaps) {
+	return new Map(renameMaps.flatMap((renames) => [...renames].map(([before, after]) => [after, before])));
+}
+
 // The same files under the paths of the base. A file that sits at both paths
 // keeps its own, so neither one hides the other.
 function atBasePaths(files, ...renameMaps) {
-	const oldPath = new Map(renameMaps.flatMap((renames) => [...renames].map(([before, after]) => [after, before])));
+	const oldPath = basePaths(...renameMaps);
 	return new Map([...files].map(([path, file]) => [oldPath.has(path) && !files.has(oldPath.get(path)) ? oldPath.get(path) : path, file]));
 }
 
@@ -250,7 +249,7 @@ function inspect(root, git, state) {
 	const ours = atBasePaths(local, ourRenames);
 	const theirs = atBasePaths(upstream, theirRenames);
 	const merged = atBasePaths(working, ourRenames, theirRenames);
-	const markers = filesWithMarkers({ base, local: ours, theirs, merged });
+	const markers = filesWithMarkers({ base, local: ours, theirs, working, basePath: basePaths(ourRenames, theirRenames) });
 	const unsettled = new Set(markers.map(({ path }) => path));
 	return {
 		markers: markers.map(({ place, conflicts }) => ({ path: place, conflicts })),
@@ -312,8 +311,8 @@ export function merge(context, skill, to) {
 	const [base, mine, upstream, result] = [original.baseTree, original.localTree, original.upstreamTree, tree].map((oid) =>
 		withContent(git, listTree(git, oid)),
 	);
-	requireSafeTree(mine, "the local copy");
-	requireSafeTree(result, "the merge result");
+	// Together, so that a rename of only the letter case is refused too.
+	requireSafeTree(new Map([...mine, ...result]), "the merge");
 	const upstreamChanges = changedFiles(base, upstream);
 	const review = reviewUpstream(upstreamChanges, base, upstream);
 	review.licenses = changedLicenses(git, source.base, target.commit, upstreamChanges);

@@ -291,6 +291,14 @@ test("the longer markers of a conflict across renames are found", (t) => {
 	assert.ok(result.markers.length > 0);
 	const settled = result.conflicts.flatMap(({ path }) => ["--settled", path]);
 	assert.match(fixture.run("record-base", "demo", ...settled).stdout, /conflict markers left/);
+
+	// Each destination counts by itself, whichever one is settled first.
+	const [mine, theirs] = ["reference/mine.md", "reference/theirs.md"];
+	const conflict = fixture.read(mine);
+	for (const [open, done] of [[mine, theirs], [theirs, mine]]) {
+		fixture.write({ [open]: conflict, [done]: old("old two, local") });
+		assert.deepEqual(fixture.json("verify", "demo").markers.map(({ path }) => path), [open]);
+	}
 });
 
 test("renames on our side, or the same one on both, are no lost edits", (t) => {
@@ -309,13 +317,16 @@ test("renames on our side, or the same one on both, are no lost edits", (t) => {
 	}
 });
 
-test("a rename of only the letter case is applied", (t) => {
-	const fixture = createFixture(t);
-	fixture.release("v1.1.0", { [GUIDE]: null });
-	fixture.release("v1.2.0", { "reference/Guide.md": BASE_FILES[GUIDE] });
-	const result = fixture.json("merge", "demo");
-	assert.equal(result.status, 0, JSON.stringify(result));
-	assert.deepEqual(readdirSync(join(fixture.localSkill, "reference")).sort(), ["Guide.md", "old.md"]);
+test("a rename of only the letter case, of a file or a folder, is refused", (t) => {
+	for (const [before, after] of [[GUIDE, "reference/Guide.md"], ["scripts", "Scripts/run.sh"]]) {
+		const fixture = createFixture(t);
+		fixture.release("v1.1.0", { [before]: null });
+		fixture.release("v1.2.0", { [after]: "new\n" });
+		const result = fixture.run("merge", "demo");
+		assert.equal(result.status, 2);
+		assert.match(result.stderr, /one path on macOS; sync this skill by hand/);
+		assert.equal(fixture.status(), "");
+	}
 });
 
 test("an empty folder in the way of an upstream file is replaced", (t) => {
