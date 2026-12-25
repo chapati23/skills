@@ -227,50 +227,51 @@ Local additions for task screens (2026-12-25). The ideas come from the video
 there names an earlier post by `@gwevans6` as the origin of the tips
 (`https://x.com/gwevans6/status/2135441238375489556`, 22 Dec 2026); the details
 on hover, selected and loading states and on the row cue come from that post.
-The remaining tips
-of that earlier post are covered in the second table. Neither post states a
-license, so no text is copied; the rules are written in
-this repository's words.
+The second table covers its remaining tips. Neither post states a license, so
+no text is copied; the rules are written in this repository's words.
 
 | Lesson | Already covered by | Added here |
 |---|---|---|
 | 1. No colored left borders | `craft-floor.md` Refuse list; detector rule `side-tab` | nothing |
 | 2. Delete extra text | `clarify.md`: "Say each idea once", helper text must not restate the control | "Explanations nobody needs": no helper line, intro or button note by default |
-| 3. Never nest modals | `operate.md`: "Modal as first thought"; `craft-floor.md` on a needless modal | the dialog-from-a-dialog rule in the Refuse list |
+| 3. Never nest modals | `operate.md`: "Modal as first thought"; `craft-floor.md` on a needless modal | "No dialog from a dialog" in `craft-floor.md` |
 | 4. Plain copy | "Slogans on task screens", for screen titles only | the same rule for section headings, row labels and buttons |
 | 5. Critique, then delete more | `distill.md`, only as a command | "Delete before you show the work" in `operate.md` |
 | 6. Badges are for exceptions | "Standing-state badges", which allowed a badge on every row | the list rule in "Standing-state badges" |
-| 7. No layout shift | `polish.md` and `optimize.md`, for images and page metrics | the "States" check: late content, hover, selection; content opened on purpose may move the layout |
+| 7. No layout shift | `polish.md` and `optimize.md`, for images and page metrics | "No layout shift" in `craft-floor.md`; content opened on purpose may move the layout |
 | 8. Full row clickable | nothing | "Row targets" in `operate.md`, with keyboard focus, no nested controls, and table markup kept |
 | 9. Study real apps | `new-work.md`, only when the user picks the category standard | the flow comparison at the start of `new-work.md` section 3 |
-| 10. One skeleton | `operate.md`: "Skeleton states for loading" | the "States" check: one skeleton in the final layout's shape, no flash of the empty state, no skeleton over loaded content on a refresh |
+| 10. One skeleton | `operate.md`: "Skeleton states for loading" | "One skeleton" in `craft-floor.md`; a refresh keeps the loaded content |
 
 Not adopted: absolute bans. Each new rule is a default with its exception, as
 the rest of `craft-floor.md` is: a short confirmation may open on a dialog, a
 list that people scan by status shows it on every row as plain text, and a
 helper line stays where people would otherwise go wrong. The skill that the
-earlier post offers is not installed. `design-me` and
-`design-review` are unchanged, because the lessons concern task screens and
-those skills make and review explanatory pages.
+earlier post offers is not installed. `design-me` and `design-review` are
+unchanged, because the lessons concern task screens and those skills make and
+review explanatory pages.
 
-- `reference/craft-floor.md`: the "States" check and the modal line are
-  extended, both marked "local edit"; the local section "Copy and status
-  tells" gains one rule and two extended rules.
+- `reference/craft-floor.md`: the local section "Copy and status tells" gains
+  one rule and two extended rules. A new section "States and overlays (local
+  addition)" holds the layout-shift, skeleton and dialog rules. Its first line
+  sends every Operate edit to `operate.md`, because the skill reads
+  `craft-floor.md` before every UI edit and `operate.md` only on demand.
 - `reference/operate.md`: a new section "Task-screen defaults (local
-  addition)". Setup step 3 of `SKILL.md` gains one sentence, marked "local
-  edit", that makes every Operate edit read this file with `craft-floor.md`.
+  addition)".
 - `reference/new-work.md`: one paragraph at the start of section 3, marked
   "local addition".
 - `reference/critique.md` and `reference/clarify.md`: the existing local
   bullets name the new rules.
 
-Known limit: the finish reviewer reads only the Refuse list, so of these rules
-it applies only the dialog rule.
+Known limit: the finish reviewer reads only the Refuse list, so it applies
+none of these rules. The builder and `critique` do.
 
-A 3-way merge can conflict at the "States" check, at the modal line of the
-Refuse list, at the start of section 3 in `new-work.md`, before "Product
-permissions" in `operate.md`, and at Setup step 3 in `SKILL.md`, besides the
-places that the 2026-12-09 entry names.
+Upstream 4.13.21 was compared too, ahead of the next sync: it covers none of
+the rules added here, so none was left out. The new text stands in blocks of
+its own, not inside upstream sentences. A 3-way merge can conflict at the end
+of `craft-floor.md`, at the start of section 3 in `new-work.md`, and before
+"Product permissions" in `operate.md`, besides the places that the 2026-12-09
+entry names.
 
 The remaining tips of the `@gwevans6` post, checked the same way. Every
 addition is in "Task-screen defaults" in `operate.md` unless the row names
