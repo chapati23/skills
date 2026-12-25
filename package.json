@@ -7,7 +7,7 @@
   "scripts": {
     "check:shell": "node scripts/check-shell-size.mjs",
     "leak-check": "bash scripts/leak-check.sh",
-    "test:scripts": "node --test scripts/tests/check-shell-size/*.test.mjs scripts/tests/validate-skills/*.test.mjs scripts/tests/test-skills/*.test.mjs scripts/tests/leak-check/*.test.mjs",
+    "test:scripts": "node --test scripts/tests/check-shell-size/*.test.mjs scripts/tests/validate-skills/*.test.mjs scripts/tests/test-skills/*.test.mjs scripts/tests/leak-check/*.test.mjs scripts/tests/upstream-sync/*.test.mjs",
     "test:skills": "bash scripts/test-skills.sh",
     "validate:skills": "node scripts/validate-skills.mjs"
   },
