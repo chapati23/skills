@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, statSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { BASE_FILES, createFixture, replaceLine, SKILL } from "./helpers/sync-fixture.mjs";
@@ -13,7 +13,7 @@ test("a clean merge keeps both sides and leaves the base for record-base", (t) =
 	const commit = fixture.release("v1.1.0", edited("eight", "eight, upstream"));
 	const result = fixture.json("merge", "demo");
 	assert.equal(result.status, 0, result.stderr);
-	assert.deepEqual([result.conflicts, result.lost, result.markers], [[], [], []]);
+	assert.deepEqual([result.conflicts, result.lost, result.missing, result.markers], [[], [], [], []]);
 	assert.match(fixture.read(GUIDE), /two, local\n[^]*eight, upstream\n/);
 	assert.match(fixture.table(), new RegExp(fixture.base));
 	assert.equal(fixture.run("record-base", "demo").status, 0);
@@ -29,14 +29,14 @@ test("a conflict leaves markers and blocks record-base until it is settled", (t)
 	const result = fixture.json("merge", "demo");
 	assert.equal(result.status, 10);
 	assert.deepEqual(result.markers, [{ path: GUIDE, conflicts: 1 }]);
-	assert.deepEqual(result.lost, []);
+	assert.deepEqual([result.lost, result.missing], [[], []]);
 	assert.match(fixture.read(GUIDE), /<{7} local\ntwo, local\n={7}\ntwo, upstream\n>{7} upstream\n/);
 	assert.match(fixture.run("record-base", "demo").stdout, /conflict markers left/);
 
 	fixture.write(edited("two", "two, upstream"));
 	const verify = fixture.json("verify", "demo");
 	assert.equal(verify.status, 10);
-	assert.deepEqual(verify.lost, [{ path: GUIDE, kind: "local line vanished", text: "two, local" }]);
+	assert.deepEqual(verify.lost, [{ path: GUIDE, kind: "added line is gone", text: "two, local" }]);
 	assert.equal(fixture.run("record-base", "demo").status, 10);
 	assert.match(fixture.table(), new RegExp(fixture.base));
 	assert.equal(fixture.run("record-base", "demo", "--accept-lost", "1").status, 0);
@@ -67,8 +67,10 @@ test("a file edited here and deleted upstream is a conflict that keeps our file"
 	assert.equal(result.status, 10);
 	assert.deepEqual(result.conflicts.map(({ path, type }) => [path, type]), [[GUIDE, "modify/delete"]]);
 	assert.match(fixture.read(GUIDE), /two, local/);
-	assert.match(fixture.run("record-base", "demo").stdout, /--settled reference\/guide.md/);
-	assert.equal(fixture.run("record-base", "demo", "--settled", GUIDE).status, 0);
+	assert.deepEqual(result.missing, [{ path: GUIDE, kind: "removed file is back" }]);
+	assert.match(fixture.run("record-base", "demo", "--accept-missing", "1").stdout, /--settled: "reference\/guide.md"/);
+	assert.match(fixture.run("record-base", "demo", "--settled", GUIDE).stdout, /1 upstream changes are missing/);
+	assert.equal(fixture.run("record-base", "demo", "--settled", GUIDE, "--accept-missing", "1").status, 0);
 });
 
 test("a file deleted here and changed upstream is a conflict", (t) => {
@@ -78,7 +80,7 @@ test("a file deleted here and changed upstream is a conflict", (t) => {
 	const result = fixture.json("merge", "demo");
 	assert.equal(result.status, 10);
 	assert.equal(result.conflicts[0].type, "modify/delete");
-	assert.deepEqual(result.lost, [{ path: GUIDE, kind: "file removed locally is back" }]);
+	assert.deepEqual(result.lost, [{ path: GUIDE, kind: "removed file is back" }]);
 });
 
 test("verify finds lost lines, returned lines and lost modes after a merge", (t) => {
@@ -92,10 +94,10 @@ test("verify finds lost lines, returned lines and lost modes after a merge", (t)
 	const { status, lost } = fixture.json("verify", "demo");
 	assert.equal(status, 10);
 	assert.deepEqual(lost.map(({ path, kind }) => `${path}: ${kind}`), [
-		"SKILL.md: local line vanished",
-		"local.md: locally edited file is gone",
-		`${GUIDE}: line removed locally is back`,
-		"scripts/run.sh: local file mode 100755 is gone",
+		"SKILL.md: added line is gone",
+		"local.md: changed file is gone, or ignored by git",
+		`${GUIDE}: removed line is back`,
+		"scripts/run.sh: file mode 100755 is gone",
 	]);
 });
 
@@ -154,13 +156,14 @@ test("uncommitted work in the skill folder stops the merge", (t) => {
 	assert.match(fixture.read(GUIDE), /work in progress/);
 });
 
-test("an added file that .gitignore hides is reported", (t) => {
+test("a file that .gitignore hides is a missing upstream change", (t) => {
 	const fixture = createFixture(t);
 	fixture.edit({ "../../.gitignore": "dist/\n" });
 	fixture.release("v1.1.0", { "dist/tool.js": "run()\n" });
 	const result = fixture.json("merge", "demo");
 	assert.equal(result.status, 10);
-	assert.deepEqual(result.ignored, ["skills/demo/dist/tool.js"]);
+	assert.deepEqual(result.missing, [{ path: "dist/tool.js", kind: "changed file is gone, or ignored by git" }]);
+	assert.equal(fixture.run("record-base", "demo").status, 10);
 });
 
 test("--to merges the named version", (t) => {
@@ -188,4 +191,55 @@ test("a copy with other line endings merges and keeps them", (t) => {
 	assert.deepEqual([result.lineEndings, result.lost], [[GUIDE], []]);
 	const both = replaceLine(GUIDE, "two", "two, local").replace("eight", "eight, upstream");
 	assert.equal(fixture.read(GUIDE), crlf(both));
+});
+
+test("record-base refuses when the merge was undone", (t) => {
+	const fixture = createFixture(t);
+	fixture.release("v1.1.0", edited("two", "two, upstream"));
+	assert.equal(fixture.json("merge", "demo").status, 0);
+	fixture.write(BASE_FILES);
+	assert.match(fixture.run("record-base", "demo").stdout, /2 upstream changes are missing/);
+	assert.match(fixture.table(), new RegExp(fixture.base));
+});
+
+test("a write never follows an ignored symlink out of the skill folder", (t) => {
+	const fixture = createFixture(t);
+	fixture.edit({ "../../.gitignore": "cache\n" });
+	const outside = join(fixture.root, "../outside");
+	mkdirSync(outside);
+	symlinkSync(outside, join(fixture.localSkill, "cache"));
+	fixture.release("v1.1.0", { "cache/new.md": "new\n" });
+	const result = fixture.run("merge", "demo");
+	assert.equal(result.status, 2);
+	assert.match(result.stderr, /ignored file or symlink/);
+	assert.deepEqual(readdirSync(outside), []);
+	assert.equal(fixture.status(), "");
+});
+
+test("an upstream file replaced by a folder of that name is applied", (t) => {
+	const fixture = createFixture(t);
+	fixture.release("v1.1.0", { [GUIDE]: null });
+	fixture.release("v1.2.0", { [`${GUIDE}/part.md`]: "part\n" });
+	const result = fixture.json("merge", "demo");
+	assert.equal(result.status, 0, result.stderr);
+	assert.equal(fixture.read(`${GUIDE}/part.md`), "part\n");
+	assert.equal(fixture.run("verify", "demo").status, 0);
+});
+
+test("an older release is merged only with --to", (t) => {
+	const fixture = createFixture(t);
+	const base = fixture.release(null, edited("two", "two, unreleased"));
+	fixture.edit({ ...edited("two", "two, unreleased"), "../../docs/third-party-skills.md": fixture.table().replace(fixture.base, base) });
+	const result = fixture.run("merge", "demo");
+	assert.equal(result.status, 2);
+	assert.match(result.stderr, /nothing to merge/);
+	assert.equal(fixture.json("merge", "demo", "--to", "v1.0.0").status, 0);
+});
+
+test("a license file that upstream drops is listed", (t) => {
+	const fixture = createFixture(t);
+	const base = fixture.release("v1.1.0", { "scripts/tool.LICENSE": "terms\n" });
+	fixture.edit({ "scripts/tool.LICENSE": "terms\n", "../../docs/third-party-skills.md": fixture.table().replace(fixture.base, base) });
+	fixture.release("v1.2.0", { "scripts/tool.LICENSE": null });
+	assert.deepEqual(fixture.json("merge", "demo").review.licenses, [{ path: "scripts/tool.LICENSE", text: "deleted" }]);
 });

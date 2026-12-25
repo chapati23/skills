@@ -5,7 +5,7 @@ const SCRIPT_NAME = /\.(sh|bash|zsh|fish|[cm]?[jt]sx?|py|rb|pl|php|lua|ps1|cmd|b
 const PIN_NAME = /(checksum|sha256|\.lock$|lock\.json$|(^|\/)[^/]*version[^/]*$)/i;
 const PIN_LINE = /\b[0-9a-f]{40,}\b|\bversion\b.{0,20}\d+\.\d+|\b(engine|launcher)\b.{0,40}\d+\.\d+/i;
 const REACH_LINE =
-	/https?:\/\/|\b(curl|wget|fetch\(|XMLHttpRequest|WebSocket|sendBeacon|EventSource|urllib|npx|npm (i|install)|pip3? install|brew install|sudo)|\b(telemetry|analytics|usage data|phones? home|opt[- ]?out|sign(ed|s|ing)?[- ]?(in|up)|log(ged|s|ging)?[- ]?in|oauth|api[ _-]?keys?|(access|auth|bearer)[ _-]?tokens?|credentials?|cookies?|upload(s|ed|ing)?)\b/i;
+	/https?:\/\/|\bfetch\(|\b(curl|wget|XMLHttpRequest|WebSocket|sendBeacon|EventSource|urllib|npx|npm (i|install)|pip3? install|brew install|sudo|telemetry|analytics|usage data|phones? home|opt[- ]?out|sign(ed|s|ing)?[- ]?(in|up)|log(ged|s|ging)?[- ]?in|oauth|api[ _-]?keys?|(access|auth|bearer)[ _-]?tokens?|credentials?|cookies?|upload(s|ed|ing)?)\b/i;
 const POLICY_LINE = /implicit[_-]invocation|disable-model-invocation|user-invocable|allowed-tools|argument-hint|short_description|default_prompt/i;
 const CONTEXT = 70;
 
@@ -41,7 +41,7 @@ function matches(pattern, lines) {
 }
 
 function frontmatter(content) {
-	return /^---\n(.*?)\n---(\n|$)/s.exec(content.toString("utf8"))?.[1] ?? "";
+	return /^---\r?\n(.*?)\r?\n---(\r?\n|$)/s.exec(content.toString("utf8"))?.[1] ?? "";
 }
 
 function frontmatterChanges(path, before, after) {

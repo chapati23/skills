@@ -123,9 +123,14 @@ export function isAncestor(git, older, newer) {
 	return git(["merge-base", "--is-ancestor", older, newer], { allow: [0, 1] }).status === 0;
 }
 
-export function listTree(git, tree) {
+export function listTree(git, tree, { recursive = true } = {}) {
 	const files = new Map();
-	for (const entry of git(["ls-tree", "-r", "-z", tree]).stdout.split("\0").filter(Boolean)) {
+	const { stdout } = git(["ls-tree", ...(recursive ? ["-r"] : []), "-z", tree]);
+	// Decoding replaced a byte: the name on disk would be another one.
+	if (stdout.includes("\ufffd")) {
+		throw new Error("a file name upstream is not valid UTF-8; sync this skill by hand");
+	}
+	for (const entry of stdout.split("\0").filter(Boolean)) {
 		const [, mode, oid, path] = /^(\d+) \w+ ([0-9a-f]+)\t(.*)$/s.exec(entry);
 		files.set(path, { mode, oid });
 	}

@@ -34,10 +34,13 @@ function section(title, items, format) {
 
 const located = ({ path, line, text }) => `${path}${line ? `:${line}` : ""}: ${text}`;
 
-function renderState({ markers, lost }) {
+const change = ({ path, kind, text }) => `${path}: ${kind}${text ? `: ${text}` : ""}`;
+
+function renderState({ markers, lost, missing }) {
 	return [
 		section("Files with conflict markers", markers, ({ path, conflicts }) => `${path}: ${conflicts}`),
-		section("Local edits lost", lost, ({ path, kind, text }) => `${path}: ${kind}${text ? `: ${text}` : ""}`),
+		section("Local edits lost", lost, change),
+		section("Upstream changes missing", missing, change),
 	];
 }
 
@@ -49,7 +52,6 @@ export function renderMerge(result) {
 		section("Conflicts", result.conflicts, ({ type, message }) => `${type}: ${message}`),
 		...renderState(result),
 		section("Files kept in our line endings", result.lineEndings, (path) => path),
-		section("Added files that .gitignore hides", result.ignored, (path) => path),
 		"Review by hand (upstream changes, untrusted text):",
 		section("Scripts and executables", review.scripts, located),
 		section("Version pins and checksums", review.pins, located),

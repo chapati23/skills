@@ -4,7 +4,8 @@
 //   node scripts/upstream-sync.mjs check [skill...] [--json]
 //   node scripts/upstream-sync.mjs merge <skill> [--to <tag or commit>] [--json]
 //   node scripts/upstream-sync.mjs verify <skill> [--json]
-//   node scripts/upstream-sync.mjs record-base <skill> [--settled <path>]... [--accept-lost <count>]
+//   node scripts/upstream-sync.mjs record-base <skill> [--settled <path>]...
+//        [--accept-lost <count>] [--accept-missing <count>]
 //
 // The sources come from the table in docs/third-party-skills.md, which also
 // holds the procedure. No command runs a file from upstream.
@@ -12,14 +13,16 @@
 // check        compares the recorded base with the newest upstream version.
 // merge        merges upstream into skills/<skill> in the working tree. It
 //              does not stage, commit, or change the recorded base.
-// verify       repeats the local-edit check after conflicts were settled.
+// verify       after conflicts were settled, lists the local edits that were
+//              lost and the upstream changes that are missing.
 // record-base  writes the merged commit into the table. It refuses while a
 //              conflict marker is left, while a conflict that has no markers
 //              is not named with --settled, and while the number of lost local
-//              edits differs from --accept-lost (default 0).
+//              edits or missing upstream changes differs from --accept-lost or
+//              --accept-missing (default 0).
 //
 // Exit status: 0 up to date, or done with nothing left to settle. 10 a skill
-// is behind, or conflicts or lost local edits are left. 2 no verdict: bad
+// is behind, or conflicts, lost local edits or missing upstream changes are left. 2 no verdict: bad
 // usage, a failed lookup, or a refused merge. When one skill is behind and
 // another could not be checked, check exits 2 and still prints both.
 //
@@ -37,13 +40,14 @@ const OK = 0;
 const NO_VERDICT = 2;
 const WORK_LEFT = 10;
 const USAGE =
-	"usage: upstream-sync.mjs check [skill...] | merge <skill> [--to <ref>] | verify <skill> | record-base <skill> [--settled <path>]... [--accept-lost <count>]";
+	"usage: upstream-sync.mjs check [skill...] | merge <skill> [--to <ref>] | verify <skill> | record-base <skill> [--settled <path>]... [--accept-lost <count>] [--accept-missing <count>]";
 
 const OPTIONS = {
 	json: { type: "boolean", default: false },
 	to: { type: "string" },
 	settled: { type: "string", multiple: true, default: [] },
 	"accept-lost": { type: "string", default: "0" },
+	"accept-missing": { type: "string", default: "0" },
 	root: { type: "string" },
 	"upstream-url": { type: "string", default: "https://github.com/" },
 };
@@ -61,23 +65,23 @@ function runCheck(context, skills, options) {
 function runMerge(context, skill, options) {
 	const result = merge(context, skill, options.to);
 	print(result, options.json, renderMerge);
-	return result.conflicts.length + result.lost.length + result.ignored.length > 0 ? WORK_LEFT : OK;
+	return result.conflicts.length + result.lost.length + result.missing.length > 0 ? WORK_LEFT : OK;
 }
 
 function runVerify(context, skill, options) {
 	const result = verify(context, skill);
 	print(result, options.json, renderVerify);
-	return result.markers.length + result.lost.length > 0 ? WORK_LEFT : OK;
+	return result.markers.length + result.lost.length + result.missing.length > 0 ? WORK_LEFT : OK;
 }
 
 function runRecordBase(context, skill, options) {
-	if (!/^\d+$/.test(options["accept-lost"])) {
-		throw new Error("--accept-lost needs a number");
-	}
-	const result = recordBase(context, skill, {
-		settled: options.settled,
-		acceptLost: Number(options["accept-lost"]),
+	const [acceptLost, acceptMissing] = ["accept-lost", "accept-missing"].map((name) => {
+		if (!/^\d+$/.test(options[name])) {
+			throw new Error(`--${name} needs a number`);
+		}
+		return Number(options[name]);
 	});
+	const result = recordBase(context, skill, { settled: options.settled, acceptLost, acceptMissing });
 	if (result.refused.length > 0) {
 		console.log(printable(`${skill}: base not recorded\n  ${result.refused.join("\n  ")}`));
 		return WORK_LEFT;
