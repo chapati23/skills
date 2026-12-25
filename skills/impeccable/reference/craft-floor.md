@@ -62,7 +62,7 @@ The detector flags a few surface patterns here (a pulsing dot, buzzwords); it ca
 
 ## States and overlays (local addition)
 
-On an Operate surface, also read "Task-screen defaults" in [operate.md](operate.md) before you edit.
+On an Operate surface, whether you build, edit, or critique it, now open [operate.md](operate.md) and apply its "Task-screen defaults" too. They are not repeated here.
 
 - **No layout shift.** Late content, hover, and selection never push the layout around: reserve their space, and keep the font weight on selection. Content that the person opens on purpose may move what follows.
 - **One skeleton.** A region that uses a skeleton for its first load shows one, with the final layout's shape, row height, and header, until the content replaces it: never a chain of different skeletons. The empty state never flashes before the data arrives. A refresh keeps the loaded content in place.
