@@ -38,7 +38,7 @@ To take upstream changes, one skill per pull request:
 | `teach` | `mattpocock/skills` | `skills/productivity/teach` | MIT | unknown | none | manual: the import commit was not recorded |
 | `impeccable` | `pbakaus/impeccable` | `.agents/skills/impeccable` | Apache-2.0 | `b4bff1626c344067788c2679f048a20057c7cc5a` | `skill-v*` | merge |
 | `wait-what` | `mattpocock/skills` | `skills/productivity/wait-what` | MIT | `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d` | none | merge |
-| `ketchup` | `cursor/plugins` | `pstack/skills/ketchup` | MIT (pstack/LICENSE) | `978ca6e9c0e012047cd5058b8e829240336e704e` | none | manual: the local text is a rewrite |
+| `ketchup` | `cursor/plugins` | `pstack/skills/ketchup` | MIT (pstack/LICENSE) | `bc1443790cc980d0ea857663260a831299884508` | none | manual: the local text is a rewrite |
 | `architecture-diagram` | `konraddzbik/architecture-diagram-skill` | `skills/architecture-diagram` | MIT | `e0e43282dd9c9a3482331e674b39d518c2239c29` | `v*` | merge |
 
 `typefully` started from `gisk0/typefully-skill`; its `SKILL.md` frontmatter records the origin. `gisk0/typefully-skill` is MIT, with the same copyright holder as this repository, and `skills/typefully/LICENSE` is its `LICENSE` file unchanged.
@@ -69,6 +69,12 @@ Two local edits followed the import: the skill requires a subdirectory when work
 ### ketchup
 
 The local `SKILL.md` rewrites the upstream text in short sentences, drops the reference to pstack's `/bro` skill, and adds two sentences about drift: "Do not rely on what this chat said earlier" and Gather step 3. The description and the boundary sentence name explicit invocation in each runtime (`/ketchup` in Claude Code, `$ketchup` in Codex). Write step 1 stops early only when nothing still runs (agents, CI, background commands). A 3-way merge with upstream will conflict in most lines.
+
+Compared by hand with upstream `bc14437` on 2026-12-26:
+
+- Taken, in our words: every result carries its state, and nothing that waits on the user is called done; a decision that covers several items lists each item with its link, evidence and risk; the recommendation names its evidence, its risk, what must happen first and what cannot be undone; reported numbers are checked; no invented decisions, and no steps that nobody asked for or needs, except an irreversible one that waits on the user. Upstream gives that exception one line; here it gets the normal brief (local edit). Also taken: no hashes, paths or test counts unless the user needs them; existing screenshots and videos of a visible change are shown.
+- Not taken: the word budgets, because they compete with the rule to never cut an item; "pictures first", new diagrams and the pointers to `/bro` and `/visualize`, which this repository does not have; the "No screenshot yet" label.
+- Kept from ours: the opening sentence gives the number of action items, and each brief says why the decision matters now and what happens without an answer. Upstream dropped both.
 
 ### impeccable
 
