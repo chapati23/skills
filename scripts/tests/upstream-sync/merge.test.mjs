@@ -432,3 +432,15 @@ test("a line that upstream itself brings does not replace a lost local line", (t
 	const verify = fixture.json("verify", "demo");
 	assert.deepEqual([verify.lost.length, verify.versionUpdates], [1, []]);
 });
+
+test("a skill name that is a path is refused and deletes nothing", (t) => {
+	const fixture = createFixture(t);
+	const folder = join(fixture.root, "keep.incoming.git");
+	mkdirSync(folder);
+	for (const command of ["merge", "verify", "record-base"]) {
+		const result = fixture.run(command, "../../keep");
+		assert.equal(result.status, 2);
+		assert.match(result.stderr, /has no row/);
+	}
+	assert.ok(existsSync(folder));
+});

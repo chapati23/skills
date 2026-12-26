@@ -11,13 +11,14 @@ function skillVersion(files) {
 	let parent;
 	let childIndent;
 	for (const line of frontmatter(files.get("SKILL.md")?.read() ?? "").split("\n")) {
-		if (line.trim() === "") {
+		if (/^\s*(#|$)/.test(line)) {
 			continue;
 		}
 		const [, indent, key, value] = /^( *)([\w-]+):(.*)$/.exec(line.trimEnd()) ?? [];
 		const depth = line.search(/\S/);
 		if (depth === 0) {
-			parent = key;
+			// Text after the key makes it a scalar, not a mapping.
+			parent = /^\s*(#.*)?$/.test(value ?? "") ? key : undefined;
 			childIndent = undefined;
 		} else {
 			childIndent ??= depth;

@@ -20,6 +20,8 @@ test("only the whole old version and commit are replaced", () => {
 test("the version comes from the version field, not from other text", () => {
 	const description = (version) => `description: |\n  Example:\n  version: ${version}\nmetadata:\n  version: "2.0"\n  more:\n    version: ${version}`;
 	assert.equal(update(description("1.5.0"), description("1.7.0"))("1.5.0"), "1.5.0");
+	const notes = (version) => `metadata: # about\n    # a comment\n  notes: |\n    version: ${version}`;
+	assert.equal(update(notes("1.5.0"), notes("1.7.0"))("1.5.0"), "1.5.0");
 	assert.equal(update('metadata:\n  version: "1.5.0"', "metadata:\r\n    version: 1.7.0\r")("1.5.0"), "1.7.0");
 	assert.equal(update('version: "v1.5.0"', "version: 1.7.0 # stable")("1.5.0"), "1.7.0");
 	for (const unclear of ["name: demo", "version: next", "version: 1.7.0\nmetadata:\n  version: 1.8.0"]) {

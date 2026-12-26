@@ -12,11 +12,14 @@ import { versionUpdate } from "./versions.mjs";
 
 const FILE_MODES = new Set(["100644", "100755"]);
 
+// The record of a merge, inside its repository so that one rename replaces both.
+const RECORD = "upstream-sync.json";
+
 // The state of a merge lives in the git directory of this worktree, so it is
 // never committed and two worktrees do not share it.
 function statePaths(root, skill) {
 	const directory = resolve(root, localGit(root)(["rev-parse", "--git-path", "upstream-sync"]).stdout.trim());
-	return { repository: join(directory, `${skill}.git`), incoming: join(directory, `${skill}.incoming.git`), file: join(directory, `${skill}.json`) };
+	return { repository: join(directory, `${skill}.git`), incoming: join(directory, `${skill}.incoming.git`) };
 }
 
 function requireClean(root, folder) {
@@ -282,17 +285,18 @@ function changedLicenses(git, base, target, upstreamChanges) {
 // A merge works in its own repository, which replaces the one of the last
 // merge only when it succeeds: verify can still need that one.
 export function merge(context, skill, to) {
+	const source = findSource(context.root, skill);
 	const paths = statePaths(context.root, skill);
 	try {
-		return mergeInto(paths, context, skill, to);
+		return mergeInto(paths, context, source, to);
 	} finally {
 		rmSync(paths.incoming, { recursive: true, force: true });
 	}
 }
 
-function mergeInto(paths, context, skill, to) {
+function mergeInto(paths, context, source, to) {
 	const { root } = context;
-	const source = findSource(root, skill);
+	const { skill } = source;
 	if (source.sync === "manual") {
 		throw new Error(`${skill} is synced by hand: ${source.reason}`);
 	}
@@ -332,23 +336,23 @@ function mergeInto(paths, context, skill, to) {
 	const review = reviewUpstream(upstreamChanges, base, upstream);
 	review.licenses = changedLicenses(git, source.base, target.commit, upstreamChanges);
 	const state = { skill, repository: source.repository, path: source.path, base: source.base, target, ...trees, conflicts };
+	writeFileSync(join(paths.incoming, RECORD), JSON.stringify(state, null, 2));
 	applyTree(join(root, folder), mine, result);
-	rmSync(paths.file, { force: true });
 	rmSync(paths.repository, { recursive: true, force: true });
 	renameSync(paths.incoming, paths.repository);
-	writeFileSync(paths.file, JSON.stringify(state, null, 2));
 	return { skill, base: source.base, target, upstreamChanges, conflicts, lineEndings, review, ...inspect(root, openRepository(paths.repository), state) };
 }
 
 function readState(root, skill) {
+	const source = findSource(root, skill);
 	const paths = statePaths(root, skill);
-	if (!existsSync(paths.file)) {
+	const record = join(paths.repository, RECORD);
+	if (!existsSync(record)) {
 		throw new Error(`no merge of ${skill} is recorded in this worktree`);
 	}
-	const state = JSON.parse(readFileSync(paths.file, "utf8"));
+	const state = JSON.parse(readFileSync(record, "utf8"));
 	// The record outlives record-base, so the table holds the old or the new
 	// base. Any other one means that a later sync replaced this merge.
-	const source = findSource(root, skill);
 	const sameSource = source.repository === state.repository && source.path === state.path;
 	if (!sameSource || ![state.base, state.target.commit].includes(source.base)) {
 		throw new Error(`the source or base of ${skill} changed after the merge; merge again`);
@@ -376,6 +380,8 @@ export function recordBase(context, skill, { settled, acceptLost, acceptMissing 
 	if (refused.length > 0) {
 		return { refused };
 	}
+	// Again, because the table can change while the files are compared.
+	readState(context.root, skill);
 	// The merge record stays, so that verify can check a later fix. The next
 	// merge replaces it.
 	writeBase(context.root, skill, state.target.commit);
