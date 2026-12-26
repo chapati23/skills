@@ -15,11 +15,14 @@ function skillVersion(files) {
 		if (/^\s*(#|$)/.test(line)) {
 			continue;
 		}
-		const [, indent, key, value] = /^( *)["']?([\w-]+)["']?:(.*)$/.exec(line.trimEnd()) ?? [];
+		const [, indent, , key, value] = /^( *)(["']?)([\w-]+)\2:(.*)$/.exec(line.trimEnd()) ?? [];
 		const depth = line.search(/\S/);
 		if (depth === 0) {
-			// Text after the key makes it a scalar, not a mapping.
-			parent = /^\s*(#.*)?$/.test(value ?? "") ? key : undefined;
+			parent = key;
+			// Text after the key, such as { version: 2.0 }, can hide a version.
+			if (key === "metadata" && !/^\s*(#.*)?$/.test(value)) {
+				found.push(undefined);
+			}
 			childIndent = undefined;
 		} else {
 			childIndent ??= depth;
