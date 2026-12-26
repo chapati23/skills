@@ -72,7 +72,7 @@ The local `SKILL.md` rewrites the upstream text in short sentences, drops the re
 
 Compared by hand with upstream `bc14437` on 2026-12-26:
 
-- Taken, in our words: every result carries its state, and nothing that waits on the user is called done; a decision that covers several items lists each item with its link, evidence and risk; the recommendation names its evidence, its risk, what must happen first and what cannot be undone; reported numbers are checked; no invented decisions, and no steps that nobody asked for or needs; no hashes, paths or test counts unless the user needs them; existing screenshots and videos of a visible change are shown.
+- Taken, in our words: every result carries its state, and nothing that waits on the user is called done; a decision that covers several items lists each item with its link, evidence and risk; the recommendation names its evidence, its risk, what must happen first and what cannot be undone; reported numbers are checked; no invented decisions, and no steps that nobody asked for or needs, except an irreversible one that waits on the user. Upstream gives that exception one line; here it gets the normal brief (local edit). Also taken: no hashes, paths or test counts unless the user needs them; existing screenshots and videos of a visible change are shown.
 - Not taken: the word budgets, because they compete with the rule to never cut an item; "pictures first", new diagrams and the pointers to `/bro` and `/visualize`, which this repository does not have; the "No screenshot yet" label.
 - Kept from ours: the opening sentence gives the number of action items, and each brief says why the decision matters now and what happens without an answer. Upstream dropped both.
 
