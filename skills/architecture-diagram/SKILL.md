@@ -142,7 +142,7 @@ When the user asks for draw.io / diagrams.net (to edit by hand, or for Confluenc
 
 ### Step 6 — Present the output
 
-Tell the user where the files were saved and how to open them (`open architecture.html` on macOS, `xdg-open architecture.html` on Linux, or just open in browser). If `present_files` is available (Claude.ai), call it to display the HTML first, then the markdown. If the `show_architecture_diagram` tool is available (this skill's MCP server, `mcp/server.js`), call it with the file's path — in hosts that support MCP Apps (Claude Desktop, VS Code Copilot, ChatGPT, Goose, Cursor) the diagram opens interactively inside the conversation; pass `flow`, `mode` and `step` to open on the step you are talking about.
+Tell the user where the files were saved and how to open them (`open architecture.html` on macOS, `xdg-open architecture.html` on Linux, or just open in browser). If `present_files` is available (Claude.ai), call it to display the HTML first, then the markdown. If the `show_architecture_diagram` tool is available (this skill's MCP server, `mcp/server.js`) and the material is public or the user agreed (local edit: the chat app receives the complete page), call it with the file's path — in hosts that support MCP Apps (Claude Desktop, VS Code Copilot, ChatGPT, Goose, Cursor) the diagram opens interactively inside the conversation; pass `flow`, `mode` and `step` to open on the step you are talking about.
 
 > **Local override:** delivery follows "Local integration → Delivery" below, not the `open` command or a bare path.
 
