@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { matchLineEndings } from "./line-endings.mjs";
 import { findLostChanges, VERSION_UPDATED } from "./local-edits.mjs";
 import { reviewUpstream } from "./review.mjs";
-import { findSource, writeBase } from "./sources.mjs";
+import { COMMIT, findSource, writeBase } from "./sources.mjs";
 import { changedFiles, compareHistory, createRepository, fetchVersions, listTree, localGit, openRepository, readBlob, treeAt } from "./upstream.mjs";
 import { versionUpdate } from "./versions.mjs";
 
@@ -355,6 +355,9 @@ function readState(root, skill) {
 		throw new Error(`no merge of ${skill} is recorded in this worktree`);
 	}
 	const state = JSON.parse(readFileSync(record, "utf8"));
+	if (!COMMIT.test(state.target.commit)) {
+		throw new Error(`the merge record of ${skill} names "${state.target.commit}", not a full commit; merge again`);
+	}
 	// The record outlives record-base, so the table holds the old or the new
 	// base. Any other one means that a later sync replaced this merge.
 	const sameSource = source.repository === state.repository && source.path === state.path;

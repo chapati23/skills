@@ -8,7 +8,7 @@ import { join } from "node:path";
 
 const TABLE_FILE = "docs/third-party-skills.md";
 const COLUMNS = ["Skill", "Upstream repository", "Upstream path", "License", "Base", "Release tags", "Sync"];
-const COMMIT = /^[0-9a-f]{40}$/;
+export const COMMIT = /^[0-9a-f]{40}$/;
 
 const isRow = (line) => /^\s*\|/.test(line ?? "");
 
@@ -60,7 +60,7 @@ export function readSources(root) {
 	const rows = [];
 	let next = header + 2;
 	for (; isRow(lines[next]); next += 1) {
-		rows.push(parseRow(lines[next]));
+		rows.push({ ...parseRow(lines[next]), index: next });
 	}
 	// A line that breaks the table would drop every row below it.
 	for (; next < lines.length && !lines[next].startsWith("#"); next += 1) {
@@ -86,7 +86,9 @@ export function writeBase(root, skill, base) {
 	const source = findSource(root, skill);
 	const file = join(root, TABLE_FILE);
 	const lines = readFileSync(file, "utf8").split("\n");
-	const row = lines.findIndex((line) => isRow(line) && cells(line).length === COLUMNS.length && cells(line)[0] === skill);
-	lines[row] = lines[row].replace(source.base, base);
+	lines[source.index] = lines[source.index].replace(source.base, base);
 	writeFileSync(file, lines.join("\n"));
+	if (findSource(root, skill).base !== base) {
+		throw new Error(`${TABLE_FILE}: the base of ${skill} was not written; check its row`);
+	}
 }

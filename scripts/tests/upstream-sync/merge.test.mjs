@@ -479,3 +479,33 @@ test("a merge refused before any file changes keeps the last record", (t) => {
 	assert.equal(fixture.json("verify", "demo").target.ref, "v1.1.0");
 	assert.equal(fixture.run("record-base", "demo").status, 0);
 });
+
+test("record-base writes the row of the sources table, not a look-alike above it", (t) => {
+	const fixture = createFixture(t);
+	const row = fixture.table().split("\n").find((line) => line.startsWith("| `demo`"));
+	const lookAlike = row.replace(fixture.base, "b".repeat(40));
+	fixture.edit({ "../../docs/third-party-skills.md": fixture.table().replace("# Sources\n", `# Sources\n\n${lookAlike}\n`) });
+	const commit = fixture.release("v1.1.0", edited("two", "two, upstream"));
+	assert.equal(fixture.json("merge", "demo").status, 0);
+	assert.equal(fixture.run("record-base", "demo").status, 0);
+	assert.ok(fixture.table().includes(row.replace(fixture.base, commit)));
+	assert.ok(fixture.table().includes(lookAlike));
+});
+
+test("a record whose target is not a full commit is refused", (t) => {
+	const fixture = createFixture(t);
+	const commit = fixture.release("v1.1.0", edited("two", "two, upstream"));
+	assert.equal(fixture.json("merge", "demo").status, 0);
+	const record = join(fixture.root, ".git/upstream-sync/demo.git/upstream-sync.json");
+	const table = fixture.table();
+	for (const target of ["main", commit.slice(0, 12), `${commit}\n`]) {
+		const state = JSON.parse(readFileSync(record, "utf8"));
+		writeFileSync(record, JSON.stringify({ ...state, target: { ...state.target, commit: target } }));
+		for (const command of ["verify", "record-base"]) {
+			const result = fixture.run(command, "demo");
+			assert.equal(result.status, 2, result.stdout);
+			assert.match(result.stderr, /not a full commit/);
+		}
+	}
+	assert.equal(fixture.table(), table);
+});
