@@ -5,33 +5,33 @@
 import { frontmatter } from "./review.mjs";
 
 // The top-level version field, or the one directly under metadata. Undefined
-// when it cannot be read for certain, for example in a { } mapping; then no
-// version counts as updated.
+// when it cannot be read for certain, or when the text "version:" is there
+// more than once, in any YAML form; then no version counts as updated.
 function skillVersion(files) {
-	const found = [];
+	const text = frontmatter(files.get("SKILL.md")?.read() ?? "");
+	if (text.match(/(?<![\w-])version["']?\s*:/gi)?.length !== 1) {
+		return undefined;
+	}
 	let parent;
 	let childIndent;
-	for (const line of frontmatter(files.get("SKILL.md")?.read() ?? "").split("\n")) {
+	for (const line of text.split("\n")) {
 		if (/^\s*(#|$)/.test(line)) {
 			continue;
 		}
 		const [, indent, , key, value] = /^( *)(["']?)([\w-]+)\2 *:(.*)$/.exec(line.trimEnd()) ?? [];
 		const depth = line.search(/\S/);
 		if (depth === 0) {
-			parent = key;
-			// Text after the key, such as { version: 2.0 }, can hide a version.
-			if (key === "metadata" && !/^\s*(#.*)?$/.test(value)) {
-				found.push(undefined);
-			}
+			// Text after the key makes it a scalar, not a block of fields.
+			parent = /^\s*(#.*)?$/.test(value ?? "") ? key : undefined;
 			childIndent = undefined;
 		} else {
 			childIndent ??= depth;
 		}
 		if (key === "version" && (depth === 0 || (parent === "metadata" && indent.length === childIndent))) {
-			found.push(/^(["']?)v?(\d{1,9}(?:\.\d{1,9}){1,5})\1(?:\s+#.*)?$/.exec(value.trim())?.[2]);
+			return /^(["']?)v?(\d{1,9}(?:\.\d{1,9}){1,5})\1(?:\s+#.*)?$/.exec(value.trim())?.[2];
 		}
 	}
-	return found.length === 1 ? found[0] : undefined;
+	return undefined;
 }
 
 // Returns a function that moves a line from the old upstream version to the

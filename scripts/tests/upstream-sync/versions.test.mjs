@@ -24,13 +24,15 @@ test("the version comes from the version field, not from other text", () => {
 	assert.equal(update(notes("1.5.0"), notes("1.7.0"))("1.5.0"), "1.5.0");
 	assert.equal(update('metadata:\n  version: "1.5.0"', "metadata:\r\n    version: 1.7.0\r")("1.5.0"), "1.7.0");
 	assert.equal(update('version: "v1.5.0"', "version: 1.7.0 # stable")("1.5.0"), "1.7.0");
-	for (const unclear of ["name: demo", "version: next", "version: 1.7.0\nmetadata:\n  version: 1.8.0", '"version": 1.7.0\nmetadata:\n  version: 1.7.0', 'metadata: { version: "1.7.0" }', "version: 1.7.0\nmetadata: { version: 2.0.0 }", 'version": 1.7.0', "version: 1.7.0\\nmetadata :\\n  version: 2.0.0", `version: 1.${"7".repeat(1000)}`]) {
+	const cli = (version) => `metadata:\n  version: "${version}"\n  cli_version: "0.1"`;
+	assert.equal(update(cli("1.5.0"), cli("1.7.0"))("1.5.0"), "1.7.0");
+	for (const unclear of ["name: demo", "version: next", "version: 1.7.0\nmetadata:\n  version: 1.8.0", '"version": 1.7.0\nmetadata:\n  version: 1.7.0', 'metadata: { version: "1.7.0" }', "version: 1.7.0\nmetadata: { version: 2.0.0 }", 'version": 1.7.0', "version: 1.7.0\\nmetadata :\\n  version: 2.0.0", "version: 1.7.0\\nmetadata\\t:\\n  version: 2.0.0", "metadata: |\\n  version: 1.7.0", `version: 1.${"7".repeat(1000)}`]) {
 		assert.equal(update("version: 1.5.0", unclear)("1.5.0 abcdef1"), "1.5.0 1234567");
 	}
 });
 
 test("long crafted frontmatter is read in bounded time", () => {
-	for (const unit of ["\n", " ", " \n", "version", "a:"]) {
+	for (const unit of ["\n", " ", " \n", "version", "a:", "version ", "version:"]) {
 		const started = performance.now();
 		update(unit.repeat(1_000_000 / unit.length), "version: 1.7.0");
 		assert.ok(performance.now() - started < 10_000, JSON.stringify(unit));
