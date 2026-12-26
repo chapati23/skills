@@ -221,6 +221,91 @@ they do not apply this section. The builder, `critique` and `clarify` do.
 A 3-way merge can conflict at the end of `craft-floor.md`, in the Evaluate
 list of Assessment A, and in the "Audit the language" list.
 
+Local additions for task screens (2026-12-25). The ideas come from the video
+"How to unslop your UI, part 1" by `@gkurttech`
+(`https://x.com/gkurttech/status/2136014514784989589`, 24 Dec 2026). A reply
+there names an earlier post by `@gwevans6` as the origin of the tips
+(`https://x.com/gwevans6/status/2135441238375489556`, 22 Dec 2026); the details
+on hover, selected and loading states and on the row cue come from that post.
+The second table covers its remaining tips. Neither post states a license, so
+no text is copied; the rules are written in this repository's words.
+
+| Lesson | Already covered by | Added here |
+|---|---|---|
+| 1. No colored left borders | `craft-floor.md` Refuse list; detector rule `side-tab` | nothing |
+| 2. Delete extra text | `clarify.md`: "Say each idea once", helper text must not restate the control | "Explanations nobody needs": no helper line, intro or button note by default |
+| 3. Never nest modals | `operate.md`: "Modal as first thought"; `craft-floor.md` on a needless modal | "No dialog from a dialog" in `craft-floor.md` |
+| 4. Plain copy | "Slogans on task screens", for screen titles only | the same rule for section headings, row labels and buttons |
+| 5. Critique, then delete more | `distill.md`, only as a command | "Delete before you show the work" in `operate.md` |
+| 6. Badges are for exceptions | "Standing-state badges", which allowed a badge on every row | the list rule in "Standing-state badges" |
+| 7. No layout shift | `polish.md` and `optimize.md`, for images and page metrics | "No layout shift" in `craft-floor.md`; content opened on purpose may move the layout |
+| 8. Full row clickable | nothing | "Row targets" in `operate.md`, with keyboard focus, no nested controls, and table markup kept |
+| 9. Study real apps | `new-work.md`, only when the user picks the category standard | the flow comparison at the start of `new-work.md` section 3 |
+| 10. One skeleton | `operate.md`: "Skeleton states for loading" | "One skeleton" in `craft-floor.md`; a refresh keeps the loaded content |
+
+Not adopted: absolute bans. Each new rule is a default with its exception, as
+the rest of `craft-floor.md` is: a short confirmation may open on a dialog, a
+list that people scan by status shows it on every row as plain text, and a
+helper line stays where people would otherwise go wrong. The skill that the
+earlier post offers is not installed. `design-me` and `design-review` are
+unchanged, because the lessons concern task screens and those skills make and
+review explanatory pages.
+
+- `reference/craft-floor.md`: the local section "Copy and status tells" gains
+  one rule and two extended rules. A new section "States and overlays (local
+  addition)" holds the layout-shift, skeleton and dialog rules. Its first line
+  sends every Operate edit to `operate.md`, because the skill reads
+  `craft-floor.md` before every UI edit and `operate.md` only on demand.
+- `reference/operate.md`: a new section "Task-screen defaults (local
+  addition)".
+- `reference/new-work.md`: one paragraph at the start of section 3, marked
+  "local addition".
+- `reference/critique.md` and `reference/clarify.md`: the existing local
+  bullets name the new rules.
+
+Known limit: the finish reviewer reads only the Refuse list, so it applies
+none of these rules. The builder and `critique` do.
+
+Upstream 4.13.21 was compared too, ahead of the next sync: it covers none of
+the rules added here, so none was left out. The new text stands in blocks of
+its own, not inside upstream sentences. A 3-way merge can conflict at the end
+of `craft-floor.md`, at the start of section 3 in `new-work.md`, and before
+"Product permissions" in `operate.md`, besides the places that the 2026-12-09
+entry names.
+
+The remaining tips of the `@gwevans6` post, checked the same way. Every
+addition is in "Task-screen defaults" in `operate.md` unless the row names
+another file.
+
+| Tip | Already covered by | Added here, or why not adopted |
+|---|---|---|
+| Plain customer words, one term per concept, exact button names | `clarify.md`; `craft-floor.md` "Copy" check | nothing |
+| Secondary explanations in a tooltip | `onboard.md`, for first-run help | "Quiet copy", narrowed: works by keyboard and touch, and holds nothing the task needs |
+| Each fact once per page | `clarify.md` and `distill.md`, only as commands | "Delete before you show the work" |
+| No eyebrows, zero-padded numbers, all caps | `craft-floor.md` Refuse list for the first two | "Quiet copy": sentence case |
+| No separator characters | nothing | "Quiet copy", except breadcrumbs and running text |
+| Drop unused counts, timestamps, number tiles, share bars | the deletion pass above, in part | "Delete before you show the work" names counts and timestamps |
+| Fewest borders, never nested | `craft-floor.md`: nested cards, one elevation | "Width and boxes" |
+| Color only for meaning | `operate.md` "Color", for the accent | not adopted as a general rule: Persuade and Experience choose their own color, and `mode-operate.md` allows a committed palette |
+| No glows, gradients, pulsing dots | `craft-floor.md`; detector rules `dark-glow`, `gradient-text`, `pulsing-dot` | nothing; a ban on every gradient is not adopted, for the same reason |
+| No decorative icons, no sparkles | `craft-floor.md`, for glyphs and one icon style | "Icons and logos" |
+| Hide what does not apply; empty state with an action | `clarify.md` and `operate.md` on empty states | "Sections that do not apply" |
+| Group by proximity, align exactly | `craft-floor.md` "Spacing"; `layout.md`; `polish.md` | nothing |
+| Control next to what it changes; same size for siblings | `operate.md`: same button shape | "First screen" |
+| Main content on the first laptop screen; narrow widths | `new-work.md` section 7 on viewports | "First screen"; narrow widths were covered |
+| One dominant element, one filled primary button | `distill.md` and `layout.md`, only as commands | "First screen" |
+| Shared container, no extra text widths | nothing | "Width and boxes", narrowed: prose keeps the 65-75ch measure |
+| Summary first, "Show more" | `harden.md` on pagination | "Long content", narrowed to overviews |
+| Tabs and filters in the URL | nothing | "Views in the URL" |
+| Reuse components; change all sibling pages | `polish.md` on shared components | "Sibling screens", narrowed: siblings out of scope are reported, not changed |
+| Simple but not bland, one visual anchor | `mode-operate.md`: the signature move | nothing |
+| Logos instead of words | nothing | "Icons and logos", narrowed: the logo stands beside the name |
+| Monospace only for machine text | `craft-floor.md` Refuse list | nothing |
+| Straight chart lines, square marks, isolated points | nothing | "Charts", for isolated points; the line and mark style is taste and not adopted |
+| Three options before a large redesign | `new-work.md`: the direction round | nothing; a second gate is not adopted |
+| Study a pattern library | the flow comparison above | `new-work.md` names it as a source |
+| Remove the dead code of removed UI | `polish.md` and `distill.md`, only as commands | "Delete before you show the work" |
+
 ### architecture-diagram
 
 Imported on 2026-11-24 from upstream version 1.5.0. The skill folder's

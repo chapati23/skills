@@ -25,7 +25,8 @@ https://github.com/pbakaus/impeccable at commit
 b4bff1626c344067788c2679f048a20057c7cc5a (version 4.8.2). Philip Paetz changed
 `SKILL.md`, `agents/openai.yaml`, `scripts/impeccable`,
 `scripts/impeccable.cmd`, `reference/animate.md`, `reference/clarify.md`,
-`reference/craft-floor.md` and `reference/critique.md`. The edits in
+`reference/craft-floor.md`, `reference/critique.md`,
+`reference/new-work.md` and `reference/operate.md`. The edits in
 `reference/clarify.md` and `reference/critique.md` are marked "local edit".
 Added files: `reference/motion-craft.md`,
 `scripts/critique-annotate-engine.js`, `scripts/critique-annotate.mjs`,
