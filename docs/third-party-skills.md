@@ -33,13 +33,13 @@ To take upstream changes, one skill per pull request:
 
 | Skill | Upstream repository | Upstream path | License | Base | Release tags | Sync |
 |---|---|---|---|---|---|---|
-| `dune` | `duneanalytics/skills` | `skills/dune` | MIT | `cf5c7fae42b03ed653bd49ae44d775f5c803ce72` | none | merge |
+| `dune` | `duneanalytics/skills` | `skills/dune` | MIT | `489933fd4b347ac85b5979a97ee2fed4190666ca` | none | merge |
 | `find-skills` | `vercel-labs/skills` | `skills/find-skills` | MIT | `d466dd73a430742e69b57acca1e97a91f72bf5a3` | none | manual: the local body is a rewrite |
 | `teach` | `mattpocock/skills` | `skills/productivity/teach` | MIT | unknown | none | manual: the import commit was not recorded |
-| `impeccable` | `pbakaus/impeccable` | `.agents/skills/impeccable` | Apache-2.0 | `b4bff1626c344067788c2679f048a20057c7cc5a` | `skill-v*` | merge |
+| `impeccable` | `pbakaus/impeccable` | `.agents/skills/impeccable` | Apache-2.0 | `2160106898cabc7f9ba307d0dc02f1facd055cd2` | `skill-v*` | merge |
 | `wait-what` | `mattpocock/skills` | `skills/productivity/wait-what` | MIT | `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d` | none | merge |
 | `ketchup` | `cursor/plugins` | `pstack/skills/ketchup` | MIT (pstack/LICENSE) | `bc1443790cc980d0ea857663260a831299884508` | none | manual: the local text is a rewrite |
-| `architecture-diagram` | `konraddzbik/architecture-diagram-skill` | `skills/architecture-diagram` | MIT | `e0e43282dd9c9a3482331e674b39d518c2239c29` | `v*` | merge |
+| `architecture-diagram` | `konraddzbik/architecture-diagram-skill` | `skills/architecture-diagram` | MIT | `7ae6a5e00331ac847f9488d1ad6af43fd5b179c8` | `v*` | merge |
 
 `typefully` started from `gisk0/typefully-skill`; its `SKILL.md` frontmatter records the origin. `gisk0/typefully-skill` is MIT, with the same copyright holder as this repository, and `skills/typefully/LICENSE` is its `LICENSE` file unchanged.
 
@@ -49,7 +49,17 @@ The `LICENSE` files of `dune`, `find-skills` and `teach` were copied from the up
 
 ### dune
 
-Two local edits. The `SKILL.md` frontmatter description is rewritten to route aggregations and trends to Dune and to exclude live single-address lookups. `references/install-and-recovery.md` no longer links to upstream `skills/shared/cli-install.md`, which the import did not bring: when the CLI is missing, the agent asks the user to install it, because the upstream reference downloads and runs an unpinned installer without asking. The version-compatibility text of that upstream file is copied into `references/install-and-recovery.md`, with the pointer to the automated install replaced. `SKILL.md` and `references/install-and-recovery.md` also end with a newline, which their upstream versions at `cf5c7fa` lack.
+Last synced with upstream skill version 1.1.0 on 2026-12-26. It documents Dune CLI v0.1.24. Local edits:
+
+- The `SKILL.md` description routes aggregations and trends to Dune and excludes live single-address lookups. It names upstream's new areas (folders, schedules, alerts, materialized views, contract decoding, team runs), but not upstream's trigger on wallet balances. The `compatibility` line says that the user installs the CLI.
+- The agent never installs or updates the CLI: it asks the user. `references/install-and-recovery.md` does not link to upstream `skills/shared/cli-install.md`, because that file downloads and runs an unpinned installer without asking. The file's version-compatibility text is copied into `references/install-and-recovery.md`, with the pointer to the automated install replaced. In `SKILL.md`, "rerun the install script" is replaced for the same reason.
+- `references/install-and-recovery.md` treats a CLI v0.1 patch version below v0.1.24 as the cause of an unknown command. The upstream shared file still says that patch versions never matter, which contradicts the new `SKILL.md` text.
+- `dune dashboard image` on a private dashboard needs the user's confirmation, because it can create a share link. Upstream does not mark it as a write.
+- A "too many requests" error is retried once after a minute, from the step that failed when a write command had already created something. Upstream treats it like used-up credits and waits for a plan change.
+- Where upstream says to stop an alert by deleting the schedule, the text adds that this ends the query's scheduled runs and all its other alerts.
+- The advice to share a chart URL is limited to public queries. The chart links of private queries carry an API key.
+
+Dropped in this sync: the final newline we added to `SKILL.md` and `references/install-and-recovery.md`, because upstream has it now.
 
 ### find-skills, wait-what
 
@@ -79,7 +89,7 @@ Compared by hand with upstream `bc14437` on 2026-12-26:
 ### impeccable
 
 Imported on 2026-11-12 from [Impeccable](https://impeccable.style/), version
-4.8.2. The source is the upstream generated shared skill, not its build
+4.8.2; synced on 2026-12-26 to version 4.13.21. The source is the upstream generated shared skill, not its build
 sources or a provider-specific plugin. Its directory structure, reference
 guides, helper launchers, browser assets, and optional agent definitions are
 preserved. The directory includes upstream `LICENSE` (Apache-2.0) and
@@ -97,14 +107,15 @@ project. A link refresh after a merge exposes the shared skill through
 agent with `openclaw skills info impeccable --agent <id> --json`, including
 `commandVisible` and `blockedByAgentFilter`; eligibility alone is insufficient.
 
-The bundled download pins engine 0.1.22 and verifies the binary against the
-SHA-256 manifest before caching it under `~/.impeccable/bin/0.1.22/`.
+The bundled download pins engine 0.1.56 and verifies the binary against the
+SHA-256 manifest before caching it under `~/.impeccable/bin/0.1.56/`.
 The launcher can select a preinstalled binary first: `IMPECCABLE_BIN`, a sibling
 binary, and the unversioned home binary precede the versioned cache; a PATH
-binary precedes a download. The home and PATH candidates need only pass the
-engine handshake, so they can select a different version. Before activation,
-inspect those candidates and confirm that `engine-probe` prints
-`impeccable-engine 0.1.22`; `--help` alone does not prove the version or hash.
+binary precedes a download. The sibling and home binaries must report the pinned
+version. `IMPECCABLE_BIN` runs without a check, and a PATH candidate needs only
+the engine handshake, so these two can select a different version. Before
+activation, inspect them and confirm that `engine-probe` prints
+`impeccable-engine 0.1.56`; `--help` alone does not prove the version or hash.
 A download needs network and cache write access. Binaries and cache state are
 not tracked here. The skill documents a context-reading fallback when the
 launcher cannot run.
@@ -121,6 +132,34 @@ before enabling it. The hook reference documents `off` and `reset` controls;
 do not assume an action launched in one project writes only to that project.
 Use this repository's three-way sync procedure for updates; do not run the
 upstream install or update command against the assembled skill links.
+
+Network and accounts in engine 0.1.56, read in the engine source at tag
+`engine-v0.1.56` and checked in a throwaway home directory (2026-12-26). When
+nobody is signed in, the only automatic request is a daily version check
+(`impeccable.style/api/version`, no data sent; `IMPECCABLE_NO_UPDATE_CHECK=1`
+turns it off). `concept-seed` requests designs from `impeccable.style` with a
+random key, the kind of page, and the version; `IMPECCABLE_OFFLINE=1` stops
+these requests, but not the report of a choice after a recorded yes. Before the first request it stops with a usage question. In
+CI, or when the home directory is not writable, it skips the question and
+requests the designs. It reports which design was chosen only after a recorded
+yes (`impeccable telemetry on|off`; engine 0.1.22 reported unless you opted
+out). An unattended run has nobody to answer, so answer once per machine.
+`font-fetch`, which the craft floor names for display faces, downloads font
+files from Google Fonts into the project without a checksum. They are data, not
+programs; the owner decides on it with the sync pull request.
+On macOS, the first run of a new engine also updates older copies of itself that
+an earlier Impeccable install put in `~/.impeccable/bin/mcp`,
+`~/.impeccable/bin/mcp-engine`, and `~/.impeccable/codex-hooks/bin/`. When none
+exists, it writes only its own cached copy, a lock, and marker files in
+`~/.impeccable/bin/`. `IMPECCABLE_NO_ENGINE_CONSOLIDATION=1` turns this off.
+Sign-in (`impeccable login`) is new in scope: it can upload critiques, DESIGN.md
+and prototypes and add tools to agent settings. Nothing in the skill tells an
+agent to sign in.
+
+The launcher's offer to install Codex hooks (`OPENAI_PLUGIN_LOCAL_HOOKS_OFFER`)
+needs a `plugin.json` or `.codex-plugin/plugin.json` two levels above the skill
+folder. This repository has neither, so do not add one there without reading that
+part of `scripts/impeccable`.
 
 Link and command-catalog checks establish discovery. They do not establish
 that a fresh agent session completed a design workflow.
@@ -199,6 +238,38 @@ A 3-way merge does not conflict on the new files. It can conflict in
 `reference/critique.md` in Hard Invariants, near the Run Notes list, at the
 tab rule under the sub-agent gate, in "Close the run", and above "Deliver the
 Report".
+
+Sync to 4.13.21 (2026-12-26). Upstream shortened most guides, moved the rubric
+from `critique.md` to `critique-rubric.md`, and split `new-work.md` into
+`new-work-world.md` and `new-work-comp.md`. What changed in the local edits:
+
+- `reference/critique.md`, tab rule: upstream still tells each assessment to open
+  its own tab, in new words. The local edit keeps only the difference: close
+  only the tabs you opened.
+- `reference/critique.md`, Run Notes: upstream now reports only skipped or failed
+  steps. The local edit no longer repeats the old list; it adds that the
+  annotated page is always reported.
+- `reference/critique.md`, "Copy and status tells": each tell is now a numbered
+  finding, because upstream lists every defect that way.
+- `reference/critique.md`, "Close the run": upstream dropped this step, because
+  Hard Invariants covers the closing questions. The local step 5 keeps only the
+  annotated page's path.
+- `reference/critique.md`, annotated page: the example uses upstream's finding
+  ids (`F1`), and the `trend` command uses single quotes, as the new "Command
+  values are data" rule in `SKILL.md` requires.
+- New, `reference/critique.md`: upstream's new read-only or delegated run would
+  have dropped the annotated page. The local edit keeps it required, in the
+  system temporary directory.
+- New, `SKILL.md`: the server can now name a minimum version for new design work,
+  and the engine then tells the agent to stop and offer `npx impeccable update`.
+  That command replaces a managed copy with plain upstream files. "Managed
+  installation" keeps the stop and replaces the message; the user can ask to go
+  on without the update.
+- `SKILL.md`, helper fallback: upstream allows the `reference/degraded/` files
+  only without sub-agents. "Managed installation" says that they also apply when
+  a named helper is not registered, which is the normal case here.
+- No other local edit was dropped. Upstream 4.13.21 covers none of the local
+  rules in `craft-floor.md`, `operate.md`, `new-work.md` and `clarify.md`.
 
 Local additions for copy and status tells (2026-12-09). The ideas come from the
 public gist "LLM UI Smells & How to Avoid Them" by `birep`
@@ -284,8 +355,7 @@ review explanatory pages.
 Known limit: the finish reviewer reads only the Refuse list, so it applies
 none of these rules. The builder and `critique` do.
 
-Upstream 4.13.21 was compared too, ahead of the next sync: it covers none of
-the rules added here, so none was left out. The new text stands in blocks of
+Upstream 4.13.21 covers none of the rules added here. The new text stands in blocks of
 its own, not inside upstream sentences. A 3-way merge can conflict at the end
 of `craft-floor.md`, at the start of section 3 in `new-work.md`, and before
 "Product permissions" in `operate.md`, besides the places that the 2026-12-09
@@ -326,7 +396,8 @@ another file.
 
 ### architecture-diagram
 
-Imported on 2026-11-24 from upstream version 1.5.0. The skill folder's
+Imported on 2026-11-24 from upstream version 1.5.0, synced with 1.7.0 on
+2026-12-26. The skill folder's
 template, CSS tokens, references, examples, and `screenshot.js` are preserved.
 The directory includes the upstream MIT `LICENSE`, copied from the repository
 root. Upstream repository files outside the skill folder are not imported: the
@@ -342,12 +413,25 @@ Local edits:
   restyles to `impeccable` through the CSS tokens; replaces the upstream
   `open architecture.html` delivery with a verified accessible surface; and
   names the boundary with `show-me` and OpenClaw's `diagram-maker`. Upstream
-  Step 6 keeps its text with a note pointing to that section.
+  Step 6 keeps its text with a note pointing to that section and one added
+  condition: the MCP show tool needs public material or the user's consent.
 - `agents/openai.yaml` adds Codex display metadata and keeps upstream's
   implicit invocation.
-- The static check in `references/validation.md` fails when it finds no
-  inline script or no `flows` object; upstream reported a pass with those
-  checks skipped.
+- Dropped in the 1.7.0 sync: our fix to the inline static check, which failed
+  on a missing script or `flows` object. Upstream replaced that check with
+  `references/spec.js lint`, which reports both as errors. Kept as a local
+  addition in `references/validation.md`: a search for placeholders left in
+  attributes and a one-line compile check, because the new lint passes a page
+  whose script is broken outside `flows`, `state` and `SOURCE`. The same note says that `AD032` assumes a 460px canvas.
+- 1.7.0 text that we changed: the "Scope" paragraph of `SKILL.md`
+  says that the page makes no network request (upstream: one, to Google
+  Fonts). "Template additions" says how planned nodes meet the new evidence
+  rules, that nothing registers the optional MCP server, and that its show
+  tool gives the chat app the complete page. The update step diffs with
+  `--full`. A planned node without evidence carries a "planned" badge instead
+  of "assumed" (`template.html`).
+- `mcp/server.js` is unchanged. It allows the Google Fonts hosts in a chat
+  client's frame; our template requests neither.
 - `Local integration` also tells the agent to check for an existing
   `architecture.html` or `architecture.md` before writing, so a second diagram
   does not overwrite the first; to write design-me's §1 task note in Step 1
@@ -356,7 +440,7 @@ Local edits:
   "local addition" where it touches upstream text:
   - `template.html`: system font stacks and a CSP with no font hosts, so a page
     makes no network request; a `--stage-h` canvas-height variable (EDIT
-    THESE THINGS item 8); a `data-status="planned"` node style with a
+    THESE THINGS item 8; upstream's own item 8, `SOURCE`, is item 10 here); a `data-status="planned"` node style with a
     `data-legend="planned"` legend item and lint (item 9); scrolling the
     active node into view on step changes (instant under reduced motion); and
     a tile-overlap and stage-clipping check in `validateDiagram()`, between
@@ -374,6 +458,7 @@ Local edits:
   - New `tests/` directory (not upstream's `tests/`): a VM unit test of the
     geometry function and an end-to-end `screenshot.js` test that skips
     without puppeteer-core or Chrome, both built from the shipped template.
+    A third test runs `spec.js lint` on that template.
   - Role icons float: a 20px chip pinned bottom-right (`position:absolute`),
     so they take no row; `.port`, and `.tech` when no port follows, reserve
     28px on the right; tiles keep a 64px minimum height; `data-icon="top-left"`
@@ -386,6 +471,7 @@ Local edits:
 OpenClaw's bundled `diagram-maker` is part of the installed runtime and is not
 edited, so it has no reverse route to this skill.
 
-The static check in `references/validation.md` needs only `node`.
+`references/spec.js` and `mcp/server.js` need only `node`. Both read a diagram
+without running it; the server reads only `.html` files in allowed folders.
 `references/screenshot.js` needs `puppeteer-core` and a local Chrome; it
 reads the HTML and writes PNG captures to the output directory it is given.
