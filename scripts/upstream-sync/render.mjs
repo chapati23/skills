@@ -41,10 +41,11 @@ const located = ({ path, line, text }) => `${path}${line ? `:${line}` : ""}: ${t
 
 const change = ({ path, kind, text }) => `${path}: ${kind}${text ? `: ${text}` : ""}`;
 
-function renderState({ markers, lost, missing }) {
+function renderState({ markers, lost, versionUpdates, missing }) {
 	return [
 		section("Files with conflict markers", markers, ({ path, conflicts }) => `${path}: ${conflicts}`),
 		section("Local edits lost", lost, change),
+		section("Local lines with only the upstream version updated (not counted as lost)", versionUpdates, ({ path, text, now }) => `${path}: ${text.trim()} -> ${now.trim()}`),
 		section("Upstream changes missing", missing, change),
 	];
 }

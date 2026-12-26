@@ -385,3 +385,45 @@ test("a merge record is not used after another sync changed the base", (t) => {
 		assert.match(result.stderr, /changed after the merge/);
 	}
 });
+
+test("a local line that only moved to the new upstream version is no lost edit", (t) => {
+	const fixture = createFixture(t);
+	const versioned = (text, version) => text.replace("name: demo\n", `name: demo\n${version}\n`);
+	const base = fixture.release("v1.5.0", { "SKILL.md": versioned(SKILL, "version: 1.5.0") });
+	const notice = (commit, version) => `Copied from ${commit}\n(version ${version}). Edited here.\nNeeds tool 1.5.0.1 or 11.5.0.\n`;
+	fixture.edit({
+		"SKILL.md": versioned(SKILL, 'metadata:\n  version: "1.5.0"'),
+		"NOTICE.md": notice(base, "1.5.0"),
+		"../../docs/third-party-skills.md": fixture.table().replace(fixture.base, base),
+	});
+	const commit = fixture.release("v1.7.0", { "SKILL.md": versioned(SKILL, "version: 1.7.0") });
+	assert.equal(fixture.json("merge", "demo").status, 10);
+	const settled = { "SKILL.md": versioned(SKILL, 'metadata:\n  version: "1.7.0"'), "NOTICE.md": notice(commit, "1.7.0") };
+	fixture.write(settled);
+	const verify = fixture.json("verify", "demo");
+	assert.deepEqual(verify.lost, []);
+	assert.deepEqual(verify.versionUpdates, [
+		{ path: "NOTICE.md", text: `Copied from ${base}`, now: `Copied from ${commit}` },
+		{ path: "NOTICE.md", text: "(version 1.5.0). Edited here.", now: "(version 1.7.0). Edited here." },
+		{ path: "SKILL.md", text: '  version: "1.5.0"', now: '  version: "1.7.0"' },
+	]);
+	assert.match(fixture.run("verify", "demo").stdout, /not counted as lost\): 3\n/);
+
+	// Another version, other words, or a part of a longer version is a lost edit.
+	for (const [from, to] of [["(version 1.7.0)", "(version 1.6.0)"], ["Edited here", "Edited"], ["1.5.0.1", "1.7.0.1"], ["11.5.0", "11.7.0"], ["(version 1.7.0). Edited here.\n", ""]]) {
+		fixture.write({ "NOTICE.md": settled["NOTICE.md"].replace(from, to) });
+		assert.equal(fixture.json("verify", "demo").lost.length, 1, from);
+	}
+});
+
+test("a line that upstream itself brings does not replace a lost local line", (t) => {
+	const fixture = createFixture(t);
+	const versioned = (version) => SKILL.replace("name: demo\n", `name: demo\nversion: ${version}\n`);
+	const base = fixture.release("v1.5.0", { "SKILL.md": versioned("1.5.0") });
+	fixture.edit({ "SKILL.md": versioned("1.5.0"), ...edited("two", "use 1.5.0"), "../../docs/third-party-skills.md": fixture.table().replace(fixture.base, base) });
+	fixture.release("v1.7.0", { "SKILL.md": versioned("1.7.0"), ...edited("eight", "use 1.7.0") });
+	assert.equal(fixture.json("merge", "demo").status, 0);
+	fixture.write({ [GUIDE]: fixture.read(GUIDE).replace("use 1.5.0\n", "") });
+	const verify = fixture.json("verify", "demo");
+	assert.deepEqual([verify.lost.length, verify.versionUpdates], [1, []]);
+});

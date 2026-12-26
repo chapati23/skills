@@ -4,10 +4,11 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { matchLineEndings } from "./line-endings.mjs";
-import { findLostChanges } from "./local-edits.mjs";
+import { findLostChanges, VERSION_UPDATED } from "./local-edits.mjs";
 import { reviewUpstream } from "./review.mjs";
 import { findSource, writeBase } from "./sources.mjs";
 import { changedFiles, compareHistory, createRepository, fetchVersions, listTree, localGit, openRepository, readBlob, treeAt } from "./upstream.mjs";
+import { versionUpdate } from "./versions.mjs";
 
 const FILE_MODES = new Set(["100644", "100755"]);
 
@@ -251,12 +252,15 @@ function inspect(root, git, state) {
 	const merged = atBasePaths(working, ourRenames, theirRenames);
 	const markers = filesWithMarkers({ base, local: ours, theirs, working, basePath: basePaths(ourRenames, theirRenames) });
 	const unsettled = new Set(markers.map(({ path }) => path));
+	const updateVersion = versionUpdate(state, base, upstream);
+	const lostHere = findLostChanges({ base, side: ours, other: theirs, merged, unsettled, updateVersion });
 	return {
 		markers: markers.map(({ place, conflicts }) => ({ path: place, conflicts })),
 		lost: [
-			...findLostChanges({ base, side: ours, other: theirs, merged, unsettled }),
+			...lostHere.filter(({ kind }) => kind !== VERSION_UPDATED),
 			...undoneRenames(ourRenames, upstream, working),
 		],
+		versionUpdates: lostHere.filter(({ kind }) => kind === VERSION_UPDATED).map(({ path, text, now }) => ({ path, text, now })),
 		missing: [
 			...findLostChanges({ base, side: theirs, other: ours, merged, unsettled }),
 			...undoneRenames(theirRenames, local, working),

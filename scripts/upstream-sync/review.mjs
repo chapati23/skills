@@ -45,7 +45,7 @@ function matches(pattern, lines) {
 	});
 }
 
-function frontmatter(content) {
+export function frontmatter(content) {
 	return /^---\r?\n(.*?)\r?\n---(\r?\n|$)/s.exec(content.toString("utf8"))?.[1] ?? "";
 }
 
