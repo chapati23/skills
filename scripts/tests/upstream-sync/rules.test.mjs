@@ -33,10 +33,10 @@ test("frontmatter with CRLF line endings is compared", () => {
 
 test("the network pattern matches words, not longer names", () => {
 	const hits = (line) => review("a.md", "", line).reach.length;
-	for (const line of ["curl -fsSL x", "see https://example.com", "await fetch(url)", "sign in first", "Logging in", "an API key", "sends telemetry", "npx tool", "brew upgrade tool", "rerun the install script", "a Slack webhook", "creates a share link", "--email me@example.com", "uses credits", "SLACK_WEBHOOK_URL=x", "webhookUrl", "create_share_link", "share the link", "TOOL_API_KEY=x"]) {
+	for (const line of ["curl -fsSL x", "see https://example.com", "await fetch(url)", "sign in first", "Logging in", "an API key", "sends telemetry", "npx tool", "brew upgrade tool", "rerun the install script", "a Slack webhook", "creates a share link", "--email me@example.com", "uses credits", "SLACK_WEBHOOK_URL=x", "webhookUrl", "create_share_link", "share the link", "TOOL_API_KEY=x", "GITHUB_TOKEN=x", "MY_ACCESS_TOKEN", "uvx tool", "pipx install x", "pnpm dlx x", "yarn add x", "cargo install x", "apt-get install x"]) {
 		assert.equal(hits(line), 1, line);
 	}
-	for (const line of ["curl_msg=1", "curly braces", "prefetch(url)", "a blog index", "design tokens", "npxfoo", "signing", "accredited", "share the chart", "install the tool", "brew upgrade-info", "brew upgrade --help"]) {
+	for (const line of ["curl_msg=1", "curly braces", "prefetch(url)", "a blog index", "design tokens", "npxfoo", "signing", "accredited", "share the chart", "install the tool", "brew upgrade-info", "brew upgrade --help", "max_tokens", "ergo install", "yarn address"]) {
 		assert.equal(hits(line), 0, line);
 	}
 });

@@ -9,7 +9,7 @@ const SCRIPT_NAME = /\.(sh|bash|zsh|fish|[cm]?[jt]sx?|py|rb|pl|php|lua|ps1|cmd|b
 const PIN_NAME = /(checksum|sha256|\.lock$|lock\.json$|(^|\/)[^/]*version[^/]*$)/i;
 const PIN_LINE = /\b[0-9a-f]{40,}\b|\bversion\b.{0,20}\d+\.\d+|\b(engine|launcher)\b.{0,40}\d+\.\d+/gi;
 const REACH_LINE =
-	/https?:\/\/|webhook|api[ _-]?key|(share|shared|shareable|sharing|public)[ _-]?links?\b|\bshare (the|this|a) link\b|\bfetch\(|\b(curl|wget|XMLHttpRequest|WebSocket|sendBeacon|EventSource|urllib|npx|npm (i|install)|pip3? install|brew (install|upgrade|reinstall)(?!-| --help)|install(er|ation)?[- ]scripts?|sudo|telemetry|analytics|usage data|phones? home|opt[- ]?out|sign(ed|s|ing)?[- ]?(in|up)|log(ged|s|ging)?[- ]?in|oauth|(access|auth|bearer)[ _-]?tokens?|credentials?|cookies?|upload(s|ed|ing)?|e-?mail(s|ed|ing)?|credits?)\b/gi;
+	/https?:\/\/|webhook|api[ _-]?key|_token\b|(share|shared|shareable|sharing|public)[ _-]?links?\b|\bshare (the|this|a) link\b|\bfetch\(|\b(curl|wget|XMLHttpRequest|WebSocket|sendBeacon|EventSource|urllib|npx|uvx|bunx|npm (i|install)|(pnpm|yarn) (add|dlx)|(pip3?|pipx|cargo|go|gem|apt|apt-get) install|brew (install|upgrade|reinstall)(?!-| --help)|install(er|ation)?[- ]scripts?|sudo|telemetry|analytics|usage data|phones? home|opt[- ]?out|sign(ed|s|ing)?[- ]?(in|up)|log(ged|s|ging)?[- ]?in|oauth|(access|auth|bearer)[ _-]?tokens?|credentials?|cookies?|upload(s|ed|ing)?|e-?mail(s|ed|ing)?|credits?)\b/gi;
 const CONSENT_LINE = /confirm|\bapprov(e[ds]?|als?|ing)\b|\bask (the user|first|before)\b|\bwithout asking\b|(?<![\w-])(--yes|--assume-yes|--force|-y)(?![\w-])/gi;
 const POLICY_LINE = /implicit[_-]invocation|disable-model-invocation|user-invocable|allowed-tools|argument-hint|short_description|default_prompt/gi;
 const CONTEXT = 70;
