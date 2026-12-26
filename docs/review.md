@@ -18,3 +18,10 @@ Review checks drawn from review findings this repository confirmed and fixed. Th
 - An install uses exactly what was reviewed: the same full commit, folder and skill name. The same holds when a reviewed skill is used from a pinned shelf instead of installed. Check how the install tool resolves its argument (branch against commit, a name that matches twice, percent escapes in a URL). An update of an installed skill is reviewed as a diff only when the installed version of the same folder and skill was itself reviewed; otherwise every file is read. Re-pinning a bookmark that installs nothing needs no full review, but it pins the exact commit the user approved. (class: reviewed-state-not-pinned)
 - A file, folder or skill name from the third-party repository goes into a shell command, run by the agent or printed for the user to run, only after a stated character rule accepts it, and only where it cannot be read as an option. Quotes alone are not enough. (class: untrusted-name-in-shell-command)
 - A review before an install also finds paths that differ only in letter case from the skill folder or from another path in it, and stops on them, because macOS and Windows can merge them on install. (class: case-insensitive-path-merge)
+
+## Commands that share persisted records
+
+**Trigger:** A change to how commands validate, look up, count, print, or rewrite records in a shared file.
+
+- Verify that each command uses validated record values for actions and output, including after a reread or output merge. (class: validated-record-bypassed)
+- Test repeated logical records wherever the change affects lookup, counting, or rewriting. All operations use the same rule for which records describe the same thing, and each one follows its documented treatment of duplicates. (class: duplicate-record-unhandled)
