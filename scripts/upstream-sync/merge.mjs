@@ -3,6 +3,7 @@
 
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { matchLineEndings } from "./line-endings.mjs";
 import { findLostChanges, VERSION_UPDATED } from "./local-edits.mjs";
 import { reviewUpstream } from "./review.mjs";
@@ -373,8 +374,8 @@ export function verify(context, skill) {
 }
 
 export function recordBase(context, skill, { settled, acceptLost, acceptMissing }) {
-	const { state } = readState(context.root, skill);
-	const { markers, lost, missing } = verify(context, skill);
+	const { paths, state } = readState(context.root, skill);
+	const { markers, lost, missing } = inspect(context.root, openRepository(paths.repository), state);
 	const refused = markers.map(({ path }) => `conflict markers left in ${path}`);
 	const unmarked = state.conflicts.filter(({ type, path }) => type !== "contents" && !settled.includes(path));
 	refused.push(...unmarked.map(({ path, type }) => `settle the ${type} conflict and name its path with --settled: ${JSON.stringify(path)}`));
@@ -387,8 +388,10 @@ export function recordBase(context, skill, { settled, acceptLost, acceptMissing 
 	if (refused.length > 0) {
 		return { refused };
 	}
-	// Again, because the table can change while the files are compared.
-	readState(context.root, skill);
+	// Again, because the table and the record can change while files are compared.
+	if (!isDeepStrictEqual(readState(context.root, skill).state, state)) {
+		throw new Error(`another merge of ${skill} ran meanwhile; run verify again`);
+	}
 	// The merge record stays, so that verify can check a later fix. The next
 	// merge replaces it.
 	writeBase(context.root, skill, state.target.commit);

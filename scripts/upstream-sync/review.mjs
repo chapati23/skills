@@ -37,9 +37,14 @@ function addedLines(before, after) {
 
 // Each match with the text around it, so that a harmless first match does not
 // hide a second one far along the same line.
-function excerpt(text, hits) {
+function excerpt(text, pattern) {
 	const spans = [];
-	for (const hit of hits.slice(0, MAX_SHOWN)) {
+	let count = 0;
+	for (const hit of text.matchAll(pattern)) {
+		count += 1;
+		if (count > MAX_SHOWN) {
+			continue;
+		}
 		const [start, end] = [Math.max(0, hit.index - CONTEXT), hit.index + hit[0].length + CONTEXT];
 		if (spans.length > 0 && start <= spans.at(-1).end) {
 			spans.at(-1).end = end;
@@ -47,14 +52,14 @@ function excerpt(text, hits) {
 			spans.push({ start, end });
 		}
 	}
-	const more = hits.length > MAX_SHOWN ? ` (+${hits.length - MAX_SHOWN} more matches on this line)` : "";
+	const more = count > MAX_SHOWN ? ` (+${count - MAX_SHOWN} more matches on this line)` : "";
 	return spans.map(({ start, end }) => text.slice(start, end).trim()).join(" ... ") + more;
 }
 
 function matches(pattern, lines) {
 	return lines.flatMap(({ line, text }) => {
-		const hits = [...text.matchAll(pattern)];
-		return hits.length > 0 ? [{ line, text: excerpt(text, hits) }] : [];
+		const found = excerpt(text, pattern);
+		return found ? [{ line, text: found }] : [];
 	});
 }
 

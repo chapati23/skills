@@ -51,8 +51,11 @@ function parseRow(line) {
 	};
 }
 
-export function readSources(root) {
-	const lines = readFileSync(join(root, TABLE_FILE), "utf8").split("\n");
+const readLines = (root) => readFileSync(join(root, TABLE_FILE), "utf8").split("\n");
+
+export const readSources = (root) => parseSources(readLines(root));
+
+function parseSources(lines) {
 	const header = lines.findIndex((line) => cells(line).join("|") === COLUMNS.join("|"));
 	if (header === -1) {
 		throw new Error(`${TABLE_FILE}: no table with the columns ${COLUMNS.join(", ")}`);
@@ -74,21 +77,23 @@ export function readSources(root) {
 	return rows;
 }
 
-export function findSource(root, skill) {
-	const source = readSources(root).find((row) => row.skill === skill);
+export const findSource = (root, skill) => findRow(readLines(root), skill);
+
+function findRow(lines, skill) {
+	const source = parseSources(lines).find((row) => row.skill === skill);
 	if (!source) {
 		throw new Error(`${TABLE_FILE} has no row for "${skill}"`);
 	}
 	return source;
 }
 
+// The row is found, changed and checked in one read of the file.
 export function writeBase(root, skill, base) {
-	const source = findSource(root, skill);
-	const file = join(root, TABLE_FILE);
-	const lines = readFileSync(file, "utf8").split("\n");
+	const lines = readLines(root);
+	const source = findRow(lines, skill);
 	lines[source.index] = lines[source.index].replace(source.base, base);
-	writeFileSync(file, lines.join("\n"));
-	if (findSource(root, skill).base !== base) {
-		throw new Error(`${TABLE_FILE}: the base of ${skill} was not written; check its row`);
+	if (findRow(lines, skill).base !== base) {
+		throw new Error(`${TABLE_FILE}: cannot write the base of ${skill}; check its row`);
 	}
+	writeFileSync(join(root, TABLE_FILE), lines.join("\n"));
 }

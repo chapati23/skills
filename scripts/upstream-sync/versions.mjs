@@ -5,7 +5,8 @@
 import { frontmatter } from "./review.mjs";
 
 // The top-level version field, or the one directly under metadata. Undefined
-// when it cannot be read for certain; then no version counts as updated.
+// when it cannot be read for certain, for example in a { } mapping; then no
+// version counts as updated.
 function skillVersion(files) {
 	const found = [];
 	let parent;
@@ -14,7 +15,7 @@ function skillVersion(files) {
 		if (/^\s*(#|$)/.test(line)) {
 			continue;
 		}
-		const [, indent, key, value] = /^( *)([\w-]+):(.*)$/.exec(line.trimEnd()) ?? [];
+		const [, indent, key, value] = /^( *)["']?([\w-]+)["']?:(.*)$/.exec(line.trimEnd()) ?? [];
 		const depth = line.search(/\S/);
 		if (depth === 0) {
 			// Text after the key makes it a scalar, not a mapping.
