@@ -357,12 +357,14 @@ test("a tracked symlink that upstream turns into a file is refused, not written 
 
 test("verify still checks a fix that follows record-base", (t) => {
 	const fixture = createFixture(t);
-	assert.match(fixture.run("verify", "demo").stderr, /no merge of demo is recorded/);
+	assert.equal(fixture.run("verify", "demo").status, 2);
 	fixture.edit(edited("two", "two, local"));
 	fixture.release("v1.1.0", edited("eight", "eight, upstream"));
 	fixture.json("merge", "demo");
 	assert.equal(fixture.run("record-base", "demo").status, 0);
 	fixture.edit({});
+	assert.match(fixture.run("merge", "demo").stderr, /nothing to merge/);
+	assert.match(fixture.run("merge", "demo", "--to", "v9.9.9").stderr, /failed/);
 	const clean = fixture.json("verify", "demo");
 	assert.equal(clean.status, 0, clean.stderr);
 
@@ -373,16 +375,19 @@ test("verify still checks a fix that follows record-base", (t) => {
 	assert.equal(fixture.run("record-base", "demo").status, 10);
 });
 
-test("a merge record is not used after another sync changed the base", (t) => {
+test("a merge record is not used after its base or source changed", (t) => {
 	const fixture = createFixture(t);
 	fixture.release("v1.1.0", edited("two", "two, upstream"));
 	fixture.json("merge", "demo");
 	assert.equal(fixture.run("record-base", "demo").status, 0);
-	fixture.edit({ "../../docs/third-party-skills.md": fixture.table().replace(/[0-9a-f]{40}/, "a".repeat(40)) });
-	for (const command of ["verify", "record-base"]) {
-		const result = fixture.run(command, "demo");
-		assert.equal(result.status, 2);
-		assert.match(result.stderr, /changed after the merge/);
+	const table = fixture.table();
+	for (const [from, to] of [[/[0-9a-f]{40}/, "a".repeat(40)], ["`acme/skills`", "`acme/other`"], ["`skills/demo`", "`skills/other`"]]) {
+		fixture.edit({ "../../docs/third-party-skills.md": table.replace(from, to) });
+		for (const command of ["verify", "record-base"]) {
+			const result = fixture.run(command, "demo");
+			assert.equal(result.status, 2);
+			assert.match(result.stderr, /changed after the merge/);
+		}
 	}
 });
 
