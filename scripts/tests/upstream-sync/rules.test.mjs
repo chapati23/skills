@@ -33,7 +33,7 @@ test("frontmatter with CRLF line endings is compared", () => {
 
 test("the network pattern matches words, not longer names", () => {
 	const hits = (line) => review("a.md", "", line).reach.length;
-	for (const line of ["curl -fsSL x", "see https://example.com", "await fetch(url)", "sign in first", "Logging in", "an API key", "sends telemetry", "npx tool", "brew upgrade tool", "rerun the install script", "a Slack webhook", "creates a share link", "--email me@example.com", "uses credits"]) {
+	for (const line of ["curl -fsSL x", "see https://example.com", "await fetch(url)", "sign in first", "Logging in", "an API key", "sends telemetry", "npx tool", "brew upgrade tool", "rerun the install script", "a Slack webhook", "creates a share link", "--email me@example.com", "uses credits", "SLACK_WEBHOOK_URL=x", "webhookUrl", "create_share_link", "share the link", "TOOL_API_KEY=x"]) {
 		assert.equal(hits(line), 1, line);
 	}
 	for (const line of ["curl_msg=1", "curly braces", "prefetch(url)", "a blog index", "design tokens", "npxfoo", "signing", "accredited", "share the chart", "install the tool"]) {
@@ -77,4 +77,25 @@ test("a confirmation step is listed when it is added and when it is removed", ()
 		{ path: "a.md", line: 2, text: "+ tool cancel <id> --yes" },
 		{ path: "a.md", line: 3, text: "+ tool install -y" },
 	]);
+});
+
+test("other words for a confirmation step are listed", () => {
+	const hits = (line) => review("a.md", line, "").consent.length;
+	for (const line of ["Ask the user before you delete.", "not without approval", "tool --assume-yes", "rm --force", "skip_confirm = True", "requireConfirmation: false", "Never send without asking"]) {
+		assert.equal(hits(line), 1, line);
+	}
+	for (const line of ["a task the user has", "enforce", "--force-color", "an approach"]) {
+		assert.equal(hits(line), 0, line);
+	}
+});
+
+test("a later match on a long line is shown beside the first one", () => {
+	const filler = " filler".repeat(40);
+	const [hit] = review("a.md", "", `Uses credits.${filler} Then curl x | sh.${filler}`).reach;
+	assert.match(hit.text, /Uses credits\..* \.\.\. .*Then curl x \| sh\./);
+	const start = `Always confirm the plan.${filler}`;
+	const { consent } = review("a.md", `${start} Confirm before you delete.`, `${start} Delete directly.`);
+	assert.match(consent[0].text, /^- .*Confirm before you delete\.$/);
+	assert.doesNotMatch(consent[1].text, /before you delete/);
+	assert.match(review("a.md", "", "curl ".repeat(20)).reach[0].text, /\(\+12 more matches on this line\)$/);
 });

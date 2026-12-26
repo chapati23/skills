@@ -7,12 +7,13 @@ const NOTE =
 
 const SCRIPT_NAME = /\.(sh|bash|zsh|fish|[cm]?[jt]sx?|py|rb|pl|php|lua|ps1|cmd|bat|exe|dll|so|dylib|jar|wasm|html?|svg)$|(^|\/)(hooks?[^/]*\.json|Makefile|package\.json|\.gitattributes)$/i;
 const PIN_NAME = /(checksum|sha256|\.lock$|lock\.json$|(^|\/)[^/]*version[^/]*$)/i;
-const PIN_LINE = /\b[0-9a-f]{40,}\b|\bversion\b.{0,20}\d+\.\d+|\b(engine|launcher)\b.{0,40}\d+\.\d+/i;
+const PIN_LINE = /\b[0-9a-f]{40,}\b|\bversion\b.{0,20}\d+\.\d+|\b(engine|launcher)\b.{0,40}\d+\.\d+/gi;
 const REACH_LINE =
-	/https?:\/\/|\bfetch\(|\b(curl|wget|XMLHttpRequest|WebSocket|sendBeacon|EventSource|urllib|npx|npm (i|install)|pip3? install|brew (install|upgrade|reinstall)|install(er|ation)?[- ]scripts?|sudo|telemetry|analytics|usage data|phones? home|opt[- ]?out|sign(ed|s|ing)?[- ]?(in|up)|log(ged|s|ging)?[- ]?in|oauth|api[ _-]?keys?|(access|auth|bearer)[ _-]?tokens?|credentials?|cookies?|upload(s|ed|ing)?|webhooks?|(share|shared|shareable|sharing|public)[- ]links?|e-?mail(s|ed|ing)?|credits?)\b/i;
-const CONSENT_LINE = /\bconfirm(s|ed|ing|ations?)?\b|(?<![\w-])(--yes|-y)(?![\w-])/i;
-const POLICY_LINE = /implicit[_-]invocation|disable-model-invocation|user-invocable|allowed-tools|argument-hint|short_description|default_prompt/i;
+	/https?:\/\/|webhook|api[ _-]?key|(share|shared|shareable|sharing|public)[ _-]?links?\b|\bshare (the|this|a) link\b|\bfetch\(|\b(curl|wget|XMLHttpRequest|WebSocket|sendBeacon|EventSource|urllib|npx|npm (i|install)|pip3? install|brew (install|upgrade|reinstall)|install(er|ation)?[- ]scripts?|sudo|telemetry|analytics|usage data|phones? home|opt[- ]?out|sign(ed|s|ing)?[- ]?(in|up)|log(ged|s|ging)?[- ]?in|oauth|(access|auth|bearer)[ _-]?tokens?|credentials?|cookies?|upload(s|ed|ing)?|e-?mail(s|ed|ing)?|credits?)\b/gi;
+const CONSENT_LINE = /confirm|\bapprov(e[ds]?|als?|ing)\b|\bask (the user|first|before)\b|\bwithout asking\b|(?<![\w-])(--yes|--assume-yes|--force|-y)(?![\w-])/gi;
+const POLICY_LINE = /implicit[_-]invocation|disable-model-invocation|user-invocable|allowed-tools|argument-hint|short_description|default_prompt/gi;
 const CONTEXT = 70;
+const MAX_SHOWN = 8;
 
 function linesOf(content) {
 	return content.toString("utf8").split("\n");
@@ -34,14 +35,26 @@ function addedLines(before, after) {
 	return added;
 }
 
+// Each match with the text around it, so that a harmless first match does not
+// hide a second one far along the same line.
+function excerpt(text, hits) {
+	const spans = [];
+	for (const hit of hits.slice(0, MAX_SHOWN)) {
+		const [start, end] = [Math.max(0, hit.index - CONTEXT), hit.index + hit[0].length + CONTEXT];
+		if (spans.length > 0 && start <= spans.at(-1).end) {
+			spans.at(-1).end = end;
+		} else {
+			spans.push({ start, end });
+		}
+	}
+	const more = hits.length > MAX_SHOWN ? ` (+${hits.length - MAX_SHOWN} more matches on this line)` : "";
+	return spans.map(({ start, end }) => text.slice(start, end).trim()).join(" ... ") + more;
+}
+
 function matches(pattern, lines) {
 	return lines.flatMap(({ line, text }) => {
-		const match = pattern.exec(text);
-		if (!match) {
-			return [];
-		}
-		const start = Math.max(0, match.index - CONTEXT);
-		return [{ line, text: text.slice(start, match.index + match[0].length + CONTEXT).trim() }];
+		const hits = [...text.matchAll(pattern)];
+		return hits.length > 0 ? [{ line, text: excerpt(text, hits) }] : [];
 	});
 }
 
