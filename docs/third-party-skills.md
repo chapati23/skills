@@ -123,7 +123,7 @@ nobody is signed in, the only automatic request is a daily version check
 (`impeccable.style/api/version`, no data sent; `IMPECCABLE_NO_UPDATE_CHECK=1`
 turns it off). `concept-seed` requests designs from `impeccable.style` with a
 random key, the kind of page, and the version; `IMPECCABLE_OFFLINE=1` stops
-every such request. Before the first request it stops with a usage question. In
+these requests, but not the report of a choice after a recorded yes. Before the first request it stops with a usage question. In
 CI, or when the home directory is not writable, it skips the question and
 requests the designs. It reports which design was chosen only after a recorded
 yes (`impeccable telemetry on|off`; engine 0.1.22 reported unless you opted
@@ -133,8 +133,9 @@ files from Google Fonts into the project without a checksum. They are data, not
 programs; the owner decides on it with the sync pull request.
 On macOS, the first run of a new engine also updates older copies of itself that
 an earlier Impeccable install put in `~/.impeccable/bin/mcp`,
-`~/.impeccable/bin/mcp-engine`, and `~/.impeccable/codex-hooks/bin/`. It does
-nothing when none exists. `IMPECCABLE_NO_ENGINE_CONSOLIDATION=1` turns this off.
+`~/.impeccable/bin/mcp-engine`, and `~/.impeccable/codex-hooks/bin/`. When none
+exists, it writes only its own cached copy, a lock, and marker files in
+`~/.impeccable/bin/`. `IMPECCABLE_NO_ENGINE_CONSOLIDATION=1` turns this off.
 Sign-in (`impeccable login`) is new in scope: it can upload critiques, DESIGN.md
 and prototypes and add tools to agent settings. Nothing in the skill tells an
 agent to sign in.
