@@ -15,7 +15,7 @@ function skillVersion(files) {
 		if (/^\s*(#|$)/.test(line)) {
 			continue;
 		}
-		const [, indent, , key, value] = /^( *)(["']?)([\w-]+)\2:(.*)$/.exec(line.trimEnd()) ?? [];
+		const [, indent, , key, value] = /^( *)(["']?)([\w-]+)\2 *:(.*)$/.exec(line.trimEnd()) ?? [];
 		const depth = line.search(/\S/);
 		if (depth === 0) {
 			parent = key;
@@ -28,7 +28,7 @@ function skillVersion(files) {
 			childIndent ??= depth;
 		}
 		if (key === "version" && (depth === 0 || (parent === "metadata" && indent.length === childIndent))) {
-			found.push(/^(["']?)v?(\d+(?:\.\d+)+)\1(?:\s+#.*)?$/.exec(value.trim())?.[2]);
+			found.push(/^(["']?)v?(\d{1,9}(?:\.\d{1,9}){1,5})\1(?:\s+#.*)?$/.exec(value.trim())?.[2]);
 		}
 	}
 	return found.length === 1 ? found[0] : undefined;
@@ -44,7 +44,7 @@ export function versionUpdate({ base, target }, baseFiles, upstreamFiles) {
 		return updateCommits;
 	}
 	// Not a part of a longer version, such as 11.5.0, 1.5.0.2 or 1.5.0-beta, and
-	// not a pin of another tool, such as tool@1.5.0, tool-1.5.0 or tool/v1.5.0.
-	const version = new RegExp(`(?<![\\w.@/=-])(v?)${before.replaceAll(".", "\\.")}(?![\\w+-]|\\.\\w)`, "g");
+	// not a pin of another tool, such as tool@1.5.0, tool:1.5.0 or tool-1.5.0.
+	const version = new RegExp(`(?<![\\w.@/:=-])(v?)${before.replaceAll(".", "\\.")}(?![\\w+-]|\\.\\w)`, "g");
 	return (line) => updateCommits(line).replace(version, (_, prefix) => `${prefix}${after}`);
 }
