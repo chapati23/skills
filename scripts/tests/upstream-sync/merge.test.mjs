@@ -444,3 +444,38 @@ test("a skill name that is a path is refused and deletes nothing", (t) => {
 	}
 	assert.ok(existsSync(folder));
 });
+
+// A finished merge of v1.1.0 whose base is not recorded, and a newer release.
+function secondMerge(t, files) {
+	const fixture = createFixture(t);
+	fixture.release("v1.1.0", edited("two", "two, upstream"));
+	assert.equal(fixture.json("merge", "demo").status, 0);
+	fixture.edit({ "../../.gitignore": "*.log\n" });
+	fixture.release("v1.2.0", files);
+	return fixture;
+}
+
+test("a merge that fails halfway leaves no record that verify or record-base accepts", (t) => {
+	const fixture = secondMerge(t, { "reference/old.md": "changed\n", "scripts/run.sh": "#!/bin/sh\necho changed\n" });
+	chmodSync(join(fixture.localSkill, "scripts/run.sh"), 0o444);
+	assert.equal(fixture.run("merge", "demo").status, 2);
+	assert.equal(fixture.read("reference/old.md"), "changed\n");
+	const table = fixture.table();
+	for (const command of ["verify", "record-base"]) {
+		const result = fixture.run(command, "demo");
+		assert.equal(result.status, 2, result.stdout);
+		assert.match(result.stderr, /no merge of demo/);
+	}
+	assert.equal(fixture.table(), table);
+});
+
+test("a merge refused before any file changes keeps the last record", (t) => {
+	const fixture = secondMerge(t, { "new.log": "from upstream\n" });
+	fixture.write({ "new.log": "mine\n" });
+	const refused = fixture.run("merge", "demo");
+	assert.equal(refused.status, 2);
+	assert.match(refused.stderr, /ignored file/);
+	assert.equal(fixture.read("new.log"), "mine\n");
+	assert.equal(fixture.json("verify", "demo").target.ref, "v1.1.0");
+	assert.equal(fixture.run("record-base", "demo").status, 0);
+});

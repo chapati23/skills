@@ -143,9 +143,8 @@ function removeEmptyFolders(folder, stop) {
 	}
 }
 
-function applyTree(folder, before, after) {
-	const changes = changedFiles(before, after);
-	requireFreePaths(folder, changes);
+// The caller has run requireFreePaths on these changes.
+function applyChanges(folder, changes, after) {
 	for (const { path } of changes.filter(({ change }) => change === "deleted")) {
 		rmSync(join(folder, path));
 		removeEmptyFolders(dirname(join(folder, path)), folder);
@@ -282,8 +281,8 @@ function changedLicenses(git, base, target, upstreamChanges) {
 	];
 }
 
-// A merge works in its own repository, which replaces the one of the last
-// merge only when it succeeds: verify can still need that one.
+// A merge works in its own repository. A refused merge changes nothing, so the
+// one of the last merge stays: verify can still need it.
 export function merge(context, skill, to) {
 	const source = findSource(context.root, skill);
 	const paths = statePaths(context.root, skill);
@@ -337,7 +336,12 @@ function mergeInto(paths, context, source, to) {
 	review.licenses = changedLicenses(git, source.base, target.commit, upstreamChanges);
 	const state = { skill, repository: source.repository, path: source.path, base: source.base, target, ...trees, conflicts };
 	writeFileSync(join(paths.incoming, RECORD), JSON.stringify(state, null, 2));
-	applyTree(join(root, folder), mine, result);
+	const changes = changedFiles(mine, result);
+	requireFreePaths(join(root, folder), changes);
+	// Every refusal is above this line. From here on files change, so the last
+	// record must not vouch for them, also when a write fails halfway.
+	rmSync(join(paths.repository, RECORD), { force: true });
+	applyChanges(join(root, folder), changes, result);
 	rmSync(paths.repository, { recursive: true, force: true });
 	renameSync(paths.incoming, paths.repository);
 	return { skill, base: source.base, target, upstreamChanges, conflicts, lineEndings, review, ...inspect(root, openRepository(paths.repository), state) };
