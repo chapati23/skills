@@ -327,9 +327,15 @@ export function merge(context, skill, to) {
 function readState(root, skill) {
 	const paths = statePaths(root, skill);
 	if (!existsSync(paths.file)) {
-		throw new Error(`no merge of ${skill} is in progress in this worktree`);
+		throw new Error(`no merge of ${skill} is recorded in this worktree`);
 	}
-	return { paths, state: JSON.parse(readFileSync(paths.file, "utf8")) };
+	const state = JSON.parse(readFileSync(paths.file, "utf8"));
+	// The record outlives record-base, so the table holds the old or the new
+	// base. Any other one means that a later sync replaced this merge.
+	if (![state.base, state.target.commit].includes(findSource(root, skill).base)) {
+		throw new Error(`the base of ${skill} changed after the merge; merge again`);
+	}
+	return { paths, state };
 }
 
 export function verify(context, skill) {
@@ -338,7 +344,7 @@ export function verify(context, skill) {
 }
 
 export function recordBase(context, skill, { settled, acceptLost, acceptMissing }) {
-	const { paths, state } = readState(context.root, skill);
+	const { state } = readState(context.root, skill);
 	const { markers, lost, missing } = verify(context, skill);
 	const refused = markers.map(({ path }) => `conflict markers left in ${path}`);
 	const unmarked = state.conflicts.filter(({ type, path }) => type !== "contents" && !settled.includes(path));
@@ -352,11 +358,8 @@ export function recordBase(context, skill, { settled, acceptLost, acceptMissing 
 	if (refused.length > 0) {
 		return { refused };
 	}
-	if (findSource(context.root, skill).base !== state.base) {
-		throw new Error(`the base of ${skill} changed after the merge; merge again`);
-	}
+	// The merge record stays, so that verify can check a later fix. The next
+	// merge replaces it.
 	writeBase(context.root, skill, state.target.commit);
-	rmSync(paths.file);
-	rmSync(paths.repository, { recursive: true, force: true });
 	return { refused, base: state.target.commit };
 }

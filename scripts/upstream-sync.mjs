@@ -15,7 +15,8 @@
 // merge        merges upstream into skills/<skill> in the working tree. It
 //              does not stage, commit, or change the recorded base.
 // verify       after conflicts were settled, lists the local edits that were
-//              lost and the upstream changes that are missing.
+//              lost and the upstream changes that are missing. It works until
+//              the next merge of the skill, also after record-base.
 // record-base  writes the merged commit into the table. It refuses while a
 //              conflict marker is left, while a conflict that has no markers
 //              is not named with --settled, and while the number of lost local

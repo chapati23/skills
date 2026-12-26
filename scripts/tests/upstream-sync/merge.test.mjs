@@ -19,7 +19,6 @@ test("a clean merge keeps both sides and leaves the base for record-base", (t) =
 	assert.equal(fixture.run("record-base", "demo").status, 0);
 	assert.match(fixture.table(), new RegExp(commit));
 	assert.doesNotMatch(fixture.table(), new RegExp(fixture.base));
-	assert.equal(fixture.run("verify", "demo").status, 2);
 });
 
 test("a conflict leaves markers and blocks record-base until it is settled", (t) => {
@@ -354,4 +353,35 @@ test("a tracked symlink that upstream turns into a file is refused, not written 
 	assert.match(result.stderr, /the local copy holds a symlink/);
 	assert.equal(readFileSync(outside, "utf8"), "keep\n");
 	assert.equal(fixture.status(), "");
+});
+
+test("verify still checks a fix that follows record-base", (t) => {
+	const fixture = createFixture(t);
+	assert.match(fixture.run("verify", "demo").stderr, /no merge of demo is recorded/);
+	fixture.edit(edited("two", "two, local"));
+	fixture.release("v1.1.0", edited("eight", "eight, upstream"));
+	fixture.json("merge", "demo");
+	assert.equal(fixture.run("record-base", "demo").status, 0);
+	fixture.edit({});
+	const clean = fixture.json("verify", "demo");
+	assert.equal(clean.status, 0, clean.stderr);
+
+	fixture.write(edited("eight", "eight, upstream"));
+	const broken = fixture.json("verify", "demo");
+	assert.equal(broken.status, 10);
+	assert.deepEqual(broken.lost.map(({ kind, text }) => `${kind}: ${text}`), ["removed line is back: two", "added line is gone: two, local"]);
+	assert.equal(fixture.run("record-base", "demo").status, 10);
+});
+
+test("a merge record is not used after another sync changed the base", (t) => {
+	const fixture = createFixture(t);
+	fixture.release("v1.1.0", edited("two", "two, upstream"));
+	fixture.json("merge", "demo");
+	assert.equal(fixture.run("record-base", "demo").status, 0);
+	fixture.edit({ "../../docs/third-party-skills.md": fixture.table().replace(/[0-9a-f]{40}/, "a".repeat(40)) });
+	for (const command of ["verify", "record-base"]) {
+		const result = fixture.run(command, "demo");
+		assert.equal(result.status, 2);
+		assert.match(result.stderr, /changed after the merge/);
+	}
 });
