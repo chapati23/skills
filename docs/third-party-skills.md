@@ -121,13 +121,20 @@ Network and accounts in engine 0.1.56, read in the engine source at tag
 `engine-v0.1.56` and checked in a throwaway home directory (2026-12-26). When
 nobody is signed in, the only automatic request is a daily version check
 (`impeccable.style/api/version`, no data sent; `IMPECCABLE_NO_UPDATE_CHECK=1`
-turns it off). `concept-seed` first stops with a usage question; until a person
-answers it, it requests no designs and sends nothing. After the answer it
-requests designs from `impeccable.style` with a random key, the mode, and the
-version. It reports the choice only after a recorded yes
-(`impeccable telemetry on|off`; engine 0.1.22 reported unless you opted out). An
-unattended run has nobody to answer, so answer once per machine. `font-fetch`
-downloads font files from Google Fonts into the project; they have no checksum.
+turns it off). `concept-seed` requests designs from `impeccable.style` with a
+random key, the kind of page, and the version; `IMPECCABLE_OFFLINE=1` stops
+every such request. Before the first request it stops with a usage question. In
+CI, or when the home directory is not writable, it skips the question and
+requests the designs. It reports which design was chosen only after a recorded
+yes (`impeccable telemetry on|off`; engine 0.1.22 reported unless you opted
+out). An unattended run has nobody to answer, so answer once per machine.
+`font-fetch`, which the craft floor names for display faces, downloads font
+files from Google Fonts into the project without a checksum. They are data, not
+programs; the owner decides on it with the sync pull request.
+On macOS, the first run of a new engine also updates older copies of itself that
+an earlier Impeccable install put in `~/.impeccable/bin/mcp`,
+`~/.impeccable/bin/mcp-engine`, and `~/.impeccable/codex-hooks/bin/`. It does
+nothing when none exists. `IMPECCABLE_NO_ENGINE_CONSOLIDATION=1` turns this off.
 Sign-in (`impeccable login`) is new in scope: it can upload critiques, DESIGN.md
 and prototypes and add tools to agent settings. Nothing in the skill tells an
 agent to sign in.
@@ -225,6 +232,8 @@ from `critique.md` to `critique-rubric.md`, and split `new-work.md` into
 - `reference/critique.md`, Run Notes: upstream now reports only skipped or failed
   steps. The local edit no longer repeats the old list; it adds that the
   annotated page is always reported.
+- `reference/critique.md`, "Copy and status tells": each tell is now a numbered
+  finding, because upstream lists every defect that way.
 - `reference/critique.md`, "Close the run": upstream dropped this step, because
   Hard Invariants covers the closing questions. The local step 5 keeps only the
   annotated page's path.
@@ -239,6 +248,9 @@ from `critique.md` to `critique-rubric.md`, and split `new-work.md` into
   That command replaces a managed copy with plain upstream files. "Managed
   installation" keeps the stop and replaces the message; the user can ask to go
   on without the update.
+- `SKILL.md`, helper fallback: upstream allows the `reference/degraded/` files
+  only without sub-agents. "Managed installation" says that they also apply when
+  a named helper is not registered, which is the normal case here.
 - No other local edit was dropped. Upstream 4.13.21 covers none of the local
   rules in `craft-floor.md`, `operate.md`, `new-work.md` and `clarify.md`.
 

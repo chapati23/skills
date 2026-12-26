@@ -31,7 +31,8 @@ Invoke `$impeccable` in Codex or `/impeccable` in Claude Code and OpenClaw.
 Adapt the `$impeccable` examples below to the active runtime's invocation syntax.
 The shared installation does not register native custom agents. Use a named
 helper only when the runtime can resolve it; otherwise load its matching
-`reference/degraded/` instructions and disclose the inline fallback.
+`reference/degraded/` instructions and disclose the inline fallback. This also
+holds where a guide allows that fallback only without sub-agents.
 Whichever command runs, read the local file `reference/motion-craft.md` before
 you build or change a component interaction (a press, popover, tooltip, toast,
 drawer or sheet) or a drag or swipe gesture on the web.
