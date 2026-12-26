@@ -337,7 +337,8 @@ Local edits:
   restyles to `impeccable` through the CSS tokens; replaces the upstream
   `open architecture.html` delivery with a verified accessible surface; and
   names the boundary with `show-me` and OpenClaw's `diagram-maker`. Upstream
-  Step 6 keeps its text with a note pointing to that section.
+  Step 6 keeps its text with a note pointing to that section and one added
+  condition: the MCP show tool needs public material or the user's consent.
 - `agents/openai.yaml` adds Codex display metadata and keeps upstream's
   implicit invocation.
 - Dropped in the 1.7.0 sync: our fix to the inline static check, which failed
