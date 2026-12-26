@@ -20,7 +20,7 @@ If a `dune` command fails, inspect the error to determine the cause and follow t
 - **401 / "unauthorized" / "missing API key"** → Auth failure. See [Authentication Failure Recovery](references/install-and-recovery.md#authentication-failure-recovery).
 - **Unknown subcommand or flag / unexpected output** → Possible version mismatch. See [Version Compatibility](references/install-and-recovery.md#version-compatibility). This skill is written for CLI v0.1.24: if a command listed below is unknown and `dune --version` is older, ask the user to update it in a separate terminal (`brew upgrade dune-cli`, or the install steps at https://github.com/duneanalytics/cli). Do not run the update yourself. <!-- local edit -->
 - **Credit or billing error** → Show the error and the links the CLI prints after it. Do not retry until the user changes their plan or the credits renew. <!-- local edit: rate limits have their own line -->
-- **"Too many requests" (429)** → A temporary rate limit. Wait a minute and retry once; if it fails again, show the error. (local addition)
+- **"Too many requests" (429)** → A temporary rate limit. Wait a minute and retry once; if it fails again, show the error. When a write command already created something (`create-and-run` prints the IDs), continue from the step that failed instead of repeating the command. (local addition)
 
 # Dune CLI
 
