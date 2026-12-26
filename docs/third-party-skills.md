@@ -343,13 +343,16 @@ Local edits:
 - Dropped in the 1.7.0 sync: our fix to the inline static check, which failed
   on a missing script or `flows` object. Upstream replaced that check with
   `references/spec.js lint`, which reports both as errors. Kept as a local
-  addition in `references/validation.md`: a one-line compile check, because the
-  new lint passes a page whose script is broken outside `flows`, `state` and
-  `SOURCE`. The same note says that `AD032` assumes a 460px canvas.
-- 1.7.0 text that our edits contradict: the "Scope" paragraph of `SKILL.md`
+  addition in `references/validation.md`: a search for placeholders left in
+  attributes and a one-line compile check, because the new lint passes a page
+  whose script is broken outside `flows`, `state` and `SOURCE`. The same note says that `AD032` assumes a 460px canvas.
+- 1.7.0 text that we changed: the "Scope" paragraph of `SKILL.md`
   says that the page makes no network request (upstream: one, to Google
   Fonts). "Template additions" says how planned nodes meet the new evidence
-  rules and that nothing registers the optional MCP server.
+  rules, that nothing registers the optional MCP server, and that its show
+  tool gives the chat app the complete page. The update step diffs with
+  `--full`. A planned node without evidence carries a "planned" badge instead
+  of "assumed" (`template.html`).
 - `mcp/server.js` is unchanged. It allows the Google Fonts hosts in a chat
   client's frame; our template requests neither.
 - `Local integration` also tells the agent to check for an existing

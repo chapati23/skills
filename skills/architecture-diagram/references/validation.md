@@ -43,9 +43,10 @@ Every finding carries a rule code, a fix hint, and where it applies (the node id
 
 The tool never executes anything from the file: it reads the `flows` / `state` / `SOURCE` objects with a strict parser for plain data (strings, numbers, `true`/`false`/`null`, arrays, objects, `+` between strings, comments). A variable, function call, getter or regex in them is reported as `AD005` — keep these objects plain data. That makes it safe to run on diagrams from repos you don't trust: it reads the page the way a browser tokenizes it (comments skipped, a script ends at any `</script` + whitespace, `/` or `>`), works in linear time, and refuses inputs past its hard limits (`AD006`) instead of slowing down.
 
-**Local addition.** The lint reads only `flows`, `state` and `SOURCE`. A syntax error elsewhere in the page script (for example in `CONFIG`) also leaves a dead page, and the lint still passes. If you edited the script outside those three objects and cannot run `screenshot.js`, compile it without running it; no output means that it parses:
+**Local addition.** The lint reads only `flows`, `state` and `SOURCE`. A syntax error elsewhere in the page script, such as a stray `)` after `flows`, also leaves a dead page, and a placeholder left in an attribute such as `data-port-online` shows up only in that mode. The lint passes both. Always run the first command. Run the second when you cannot run `screenshot.js`; it compiles the script without running it. No output means that the page is fine:
 
 ```bash
+grep -n '{{[A-Z]' architecture.html
 node -e 'new (require("vm").Script)(/<script>([\s\S]*?)<\/script>/.exec(require("fs").readFileSync(process.argv[1], "utf8"))[1])' architecture.html
 ```
 

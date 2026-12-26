@@ -451,6 +451,8 @@
     padding: 3px 6px; border-radius: 999px;
     background: var(--panel); border: 1px dashed var(--border-2); color: var(--muted);
   }
+  /* local edit: a planned node that has no evidence is not an inferred one */
+  .node[data-status="planned"][data-assumed]::after{ content:"planned"; }
 
   /* Planned / not built (local edit): data-status="planned" draws a dashed
      outline and a fainter role stripe, in every state and both themes. */
