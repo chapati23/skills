@@ -156,7 +156,7 @@ dune query alert <query-id> --cron <EXPR> --performance <TIER> (--email <ADDR>..
 - Write the query so it returns rows **only** when the event happened in the latest period (e.g. the last hour for an hourly schedule). Otherwise it alerts on every run.
 - A query has one alert per channel; a new alert replaces that channel's alert.
 - Webhook URLs are secrets: pass them as `@path` or `@-`, never inline in a command the user's history keeps.
-- To stop the alert, delete the schedule: `dune schedule delete --query-id <id>`.
+- To stop the alert, delete the schedule: `dune schedule delete --query-id <id>`. This also ends the query's scheduled runs and its alerts on every other channel, so confirm that with the user. <!-- local edit -->
 
 ```bash
 dune query alert 12345 --cron "0 * * * *" --performance small --email me@example.com -o json

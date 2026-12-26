@@ -1,5 +1,6 @@
 ---
 name: dune
+# local edit: description and compatibility
 description: "Dune Analytics via CLI: DuneSQL queries over decoded and historical blockchain datasets, saved queries, visualizations, dashboards, folders, schedules, query alerts, materialized views, contract decoding submissions, and the team's running queries. Use for aggregations, trends, leaderboards, cross-protocol stats, and requests naming Dune or DuneSQL. Excludes live single-address balance or activity lookups unless Dune is explicitly requested."
 compatibility: Requires network access and the Dune CLI (the user installs it). Works on macOS, Linux, and Windows.
 allowed-tools: Bash(dune:*) Bash(curl:*) Read
@@ -17,8 +18,9 @@ If a `dune` command fails, inspect the error to determine the cause and follow t
 
 - **"command not found"** → CLI not installed. See [CLI Not Found Recovery](references/install-and-recovery.md#cli-not-found-recovery).
 - **401 / "unauthorized" / "missing API key"** → Auth failure. See [Authentication Failure Recovery](references/install-and-recovery.md#authentication-failure-recovery).
-- **Unknown subcommand or flag / unexpected output** → Possible version mismatch. See [Version Compatibility](references/install-and-recovery.md#version-compatibility). This skill is written for CLI v0.1.24: if a command listed below is unknown, ask the user to update it in a separate terminal (`brew upgrade dune-cli`, or the install steps at https://github.com/duneanalytics/cli). Do not run the update yourself. <!-- local edit -->
-- **Credit, rate-limit, or billing error** → Show the error and the links the CLI prints after it. Do not retry until the user changes their plan or the credits renew.
+- **Unknown subcommand or flag / unexpected output** → Possible version mismatch. See [Version Compatibility](references/install-and-recovery.md#version-compatibility). This skill is written for CLI v0.1.24: if a command listed below is unknown and `dune --version` is older, ask the user to update it in a separate terminal (`brew upgrade dune-cli`, or the install steps at https://github.com/duneanalytics/cli). Do not run the update yourself. <!-- local edit -->
+- **Credit or billing error** → Show the error and the links the CLI prints after it. Do not retry until the user changes their plan or the credits renew. <!-- local edit: rate limits have their own line -->
+- **"Too many requests" (429)** → A temporary rate limit. Wait a minute and retry once; if it fails again, show the error. (local addition)
 
 # Dune CLI
 
@@ -159,7 +161,7 @@ Aliases: `dune viz` = `dune visualization`, `dune dash` = `dashboard`, `dune mv`
 | `dune dashboard create` | Create a dashboard | W |
 | `dune dashboard update <id>` | Change metadata, or replace all widgets | W |
 | `dune dashboard update-widget <id>` | Move or resize one widget, or edit a text widget | W |
-| `dune dashboard image <id>` | Save a JPEG of the dashboard to check its layout | W if private |
+| `dune dashboard image <id>` | Save a JPEG of the dashboard to check its layout | W if private (local edit) |
 | `dune dashboard archive <id>` | Archive a dashboard | W |
 | `dune folder list` / `dune folder get <id>` | Browse library folders | |
 | `dune folder create` / `dune folder update <id>` | Create or restyle a folder | W |
@@ -259,6 +261,7 @@ dune dashboard update 12345 \
 ### Check a Dashboard's Layout
 
 ```bash
+# 0. Local addition: for a private dashboard (see `dune dashboard get 12345 -o json`), ask the user first
 # 1. Render it and look at the image
 dune dashboard image 12345 --file layout.jpg -o json
 
@@ -272,7 +275,7 @@ dune dashboard update-widget 12345 --widget-type visualization --widget-id 678 -
 # The query should return rows only when the event happened in the last period
 dune query alert 12345 --cron "0 * * * *" --performance small --email me@example.com -o json
 
-# Stop it: deleting the schedule deletes the alert
+# Stop it: this deletes the schedule and every alert on the query, so confirm both (local edit)
 dune schedule delete --query-id 12345 -o json
 ```
 

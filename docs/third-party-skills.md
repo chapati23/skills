@@ -55,6 +55,8 @@ Last synced with upstream skill version 1.1.0 on 2026-12-26. It documents Dune C
 - The agent never installs or updates the CLI: it asks the user. `references/install-and-recovery.md` does not link to upstream `skills/shared/cli-install.md`, because that file downloads and runs an unpinned installer without asking. The file's version-compatibility text is copied into `references/install-and-recovery.md`, with the pointer to the automated install replaced. In `SKILL.md`, "rerun the install script" is replaced for the same reason.
 - `references/install-and-recovery.md` treats a CLI v0.1 patch version below v0.1.24 as the cause of an unknown command. The upstream shared file still says that patch versions never matter, which contradicts the new `SKILL.md` text.
 - `dune dashboard image` on a private dashboard needs the user's confirmation, because it can create a share link. Upstream does not mark it as a write.
+- A "too many requests" error is retried once after a minute. Upstream treats it like used-up credits and waits for a plan change.
+- Where upstream says to stop an alert by deleting the schedule, the text adds that this ends the query's scheduled runs and all its other alerts.
 - The advice to share a chart URL is limited to public queries. The chart links of private queries carry an API key.
 
 Dropped in this sync: the final newline we added to `SKILL.md` and `references/install-and-recovery.md`, because upstream has it now.
