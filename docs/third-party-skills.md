@@ -36,7 +36,7 @@ To take upstream changes, one skill per pull request:
 | `dune` | `duneanalytics/skills` | `skills/dune` | MIT | `cf5c7fae42b03ed653bd49ae44d775f5c803ce72` | none | merge |
 | `find-skills` | `vercel-labs/skills` | `skills/find-skills` | MIT | `d466dd73a430742e69b57acca1e97a91f72bf5a3` | none | manual: the local body is a rewrite |
 | `teach` | `mattpocock/skills` | `skills/productivity/teach` | MIT | unknown | none | manual: the import commit was not recorded |
-| `impeccable` | `pbakaus/impeccable` | `.agents/skills/impeccable` | Apache-2.0 | `b4bff1626c344067788c2679f048a20057c7cc5a` | `skill-v*` | merge |
+| `impeccable` | `pbakaus/impeccable` | `.agents/skills/impeccable` | Apache-2.0 | `2160106898cabc7f9ba307d0dc02f1facd055cd2` | `skill-v*` | merge |
 | `wait-what` | `mattpocock/skills` | `skills/productivity/wait-what` | MIT | `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d` | none | merge |
 | `ketchup` | `cursor/plugins` | `pstack/skills/ketchup` | MIT (pstack/LICENSE) | `978ca6e9c0e012047cd5058b8e829240336e704e` | none | manual: the local text is a rewrite |
 | `architecture-diagram` | `konraddzbik/architecture-diagram-skill` | `skills/architecture-diagram` | MIT | `e0e43282dd9c9a3482331e674b39d518c2239c29` | `v*` | merge |
@@ -73,7 +73,7 @@ The local `SKILL.md` rewrites the upstream text in short sentences, drops the re
 ### impeccable
 
 Imported on 2026-11-12 from [Impeccable](https://impeccable.style/), version
-4.8.2. The source is the upstream generated shared skill, not its build
+4.8.2; synced on 2026-12-26 to version 4.13.21. The source is the upstream generated shared skill, not its build
 sources or a provider-specific plugin. Its directory structure, reference
 guides, helper launchers, browser assets, and optional agent definitions are
 preserved. The directory includes upstream `LICENSE` (Apache-2.0) and
@@ -91,14 +91,15 @@ project. A link refresh after a merge exposes the shared skill through
 agent with `openclaw skills info impeccable --agent <id> --json`, including
 `commandVisible` and `blockedByAgentFilter`; eligibility alone is insufficient.
 
-The bundled download pins engine 0.1.22 and verifies the binary against the
-SHA-256 manifest before caching it under `~/.impeccable/bin/0.1.22/`.
+The bundled download pins engine 0.1.56 and verifies the binary against the
+SHA-256 manifest before caching it under `~/.impeccable/bin/0.1.56/`.
 The launcher can select a preinstalled binary first: `IMPECCABLE_BIN`, a sibling
 binary, and the unversioned home binary precede the versioned cache; a PATH
-binary precedes a download. The home and PATH candidates need only pass the
-engine handshake, so they can select a different version. Before activation,
-inspect those candidates and confirm that `engine-probe` prints
-`impeccable-engine 0.1.22`; `--help` alone does not prove the version or hash.
+binary precedes a download. The sibling and home binaries must report the pinned
+version. `IMPECCABLE_BIN` runs without a check, and a PATH candidate needs only
+the engine handshake, so these two can select a different version. Before
+activation, inspect them and confirm that `engine-probe` prints
+`impeccable-engine 0.1.56`; `--help` alone does not prove the version or hash.
 A download needs network and cache write access. Binaries and cache state are
 not tracked here. The skill documents a context-reading fallback when the
 launcher cannot run.
@@ -115,6 +116,34 @@ before enabling it. The hook reference documents `off` and `reset` controls;
 do not assume an action launched in one project writes only to that project.
 Use this repository's three-way sync procedure for updates; do not run the
 upstream install or update command against the assembled skill links.
+
+Network and accounts in engine 0.1.56, read in the engine source at tag
+`engine-v0.1.56` and checked in a throwaway home directory (2026-12-26). When
+nobody is signed in, the only automatic request is a daily version check
+(`impeccable.style/api/version`, no data sent; `IMPECCABLE_NO_UPDATE_CHECK=1`
+turns it off). `concept-seed` requests designs from `impeccable.style` with a
+random key, the kind of page, and the version; `IMPECCABLE_OFFLINE=1` stops
+these requests, but not the report of a choice after a recorded yes. Before the first request it stops with a usage question. In
+CI, or when the home directory is not writable, it skips the question and
+requests the designs. It reports which design was chosen only after a recorded
+yes (`impeccable telemetry on|off`; engine 0.1.22 reported unless you opted
+out). An unattended run has nobody to answer, so answer once per machine.
+`font-fetch`, which the craft floor names for display faces, downloads font
+files from Google Fonts into the project without a checksum. They are data, not
+programs; the owner decides on it with the sync pull request.
+On macOS, the first run of a new engine also updates older copies of itself that
+an earlier Impeccable install put in `~/.impeccable/bin/mcp`,
+`~/.impeccable/bin/mcp-engine`, and `~/.impeccable/codex-hooks/bin/`. When none
+exists, it writes only its own cached copy, a lock, and marker files in
+`~/.impeccable/bin/`. `IMPECCABLE_NO_ENGINE_CONSOLIDATION=1` turns this off.
+Sign-in (`impeccable login`) is new in scope: it can upload critiques, DESIGN.md
+and prototypes and add tools to agent settings. Nothing in the skill tells an
+agent to sign in.
+
+The launcher's offer to install Codex hooks (`OPENAI_PLUGIN_LOCAL_HOOKS_OFFER`)
+needs a `plugin.json` or `.codex-plugin/plugin.json` two levels above the skill
+folder. This repository has neither, so do not add one there without reading that
+part of `scripts/impeccable`.
 
 Link and command-catalog checks establish discovery. They do not establish
 that a fresh agent session completed a design workflow.
@@ -193,6 +222,38 @@ A 3-way merge does not conflict on the new files. It can conflict in
 `reference/critique.md` in Hard Invariants, near the Run Notes list, at the
 tab rule under the sub-agent gate, in "Close the run", and above "Deliver the
 Report".
+
+Sync to 4.13.21 (2026-12-26). Upstream shortened most guides, moved the rubric
+from `critique.md` to `critique-rubric.md`, and split `new-work.md` into
+`new-work-world.md` and `new-work-comp.md`. What changed in the local edits:
+
+- `reference/critique.md`, tab rule: upstream still tells each assessment to open
+  its own tab, in new words. The local edit keeps only the difference: close
+  only the tabs you opened.
+- `reference/critique.md`, Run Notes: upstream now reports only skipped or failed
+  steps. The local edit no longer repeats the old list; it adds that the
+  annotated page is always reported.
+- `reference/critique.md`, "Copy and status tells": each tell is now a numbered
+  finding, because upstream lists every defect that way.
+- `reference/critique.md`, "Close the run": upstream dropped this step, because
+  Hard Invariants covers the closing questions. The local step 5 keeps only the
+  annotated page's path.
+- `reference/critique.md`, annotated page: the example uses upstream's finding
+  ids (`F1`), and the `trend` command uses single quotes, as the new "Command
+  values are data" rule in `SKILL.md` requires.
+- New, `reference/critique.md`: upstream's new read-only or delegated run would
+  have dropped the annotated page. The local edit keeps it required, in the
+  system temporary directory.
+- New, `SKILL.md`: the server can now name a minimum version for new design work,
+  and the engine then tells the agent to stop and offer `npx impeccable update`.
+  That command replaces a managed copy with plain upstream files. "Managed
+  installation" keeps the stop and replaces the message; the user can ask to go
+  on without the update.
+- `SKILL.md`, helper fallback: upstream allows the `reference/degraded/` files
+  only without sub-agents. "Managed installation" says that they also apply when
+  a named helper is not registered, which is the normal case here.
+- No other local edit was dropped. Upstream 4.13.21 covers none of the local
+  rules in `craft-floor.md`, `operate.md`, `new-work.md` and `clarify.md`.
 
 Local additions for copy and status tells (2026-12-09). The ideas come from the
 public gist "LLM UI Smells & How to Avoid Them" by `birep`
@@ -278,8 +339,7 @@ review explanatory pages.
 Known limit: the finish reviewer reads only the Refuse list, so it applies
 none of these rules. The builder and `critique` do.
 
-Upstream 4.13.21 was compared too, ahead of the next sync: it covers none of
-the rules added here, so none was left out. The new text stands in blocks of
+Upstream 4.13.21 covers none of the rules added here. The new text stands in blocks of
 its own, not inside upstream sentences. A 3-way merge can conflict at the end
 of `craft-floor.md`, at the start of section 3 in `new-work.md`, and before
 "Product permissions" in `operate.md`, besides the places that the 2026-12-09
