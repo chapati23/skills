@@ -28,11 +28,18 @@ function lostLines({ base, side, other, merged }, { unsettled, updateVersion }) 
 		const change = own - (inBase.get(line) ?? 0);
 		return { have: inMerged.get(line) ?? 0, own, change, expected: Math.max(0, (inOther.get(line) ?? 0) + change) };
 	};
-	// Only copies beyond what the two sides bring can replace the lost ones.
+	// Only copies beyond what the two sides bring can replace the lost ones,
+	// and each copy replaces one line.
+	const claimed = new Map();
 	const replacedBy = (line, gone) => {
 		const now = updateVersion(line);
 		const { have, own, expected } = count(now);
-		return now !== line && have - Math.max(own, expected) >= gone ? now : undefined;
+		const taken = (claimed.get(now) ?? 0) + gone;
+		if (now === line || have - Math.max(own, expected) < taken) {
+			return undefined;
+		}
+		claimed.set(now, taken);
+		return now;
 	};
 	const lost = [];
 	for (const line of new Set([...inBase.keys(), ...inSide.keys()])) {

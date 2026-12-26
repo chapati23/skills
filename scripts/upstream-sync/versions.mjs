@@ -4,9 +4,29 @@
 
 import { frontmatter } from "./review.mjs";
 
+// The top-level version field, or the one directly under metadata. Undefined
+// when it cannot be read for certain; then no version counts as updated.
 function skillVersion(files) {
-	const content = files.get("SKILL.md")?.read() ?? "";
-	return /^\s*version:\s*["']?(\d+(?:\.\d+)+)["']?\s*$/m.exec(frontmatter(content))?.[1];
+	const found = [];
+	let parent;
+	let childIndent;
+	for (const line of frontmatter(files.get("SKILL.md")?.read() ?? "").split("\n")) {
+		if (line.trim() === "") {
+			continue;
+		}
+		const [, indent, key, value] = /^( *)([\w-]+):(.*)$/.exec(line.trimEnd()) ?? [];
+		const depth = line.search(/\S/);
+		if (depth === 0) {
+			parent = key;
+			childIndent = undefined;
+		} else {
+			childIndent ??= depth;
+		}
+		if (key === "version" && (depth === 0 || (parent === "metadata" && indent.length === childIndent))) {
+			found.push(/^(["']?)v?(\d+(?:\.\d+)+)\1(?:\s+#.*)?$/.exec(value.trim())?.[2]);
+		}
+	}
+	return found.length === 1 ? found[0] : undefined;
 }
 
 // Returns a function that moves a line from the old upstream version to the
@@ -18,7 +38,8 @@ export function versionUpdate({ base, target }, baseFiles, upstreamFiles) {
 	if (!before || !after) {
 		return updateCommits;
 	}
-	// Not a part of a longer version, such as 11.5.0, 1.5.0.2 or 1.5.0-beta.
-	const version = new RegExp(`(?<![\\w.])(v?)${before.replaceAll(".", "\\.")}(?![\\w+-]|\\.\\w)`, "g");
+	// Not a part of a longer version, such as 11.5.0, 1.5.0.2 or 1.5.0-beta, and
+	// not a pin of another tool, such as tool@1.5.0, tool-1.5.0 or tool/v1.5.0.
+	const version = new RegExp(`(?<![\\w.@/=-])(v?)${before.replaceAll(".", "\\.")}(?![\\w+-]|\\.\\w)`, "g");
 	return (line) => updateCommits(line).replace(version, (_, prefix) => `${prefix}${after}`);
 }
