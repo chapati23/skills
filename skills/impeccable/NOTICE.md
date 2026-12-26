@@ -22,7 +22,7 @@ The `reference/ios.md` and `reference/android.md` platform reference files are d
 
 This directory is a modified copy of `.agents/skills/impeccable` from
 https://github.com/pbakaus/impeccable at commit
-b4bff1626c344067788c2679f048a20057c7cc5a (version 4.8.2). Philip Paetz changed
+2160106898cabc7f9ba307d0dc02f1facd055cd2 (version 4.13.21). Philip Paetz changed
 `SKILL.md`, `agents/openai.yaml`, `scripts/impeccable`,
 `scripts/impeccable.cmd`, `reference/animate.md`, `reference/clarify.md`,
 `reference/craft-floor.md`, `reference/critique.md`,
@@ -33,5 +33,6 @@ Added files: `reference/motion-craft.md`,
 `scripts/critique-snapshot.js`, `scripts/critique-snapshot-receive.mjs`,
 `scripts/modern-screenshot.LICENSE` and `tests/`. `LICENSE` and `NOTICE.md` are
 copies of the files at the upstream repository root; this `NOTICE.md` adds the
-modern-screenshot section and this section, and names the platform reference
-files by their paths in this directory.
+modern-screenshot section and this section, names the platform reference
+files by their paths in this directory, and leaves out the upstream sections on
+the browser extension, which is not in this directory.
