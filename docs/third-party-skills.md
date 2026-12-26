@@ -33,7 +33,7 @@ To take upstream changes, one skill per pull request:
 
 | Skill | Upstream repository | Upstream path | License | Base | Release tags | Sync |
 |---|---|---|---|---|---|---|
-| `dune` | `duneanalytics/skills` | `skills/dune` | MIT | `cf5c7fae42b03ed653bd49ae44d775f5c803ce72` | none | merge |
+| `dune` | `duneanalytics/skills` | `skills/dune` | MIT | `489933fd4b347ac85b5979a97ee2fed4190666ca` | none | merge |
 | `find-skills` | `vercel-labs/skills` | `skills/find-skills` | MIT | `d466dd73a430742e69b57acca1e97a91f72bf5a3` | none | manual: the local body is a rewrite |
 | `teach` | `mattpocock/skills` | `skills/productivity/teach` | MIT | unknown | none | manual: the import commit was not recorded |
 | `impeccable` | `pbakaus/impeccable` | `.agents/skills/impeccable` | Apache-2.0 | `b4bff1626c344067788c2679f048a20057c7cc5a` | `skill-v*` | merge |
@@ -49,7 +49,17 @@ The `LICENSE` files of `dune`, `find-skills` and `teach` were copied from the up
 
 ### dune
 
-Two local edits. The `SKILL.md` frontmatter description is rewritten to route aggregations and trends to Dune and to exclude live single-address lookups. `references/install-and-recovery.md` no longer links to upstream `skills/shared/cli-install.md`, which the import did not bring: when the CLI is missing, the agent asks the user to install it, because the upstream reference downloads and runs an unpinned installer without asking. The version-compatibility text of that upstream file is copied into `references/install-and-recovery.md`, with the pointer to the automated install replaced. `SKILL.md` and `references/install-and-recovery.md` also end with a newline, which their upstream versions at `cf5c7fa` lack.
+Last synced with upstream skill version 1.1.0 on 2026-12-26. It documents Dune CLI v0.1.24. Local edits:
+
+- The `SKILL.md` description routes aggregations and trends to Dune and excludes live single-address lookups. It names upstream's new areas (folders, schedules, alerts, materialized views, contract decoding, team runs), but not upstream's trigger on wallet balances. The `compatibility` line says that the user installs the CLI.
+- The agent never installs or updates the CLI: it asks the user. `references/install-and-recovery.md` does not link to upstream `skills/shared/cli-install.md`, because that file downloads and runs an unpinned installer without asking. The file's version-compatibility text is copied into `references/install-and-recovery.md`, with the pointer to the automated install replaced. In `SKILL.md`, "rerun the install script" is replaced for the same reason.
+- `references/install-and-recovery.md` treats a CLI v0.1 patch version below v0.1.24 as the cause of an unknown command. The upstream shared file still says that patch versions never matter, which contradicts the new `SKILL.md` text.
+- `dune dashboard image` on a private dashboard needs the user's confirmation, because it can create a share link. Upstream does not mark it as a write.
+- A "too many requests" error is retried once after a minute, from the step that failed when a write command had already created something. Upstream treats it like used-up credits and waits for a plan change.
+- Where upstream says to stop an alert by deleting the schedule, the text adds that this ends the query's scheduled runs and all its other alerts.
+- The advice to share a chart URL is limited to public queries. The chart links of private queries carry an API key.
+
+Dropped in this sync: the final newline we added to `SKILL.md` and `references/install-and-recovery.md`, because upstream has it now.
 
 ### find-skills, wait-what
 
