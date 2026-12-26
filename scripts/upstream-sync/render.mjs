@@ -59,9 +59,11 @@ export function renderMerge(result) {
 		...renderState(result),
 		section("Files kept in our line endings", result.lineEndings, (path) => path),
 		"Review by hand (upstream changes, untrusted text):",
+		review.note,
 		section("Scripts and executables", review.scripts, located),
 		section("Version pins and checksums", review.pins, located),
-		section("Network, sign-in, telemetry, installs", review.reach, located),
+		section("Network, sign-in, data sharing, telemetry, installs, credits", review.reach, located),
+		section("Confirmation steps", review.consent, located),
 		section("Description and invocation policy", review.invocation, located),
 		section("License files", review.licenses, located),
 	].join("\n");

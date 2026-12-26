@@ -96,6 +96,10 @@ export function createFixture(t, { tags = "`v*`", sync = "merge", base } = {}) {
 		write: (files) => writeFiles(localSkill, files),
 		read: (path) => readFileSync(join(localSkill, path), "utf8"),
 		table: () => readFileSync(join(root, "docs/third-party-skills.md"), "utf8"),
+		discard() {
+			git(root, "checkout", "--quiet", "--", ".");
+			git(root, "clean", "--quiet", "-fd");
+		},
 		status: () => git(root, "status", "--porcelain"),
 		run(...args) {
 			const url = `file://${join(directory, "upstream")}/`;

@@ -118,7 +118,11 @@ test("the review lists name scripts, pins, network use and policy changes", (t) 
 		"agents/openai.yaml": "policy:\n  allow_implicit_invocation: true\n",
 		[GUIDE]: `${BASE_FILES[GUIDE]}Sign in to send telemetry.\n`,
 	});
+	const { stdout } = fixture.run("merge", "demo");
+	assert.match(stdout, /Review by hand .*\nThese lists are incomplete\. .* Read the whole diff\.\nScripts and executables: 1\n/);
+	fixture.discard();
 	const { review } = fixture.json("merge", "demo");
+	assert.match(review.note, /incomplete/);
 	const paths = (list) => list.map(({ path }) => path);
 	assert.deepEqual(paths(review.scripts), ["scripts/run.sh"]);
 	assert.deepEqual(paths(review.pins), ["scripts/checksums.txt"]);

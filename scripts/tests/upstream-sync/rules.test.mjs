@@ -33,16 +33,16 @@ test("frontmatter with CRLF line endings is compared", () => {
 
 test("the network pattern matches words, not longer names", () => {
 	const hits = (line) => review("a.md", "", line).reach.length;
-	for (const line of ["curl -fsSL x", "see https://example.com", "await fetch(url)", "sign in first", "Logging in", "an API key", "sends telemetry", "npx tool"]) {
+	for (const line of ["curl -fsSL x", "see https://example.com", "await fetch(url)", "sign in first", "Logging in", "an API key", "sends telemetry", "npx tool", "brew upgrade tool", "rerun the install script", "a Slack webhook", "creates a share link", "--email me@example.com", "uses credits"]) {
 		assert.equal(hits(line), 1, line);
 	}
-	for (const line of ["curl_msg=1", "curly braces", "prefetch(url)", "a blog index", "design tokens", "npxfoo", "signing"]) {
+	for (const line of ["curl_msg=1", "curly braces", "prefetch(url)", "a blog index", "design tokens", "npxfoo", "signing", "accredited", "share the chart", "install the tool"]) {
 		assert.equal(hits(line), 0, line);
 	}
 });
 
 test("one long crafted line is searched in bounded time", () => {
-	for (const unit of ["version ", "engine 1", "1", "a", "sign", "http", "---\n", "\r"]) {
+	for (const unit of ["version ", "engine 1", "1", "a", "sign", "http", "share ", "install ", " -y", "---\n", "\r"]) {
 		const started = performance.now();
 		review("SKILL.md", "", unit.repeat(1_000_000 / unit.length));
 		assert.ok(performance.now() - started < 10_000, JSON.stringify(unit));
@@ -57,4 +57,24 @@ test("invisible characters are printed as JSON-safe escapes", () => {
 	const hidden = "a\u{e0041}\u061c\u200b\u001b\nb";
 	assert.equal(printable(hidden), "a\\udb40\\udc41\\u061c\\u200b\\u001b\nb");
 	assert.equal(JSON.parse(printable(JSON.stringify(hidden))), hidden);
+});
+
+// Lines of the dune update from cf5c7fa to 489933f that the lists once missed.
+test("webhooks, share links and unpinned updates are listed", () => {
+	const lines = [
+		"| `--webhook` | `string` | One channel | -- | HTTPS URL that receives a JSON POST per alert: inline, `@path`, or `@-` |",
+		"- For a private dashboard, Dune reuses or creates a share link, as the **Share** button does. The command never prints the link.",
+		"This skill is written for CLI v0.1.24: if a command listed below is unknown, ask the user to update (`brew upgrade dune-cli`, or rerun the install script).",
+	];
+	assert.deepEqual(review("a.md", "", lines.join("\n")).reach.map(({ line }) => line), [1, 2, 3]);
+});
+
+test("a confirmation step is listed when it is added and when it is removed", () => {
+	const before = "Always confirm with the user.\nsame\n";
+	const after = "same\ntool cancel <id> --yes\ntool install -y\nlist --yes-votes\n";
+	assert.deepEqual(review("a.md", before, after).consent, [
+		{ path: "a.md", line: 1, text: "- Always confirm with the user." },
+		{ path: "a.md", line: 2, text: "+ tool cancel <id> --yes" },
+		{ path: "a.md", line: 3, text: "+ tool install -y" },
+	]);
 });
