@@ -39,7 +39,7 @@ To take upstream changes, one skill per pull request:
 | `impeccable` | `pbakaus/impeccable` | `.agents/skills/impeccable` | Apache-2.0 | `b4bff1626c344067788c2679f048a20057c7cc5a` | `skill-v*` | merge |
 | `wait-what` | `mattpocock/skills` | `skills/productivity/wait-what` | MIT | `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d` | none | merge |
 | `ketchup` | `cursor/plugins` | `pstack/skills/ketchup` | MIT (pstack/LICENSE) | `978ca6e9c0e012047cd5058b8e829240336e704e` | none | manual: the local text is a rewrite |
-| `architecture-diagram` | `konraddzbik/architecture-diagram-skill` | `skills/architecture-diagram` | MIT | `e0e43282dd9c9a3482331e674b39d518c2239c29` | `v*` | merge |
+| `architecture-diagram` | `konraddzbik/architecture-diagram-skill` | `skills/architecture-diagram` | MIT | `7ae6a5e00331ac847f9488d1ad6af43fd5b179c8` | `v*` | merge |
 
 `typefully` started from `gisk0/typefully-skill`; its `SKILL.md` frontmatter records the origin. `gisk0/typefully-skill` is MIT, with the same copyright holder as this repository, and `skills/typefully/LICENSE` is its `LICENSE` file unchanged.
 
@@ -320,7 +320,8 @@ another file.
 
 ### architecture-diagram
 
-Imported on 2026-11-24 from upstream version 1.5.0. The skill folder's
+Imported on 2026-11-24 from upstream version 1.5.0, synced with 1.7.0 on
+2026-12-26. The skill folder's
 template, CSS tokens, references, examples, and `screenshot.js` are preserved.
 The directory includes the upstream MIT `LICENSE`, copied from the repository
 root. Upstream repository files outside the skill folder are not imported: the
@@ -336,12 +337,25 @@ Local edits:
   restyles to `impeccable` through the CSS tokens; replaces the upstream
   `open architecture.html` delivery with a verified accessible surface; and
   names the boundary with `show-me` and OpenClaw's `diagram-maker`. Upstream
-  Step 6 keeps its text with a note pointing to that section.
+  Step 6 keeps its text with a note pointing to that section and one added
+  condition: the MCP show tool needs public material or the user's consent.
 - `agents/openai.yaml` adds Codex display metadata and keeps upstream's
   implicit invocation.
-- The static check in `references/validation.md` fails when it finds no
-  inline script or no `flows` object; upstream reported a pass with those
-  checks skipped.
+- Dropped in the 1.7.0 sync: our fix to the inline static check, which failed
+  on a missing script or `flows` object. Upstream replaced that check with
+  `references/spec.js lint`, which reports both as errors. Kept as a local
+  addition in `references/validation.md`: a search for placeholders left in
+  attributes and a one-line compile check, because the new lint passes a page
+  whose script is broken outside `flows`, `state` and `SOURCE`. The same note says that `AD032` assumes a 460px canvas.
+- 1.7.0 text that we changed: the "Scope" paragraph of `SKILL.md`
+  says that the page makes no network request (upstream: one, to Google
+  Fonts). "Template additions" says how planned nodes meet the new evidence
+  rules, that nothing registers the optional MCP server, and that its show
+  tool gives the chat app the complete page. The update step diffs with
+  `--full`. A planned node without evidence carries a "planned" badge instead
+  of "assumed" (`template.html`).
+- `mcp/server.js` is unchanged. It allows the Google Fonts hosts in a chat
+  client's frame; our template requests neither.
 - `Local integration` also tells the agent to check for an existing
   `architecture.html` or `architecture.md` before writing, so a second diagram
   does not overwrite the first; to write design-me's §1 task note in Step 1
@@ -350,7 +364,7 @@ Local edits:
   "local addition" where it touches upstream text:
   - `template.html`: system font stacks and a CSP with no font hosts, so a page
     makes no network request; a `--stage-h` canvas-height variable (EDIT
-    THESE THINGS item 8); a `data-status="planned"` node style with a
+    THESE THINGS item 8; upstream's own item 8, `SOURCE`, is item 10 here); a `data-status="planned"` node style with a
     `data-legend="planned"` legend item and lint (item 9); scrolling the
     active node into view on step changes (instant under reduced motion); and
     a tile-overlap and stage-clipping check in `validateDiagram()`, between
@@ -368,6 +382,7 @@ Local edits:
   - New `tests/` directory (not upstream's `tests/`): a VM unit test of the
     geometry function and an end-to-end `screenshot.js` test that skips
     without puppeteer-core or Chrome, both built from the shipped template.
+    A third test runs `spec.js lint` on that template.
   - Role icons float: a 20px chip pinned bottom-right (`position:absolute`),
     so they take no row; `.port`, and `.tech` when no port follows, reserve
     28px on the right; tiles keep a 64px minimum height; `data-icon="top-left"`
@@ -380,6 +395,7 @@ Local edits:
 OpenClaw's bundled `diagram-maker` is part of the installed runtime and is not
 edited, so it has no reverse route to this skill.
 
-The static check in `references/validation.md` needs only `node`.
+`references/spec.js` and `mcp/server.js` need only `node`. Both read a diagram
+without running it; the server reads only `.html` files in allowed folders.
 `references/screenshot.js` needs `puppeteer-core` and a local Chrome; it
 reads the HTML and writes PNG captures to the output directory it is given.
