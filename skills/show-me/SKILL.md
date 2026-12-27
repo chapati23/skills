@@ -1,6 +1,7 @@
 ---
 name: show-me
-description: Help the user understand the current topic visually with concise diagrams, code-shape sketches, and focused HTML artifacts.
+# local edit: description
+description: "Help the user understand the current topic visually with concise diagrams, code-shape sketches, and focused HTML artifacts. Use when the user asks to see, sketch, or diagram the topic under discussion, such as logic, call flow, component or file structure, data flow, or what a change alters. Excludes interactive click-through architecture diagrams (architecture-diagram), requests for a full HTML page or visual report (design-me), and reviews of a rendered page (design-review)."
 ---
 
 Help the user understand the current topic of conversation visually. Skip the preamble and keep prose brief. Pick the smallest view that makes the key point clear.
