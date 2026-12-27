@@ -3,10 +3,10 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { ShelfError, assertReachable, createTransport, gitBlobSha, listTree, parseRepo, readVerified, resolveTreePath } from "./github.mjs";
 import { entryFromSkill, parseFrontmatter, rank } from "./index.mjs";
 import {
@@ -25,6 +25,11 @@ import {
 	writeInCache,
 } from "./shelf.mjs";
 import { isText, vet } from "./vet.mjs";
+
+// One parent folder for every test, so one removal cleans up after all of them.
+const TEMP_ROOT = await mkdtemp(join(tmpdir(), "shelf-tests-"));
+after(() => rm(TEMP_ROOT, { recursive: true, force: true }));
+const tempDir = (prefix) => mkdtemp(join(TEMP_ROOT, prefix));
 
 const C1 = "1".repeat(40);
 const C2 = "2".repeat(40);
@@ -155,7 +160,7 @@ test("fetch writes the pinned SKILL.md, lists siblings and counts the use", asyn
 	const { transport } = fakeRepo();
 	const shelf = emptyShelf();
 	await shelve(transport, shelf, "acme/skills");
-	const cache = await mkdtemp(join(tmpdir(), "shelf-test-"));
+	const cache = await tempDir("shelf-test-");
 	const res = await fetchSkill(transport, shelf, "sky-background", { cache, files: ["REFERENCES.md"] });
 	assert.equal(res.fetched.length, 2);
 	assert.equal(await readFile(res.fetched[0].local, "utf8"), V1["skills/3d/sky-background/SKILL.md"]);
@@ -175,7 +180,7 @@ test("fetch refuses content that does not match the pinned blob", async () => {
 	const shelf = emptyShelf();
 	// Shelve with honest content, then fetch through a tampering transport.
 	await shelve(fakeRepo().transport, shelf, "acme/skills");
-	const cache = await mkdtemp(join(tmpdir(), "shelf-test-"));
+	const cache = await tempDir("shelf-test-");
 	await assert.rejects(fetchSkill(transport, shelf, "sky-background", { cache }), /does not match the pinned tree/);
 });
 
@@ -186,7 +191,7 @@ test("fetch refuses paths outside the repository and unknown files", async () =>
 	const { transport } = fakeRepo();
 	const shelf = emptyShelf();
 	await shelve(transport, shelf, "acme/skills");
-	const cache = await mkdtemp(join(tmpdir(), "shelf-test-"));
+	const cache = await tempDir("shelf-test-");
 	await assert.rejects(fetchSkill(transport, shelf, "sky-background", { cache, files: ["nope.md"] }), /is not in acme\/skills/);
 });
 
@@ -281,7 +286,7 @@ test("the shipped example shelf loads and finds its sky skill", async () => {
 });
 
 test("CLI: shelve, search, fetch and promote against a temporary shelf", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "shelf-cli-"));
+	const dir = await tempDir("shelf-cli-");
 	const env = { SKILL_SHELF_FILE: join(dir, "shelf.json"), SKILL_SHELF_CACHE: join(dir, "cache") };
 	const { transport } = fakeRepo();
 	const run = async (...argv) => {
@@ -313,7 +318,7 @@ test("CLI: shelve, search, fetch and promote against a temporary shelf", async (
 });
 
 test("the CLI runs when its folder is reached through a symlink", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "shelf-link-"));
+	const dir = await tempDir("shelf-link-");
 	const link = join(dir, "skill-shelf");
 	await symlink(new URL("..", import.meta.url).pathname, link);
 	const out = execFileSync(process.execPath, [join(link, "scripts", "shelf.mjs")], { encoding: "utf8" });
@@ -336,11 +341,11 @@ test("upstream names never reach shell text unchecked", () => {
 });
 
 test("writeInCache refuses backslashes, dot segments and symlinked folders", async () => {
-	const root = await mkdtemp(join(tmpdir(), "shelf-cache-"));
+	const root = await tempDir("shelf-cache-");
 	await assert.rejects(writeInCache(root, "a\\..\\..\\evil.md", Buffer.from("x")), /unsafe path/);
 	await assert.rejects(writeInCache(root, "a/../../evil.md", Buffer.from("x")), /unsafe path/);
 	await assert.rejects(writeInCache(root, "c:/evil.md", Buffer.from("x")), /unsafe path/);
-	const outside = await mkdtemp(join(tmpdir(), "shelf-outside-"));
+	const outside = await tempDir("shelf-outside-");
 	await symlink(outside, join(root, "linked"));
 	await assert.rejects(writeInCache(root, "linked/SKILL.md", Buffer.from("x")), /not a plain folder/);
 	await mkdir(join(root, "d"));
@@ -415,7 +420,7 @@ test("a 404 without a token still tries gh, which may see a private repository",
 });
 
 test("concurrent shelf edits both survive", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "shelf-lock-"));
+	const dir = await tempDir("shelf-lock-");
 	const file = join(dir, "shelf.json");
 	await mutateShelf(file, (s) => {
 		s.repos.push({ owner: "a", repo: "r", url: "u", commit: C1, skills: [{ name: "x", path: "x", uses: 0 }, { name: "y", path: "y", uses: 0 }] });
@@ -464,7 +469,7 @@ test("unknown options are refused instead of eating the next word", async () => 
 });
 
 test("writeInCache allows names that merely start with two dots, refuses device names", async () => {
-	const cache = await mkdtemp(join(tmpdir(), "shelf-cache-"));
+	const cache = await tempDir("shelf-cache-");
 	const ok = await writeInCache(cache, "r@1/..notes/a.md", Buffer.from("x"));
 	assert.ok(ok.endsWith(join("..notes", "a.md")));
 	await assert.rejects(writeInCache(cache, "r@1/CON.md", Buffer.from("x")), /unsafe path/);
@@ -508,7 +513,7 @@ test("a root-level SKILL.md gets an install command", () => {
 });
 
 test("concurrent writes into a new cache folder both succeed", async () => {
-	const cache = await mkdtemp(join(tmpdir(), "shelf-cache-"));
+	const cache = await tempDir("shelf-cache-");
 	const writes = Array.from({ length: 8 }, (_, i) => writeInCache(cache, `r@1/skills/s${i}/SKILL.md`, Buffer.from(String(i))));
 	assert.equal((await Promise.all(writes)).length, 8);
 });
@@ -557,13 +562,13 @@ test("a reference outside the skill folder is found in a truncated repository", 
 		},
 	};
 	const shelf = { repos: [{ owner: "a", repo: "b", url: "u", commit: C1, only: "skills/x", skills: [{ name: "x", path: "skills/x", blob: sha("skills/x/SKILL.md") }] }] };
-	const cache = await mkdtemp(join(tmpdir(), "shelf-cache-"));
+	const cache = await tempDir("shelf-cache-");
 	const res = await fetchSkill(transport, shelf, "x", { cache, files: ["../shared/guide.md"] });
 	assert.deepEqual(res.fetched.map((f) => f.path), ["skills/x/SKILL.md", "skills/shared/guide.md"]);
 });
 
 test("two waiters on a stale lock never both run their edit at once", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "shelf-stale-"));
+	const dir = await tempDir("shelf-stale-");
 	const file = join(dir, "shelf.json");
 	await writeFile(`${file}.lock`, "dead");
 	const old = new Date(Date.now() - 120_000);
@@ -589,7 +594,7 @@ const ODD_NAMES = ["b$(printf x)", "b`printf x`", "b'c", 'b"c', "b;c", "b c", "-
 
 // A CLI bound to a temporary shelf. `lines` holds everything it printed.
 async function cli(transport, shelf = null) {
-	const dir = await mkdtemp(join(tmpdir(), "shelf-names-"));
+	const dir = await tempDir("shelf-names-");
 	const env = { SKILL_SHELF_FILE: join(dir, "shelf.json"), SKILL_SHELF_CACHE: join(dir, "cache") };
 	if (shelf) await writeFile(env.SKILL_SHELF_FILE, JSON.stringify(shelf));
 	const lines = [];
@@ -890,7 +895,7 @@ test("folders that differ only in letter case do not share a cache file", async 
 	const [repo] = one.repos;
 	const two = shelfOf(...repo.skills.map((s) => ({ ...repo, skills: [s] })));
 	for (const shelf of [one, two]) {
-		const cache = await mkdtemp(join(tmpdir(), "shelf-cache-"));
+		const cache = await tempDir("shelf-cache-");
 		const got = [];
 		for (const { id } of idsOf(shelf)) got.push(...(await fetchSkill(transport, shelf, id, { cache, files: ["../shared.md"] })).fetched);
 		assert.equal(got.length, 6);
