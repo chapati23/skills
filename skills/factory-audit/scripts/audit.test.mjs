@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SKIP_DIRS, listFiles } from '../../ci-setup/scripts/lib/signals.mjs';
+import { plainTmpRoot } from '../../ci-setup/tests/plain-tmp.mjs';
 import { audit, buildReport, detectLanguages, githubRepo, main, parseGithubUrl } from './audit.mjs';
 import { CHECKS, GROUPS, IGNORED_TEXT } from './lib/catalogue.mjs';
 import { STATUSES } from './lib/evaluate.mjs';
@@ -24,7 +25,7 @@ after(() => {
 });
 
 function scratch() {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-audit-cli-'));
+  const dir = mkdtempSync(join(plainTmpRoot(), 'factory-audit-cli-'));
   roots.push(dir);
   return dir;
 }
@@ -310,7 +311,7 @@ test('the report holds no absolute path and no timestamp', () => {
   gitRepo(dir, ['feat: first', 'fix: second']);
   const json = JSON.stringify(audit({ repoDir: dir }));
   assert.ok(!json.includes(dir));
-  assert.ok(!json.includes(tmpdir()));
+  assert.ok(!json.includes(dirname(dir)));
   assert.doesNotMatch(json, /\/Users\/|\/home\/|[A-Z]:\\\\|20\d\d-\d\d-\d\dT/);
 });
 

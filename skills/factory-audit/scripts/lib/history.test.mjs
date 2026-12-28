@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runGit } from '../../../ci-setup/scripts/lib/signals.mjs';
+import { plainTmpRoot } from '../../../ci-setup/tests/plain-tmp.mjs';
 import { isFix, isRevert, readHistory, reviewGuide } from './history.mjs';
 
 const GIT_ENV = {
@@ -32,7 +33,7 @@ function git(dir, ...args) {
 }
 
 function scratch(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-audit-history-'));
+  const dir = mkdtempSync(join(plainTmpRoot(), 'factory-audit-history-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

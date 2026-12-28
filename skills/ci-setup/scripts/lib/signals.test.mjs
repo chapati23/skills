@@ -2,12 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gitEnv, listFiles, MAX_FILES, MAX_GIT_FILES, readText, runGit, scanTree } from './signals.mjs';
+import { plainTmpRoot } from '../../tests/plain-tmp.mjs';
 
 function tree(t, files) {
-  const dir = mkdtempSync(join(tmpdir(), 'ci-setup-signals-'));
+  const dir = mkdtempSync(join(plainTmpRoot(), 'ci-setup-signals-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
