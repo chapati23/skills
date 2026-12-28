@@ -24,8 +24,8 @@ after(() => {
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 
-function scratch() {
-  const dir = mkdtempSync(join(plainTmpRoot(), 'factory-audit-cli-'));
+function scratch(base = tmpdir()) {
+  const dir = mkdtempSync(join(base, 'factory-audit-cli-'));
   roots.push(dir);
   return dir;
 }
@@ -39,8 +39,8 @@ function tree(spec) {
   return dir;
 }
 
-function copyFixture(name) {
-  const dir = scratch();
+function copyFixture(name, base) {
+  const dir = scratch(base);
   cpSync(join(FIXTURES, name), dir, { recursive: true });
   return dir;
 }
@@ -311,7 +311,7 @@ test('the report holds no absolute path and no timestamp', () => {
   gitRepo(dir, ['feat: first', 'fix: second']);
   const json = JSON.stringify(audit({ repoDir: dir }));
   assert.ok(!json.includes(dir));
-  assert.ok(!json.includes(dirname(dir)));
+  assert.ok(!json.includes(tmpdir()));
   assert.doesNotMatch(json, /\/Users\/|\/home\/|[A-Z]:\\\\|20\d\d-\d\d-\d\dT/);
 });
 
@@ -425,7 +425,7 @@ test('history on a git repository counts fixes and reverts; a plain directory re
   const small = audit({ repoDir: repo, maxCommits: 2 }).history;
   assert.equal(small.commits_read, 2);
   assert.equal(small.truncated, true);
-  const plain = audit({ repoDir: copyFixture('empty') }).history;
+  const plain = audit({ repoDir: copyFixture('empty', plainTmpRoot()) }).history;
   assert.equal(plain.available, false);
   assert.equal(plain.commits_read, null);
   assert.equal(plain.fixes, null);
