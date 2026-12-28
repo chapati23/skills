@@ -5,9 +5,10 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { gitEnv, listFiles, MAX_FILES, MAX_GIT_FILES, readText, runGit, scanTree } from './signals.mjs';
+import { plainTmpRoot } from '../../tests/plain-tmp.mjs';
 
-function tree(t, files) {
-  const dir = mkdtempSync(join(tmpdir(), 'ci-setup-signals-'));
+function tree(t, files, base = tmpdir()) {
+  const dir = mkdtempSync(join(base, 'ci-setup-signals-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
@@ -208,7 +209,7 @@ test('runGit on a plain directory does not read the repository that GIT_DIR name
     },
   });
   assert.equal(made.status, 0, made.stderr);
-  const plain = tree(t, { 'README.md': 'plain' });
+  const plain = tree(t, { 'README.md': 'plain' }, plainTmpRoot());
   withEnv({ GIT_DIR: join(other, '.git'), GIT_WORK_TREE: other }, () => {
     // The trap works: with the variable, a bare git call reads the other repository.
     const bare = spawnSync('git', ['-C', plain, 'log', '-1', '--format=%s'], { encoding: 'utf8', env: process.env });

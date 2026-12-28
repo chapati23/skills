@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -120,7 +120,8 @@ test('the script skips binary files and refuses a directory outside git', (t) =>
   assert.equal(run(repo(t, { 'b.bin': Buffer.concat([Buffer.from([0]), Buffer.from('op:' + '//Vault/item')]) })).status, 0);
   const dir = mkdtempSync(join(tmpdir(), 'leak-check-nogit-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  assert.equal(run(dir).status, 2);
+  // The ceiling hides a repository around the temporary folder (a TMPDIR inside a checkout).
+  assert.equal(run(dir, { GIT_CEILING_DIRECTORIES: realpathSync(dirname(dir)) }).status, 2);
 });
 
 test('the scanner runs when started through a symlink or from a path with "#"', (t) => {

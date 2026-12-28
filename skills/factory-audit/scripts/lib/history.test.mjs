@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { runGit } from '../../../ci-setup/scripts/lib/signals.mjs';
+import { plainTmpRoot } from '../../../ci-setup/tests/plain-tmp.mjs';
 import { isFix, isRevert, readHistory, reviewGuide } from './history.mjs';
 
 const GIT_ENV = {
@@ -31,8 +32,8 @@ function git(dir, ...args) {
   return r.stdout;
 }
 
-function scratch(t) {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-audit-history-'));
+function scratch(t, base = tmpdir()) {
+  const dir = mkdtempSync(join(base, 'factory-audit-history-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
@@ -124,7 +125,7 @@ test('readHistory truncates at maxCommits and counts only the commits it read', 
 });
 
 test('readHistory on a directory that is not a repository reports unavailable with null counts', (t) => {
-  const dir = scratch(t);
+  const dir = scratch(t, plainTmpRoot());
   const h = readHistory(dir);
   assert.equal(h.available, false);
   assert.match(h.reason, /not a git work tree/);
@@ -193,8 +194,8 @@ test('subject patterns', () => {
   for (const s of ['fixture: a', 'feat: fix a', 'prefix: a', 'fixup! a', 'chore: x']) assert.equal(isFix(s), false, s);
 });
 
-function docsTree(t, files) {
-  const dir = scratch(t);
+function docsTree(t, files, base) {
+  const dir = scratch(t, base);
   for (const [rel, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
     writeFileSync(join(dir, rel), text);
@@ -432,7 +433,7 @@ test('readHistory returns counts and paths only: no commit subject reaches the r
 test('readHistory on a plain directory does not read the repository that GIT_DIR names', (t) => {
   const other = initRepo(t);
   commit(other, 'fix: only in the other repository', { 'a.txt': '1' });
-  const plain = docsTree(t, { 'README.md': 'plain' });
+  const plain = docsTree(t, { 'README.md': 'plain' }, plainTmpRoot());
   const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE };
   process.env.GIT_DIR = join(other, '.git');
   process.env.GIT_WORK_TREE = other;

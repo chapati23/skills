@@ -143,6 +143,13 @@ class RecordingServer:
         return f"http://{userinfo + '@' if userinfo else ''}127.0.0.1:{self.server.server_address[1]}{path}"
 
 
+def setUpModule() -> None:
+    """Keep requests to the loopback stub server off a proxy that the caller's environment names."""
+    patcher = mock.patch.dict(os.environ, {"no_proxy": "127.0.0.1", "NO_PROXY": "127.0.0.1"})
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 def run_cli(argv: list[str], rpc_url: str | None, extra_env: dict | None = None) -> tuple[int, str, str]:
     """Run main() with ETH_RPC_URL set to rpc_url (unset when None); return (exit code, stdout, stderr)."""
     env = {k: v for k, v in os.environ.items() if k != "ETH_RPC_URL"}

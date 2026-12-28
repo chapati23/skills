@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SKIP_DIRS, listFiles } from '../../ci-setup/scripts/lib/signals.mjs';
+import { plainTmpRoot } from '../../ci-setup/tests/plain-tmp.mjs';
 import { audit, buildReport, detectLanguages, githubRepo, main, parseGithubUrl } from './audit.mjs';
 import { CHECKS, GROUPS, IGNORED_TEXT } from './lib/catalogue.mjs';
 import { STATUSES } from './lib/evaluate.mjs';
@@ -23,8 +24,8 @@ after(() => {
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 
-function scratch() {
-  const dir = mkdtempSync(join(tmpdir(), 'factory-audit-cli-'));
+function scratch(base = tmpdir()) {
+  const dir = mkdtempSync(join(base, 'factory-audit-cli-'));
   roots.push(dir);
   return dir;
 }
@@ -38,8 +39,8 @@ function tree(spec) {
   return dir;
 }
 
-function copyFixture(name) {
-  const dir = scratch();
+function copyFixture(name, base) {
+  const dir = scratch(base);
   cpSync(join(FIXTURES, name), dir, { recursive: true });
   return dir;
 }
@@ -424,7 +425,7 @@ test('history on a git repository counts fixes and reverts; a plain directory re
   const small = audit({ repoDir: repo, maxCommits: 2 }).history;
   assert.equal(small.commits_read, 2);
   assert.equal(small.truncated, true);
-  const plain = audit({ repoDir: copyFixture('empty') }).history;
+  const plain = audit({ repoDir: copyFixture('empty', plainTmpRoot()) }).history;
   assert.equal(plain.available, false);
   assert.equal(plain.commits_read, null);
   assert.equal(plain.fixes, null);

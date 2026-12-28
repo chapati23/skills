@@ -4,6 +4,7 @@
 // where no Chrome or Chromium is found or the found one cannot start headless.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,6 +36,23 @@ function start(out, timeout = '30') {
   return { child, ready, exit };
 }
 
+// One request to the receiver. Its own agent keeps it off a proxy that the environment names
+// (NODE_USE_ENV_PROXY), which fetch would ask for the loopback address.
+function send(url, { method, body, headers }) {
+  return new Promise((ok, no) => {
+    const agent = new http.Agent();
+    const req = http.request(url, { method, headers, agent }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => { text += d; });
+      res.on('end', () => ok({ status: res.statusCode, headers: res.headers, text }));
+      res.on('error', no);
+    });
+    req.on('error', no);
+    req.end(body);
+  });
+}
+
 test('the receiver writes one POSTed snapshot and exits 0; other paths get 404', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cq-snapshot-'));
   const { child, ready, exit } = start(join(dir, 'sub', 'page.snapshot.html'));
@@ -42,14 +60,14 @@ test('the receiver writes one POSTed snapshot and exits 0; other paths get 404',
     const info = await ready;
     assert.match(info.endpoint, /^http:\/\/127\.0\.0\.1:\d+\/snapshot\/[0-9a-f]{32}$/);
     assert.match(readFileSync(info.evaluate, 'utf8'), /^async \(\) => \(/);
-    const wrong = await fetch(info.endpoint.replace(/[0-9a-f]{32}$/, '0'.repeat(32)), { method: 'POST', body: 'x' });
+    const wrong = await send(info.endpoint.replace(/[0-9a-f]{32}$/, '0'.repeat(32)), { method: 'POST', body: 'x' });
     assert.equal(wrong.status, 404);
-    const pre = await fetch(info.endpoint, { method: 'OPTIONS' });
-    assert.equal(pre.headers.get('access-control-allow-private-network'), 'true');
+    const pre = await send(info.endpoint, { method: 'OPTIONS' });
+    assert.equal(pre.headers['access-control-allow-private-network'], 'true');
     const html = '<!doctype html>\n<p>snapshot</p>';
-    const ok = await fetch(info.endpoint, { method: 'POST', body: html, headers: { 'content-type': 'text/plain' } });
+    const ok = await send(info.endpoint, { method: 'POST', body: html, headers: { 'content-type': 'text/plain' } });
     assert.equal(ok.status, 200);
-    assert.equal((await ok.json()).wrote, info.out);
+    assert.equal(JSON.parse(ok.text).wrote, info.out);
     assert.equal(await exit, 0);
     assert.equal(readFileSync(info.out, 'utf8'), html);
   } finally {
