@@ -7,6 +7,8 @@
 // lines, so it does not see a line that only moved, or one that is gone here
 // while the other side added the same line elsewhere in the file.
 
+export const VERSION_UPDATED = "only the upstream version changed";
+
 const isBinary = (content) => content.includes(0);
 
 function countLines(content) {
@@ -19,16 +21,33 @@ function countLines(content) {
 	return counts;
 }
 
-function lostLines({ base, side, other, merged }, unsettled) {
+function lostLines({ base, side, other, merged }, { unsettled, updateVersion }) {
 	const [inBase, inSide, inOther, inMerged] = [base, side, other, merged].map(countLines);
-	const lost = [];
-	for (const line of new Set([...inBase.keys(), ...inSide.keys()])) {
-		const have = inMerged.get(line) ?? 0;
+	const count = (line) => {
 		const own = inSide.get(line) ?? 0;
 		const change = own - (inBase.get(line) ?? 0);
-		const expected = Math.max(0, (inOther.get(line) ?? 0) + change);
-		if (change > 0 && have < Math.min(own, expected)) {
-			lost.push({ kind: "added line is gone", text: line });
+		return { have: inMerged.get(line) ?? 0, own, change, expected: Math.max(0, (inOther.get(line) ?? 0) + change) };
+	};
+	// Only copies beyond what the two sides bring can replace the lost ones,
+	// and each copy replaces one line.
+	const claimed = new Map();
+	const replacedBy = (line, gone) => {
+		const now = updateVersion(line);
+		const { have, own, expected } = count(now);
+		const taken = (claimed.get(now) ?? 0) + gone;
+		if (now === line || have - Math.max(own, expected) < taken) {
+			return undefined;
+		}
+		claimed.set(now, taken);
+		return now;
+	};
+	const lost = [];
+	for (const line of new Set([...inBase.keys(), ...inSide.keys()])) {
+		const { have, own, change, expected } = count(line);
+		const gone = Math.min(own, expected) - have;
+		if (change > 0 && gone > 0) {
+			const now = replacedBy(line, gone);
+			lost.push(now ? { kind: VERSION_UPDATED, text: line, now } : { kind: "added line is gone", text: line });
 		}
 		// An unsettled conflict still shows both sides.
 		if (change < 0 && !unsettled && have > Math.max(own, expected)) {
@@ -38,7 +57,7 @@ function lostLines({ base, side, other, merged }, unsettled) {
 	return lost;
 }
 
-function lostInFile(versions, unsettled) {
+function lostInFile(versions, options) {
 	const { base, side, merged } = versions;
 	if (!side) {
 		return merged ? [{ kind: "removed file is back" }] : [];
@@ -57,12 +76,14 @@ function lostInFile(versions, unsettled) {
 		const kept = contents.merged.equals(contents.side) || contents.base.equals(contents.side);
 		return kept ? lost : [...lost, { kind: "changed binary file is gone" }];
 	}
-	return [...lost, ...lostLines(contents, unsettled)];
+	return [...lost, ...lostLines(contents, options)];
 }
 
 // Each argument maps a path to { mode, read() }; base and side also hold the
-// oid. Every path is the one the base uses.
-export function findLostChanges({ base, side, other, merged, unsettled }) {
+// oid. Every path is the one the base uses. updateVersion moves a line to the
+// new upstream version; a lost line that is there in that form is reported as
+// VERSION_UPDATED.
+export function findLostChanges({ base, side, other, merged, unsettled, updateVersion = (line) => line }) {
 	const lost = [];
 	for (const path of [...new Set([...base.keys(), ...side.keys()])].sort()) {
 		const [before, now] = [base.get(path), side.get(path)];
@@ -70,7 +91,7 @@ export function findLostChanges({ base, side, other, merged, unsettled }) {
 			continue;
 		}
 		const versions = { base: before, side: now, other: other.get(path), merged: merged.get(path) };
-		for (const item of lostInFile(versions, unsettled.has(path))) {
+		for (const item of lostInFile(versions, { unsettled: unsettled.has(path), updateVersion })) {
 			lost.push({ path: versions.merged?.place ?? path, ...item });
 		}
 	}

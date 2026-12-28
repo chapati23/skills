@@ -151,3 +151,15 @@ test("an upstream path that is not one plain folder stops the run", (t) => {
 		assert.equal(fixture.run("check").status, 2, path);
 	}
 });
+
+test("--help and -h print the usage and run no command", (t) => {
+	const fixture = createFixture(t);
+	fixture.release("v1.1.0", CHANGED);
+	for (const args of [["--help"], ["-h"], ["merge", "demo", "--help"]]) {
+		const result = fixture.run(...args);
+		assert.equal(result.status, 0, result.stderr);
+		assert.match(result.stdout, /^usage: .*\n +check .*\n +merge .*\n +verify .*\n +record-base /);
+	}
+	assert.equal(fixture.status(), "");
+	assert.equal(fixture.run().status, 2);
+});

@@ -19,7 +19,6 @@ test("a clean merge keeps both sides and leaves the base for record-base", (t) =
 	assert.equal(fixture.run("record-base", "demo").status, 0);
 	assert.match(fixture.table(), new RegExp(commit));
 	assert.doesNotMatch(fixture.table(), new RegExp(fixture.base));
-	assert.equal(fixture.run("verify", "demo").status, 2);
 });
 
 test("a conflict leaves markers and blocks record-base until it is settled", (t) => {
@@ -118,7 +117,11 @@ test("the review lists name scripts, pins, network use and policy changes", (t) 
 		"agents/openai.yaml": "policy:\n  allow_implicit_invocation: true\n",
 		[GUIDE]: `${BASE_FILES[GUIDE]}Sign in to send telemetry.\n`,
 	});
+	const { stdout } = fixture.run("merge", "demo");
+	assert.match(stdout, /Review by hand .*\nThese lists are incomplete\. .* Read the whole diff\.\nScripts and executables: 1\n/);
+	fixture.discard();
 	const { review } = fixture.json("merge", "demo");
+	assert.match(review.note, /incomplete/);
 	const paths = (list) => list.map(({ path }) => path);
 	assert.deepEqual(paths(review.scripts), ["scripts/run.sh"]);
 	assert.deepEqual(paths(review.pins), ["scripts/checksums.txt"]);
@@ -350,4 +353,159 @@ test("a tracked symlink that upstream turns into a file is refused, not written 
 	assert.match(result.stderr, /the local copy holds a symlink/);
 	assert.equal(readFileSync(outside, "utf8"), "keep\n");
 	assert.equal(fixture.status(), "");
+});
+
+test("verify still checks a fix that follows record-base", (t) => {
+	const fixture = createFixture(t);
+	assert.equal(fixture.run("verify", "demo").status, 2);
+	fixture.edit(edited("two", "two, local"));
+	fixture.release("v1.1.0", edited("eight", "eight, upstream"));
+	fixture.json("merge", "demo");
+	assert.equal(fixture.run("record-base", "demo").status, 0);
+	fixture.edit({});
+	assert.match(fixture.run("merge", "demo").stderr, /nothing to merge/);
+	assert.match(fixture.run("merge", "demo", "--to", "v9.9.9").stderr, /failed/);
+	const clean = fixture.json("verify", "demo");
+	assert.equal(clean.status, 0, clean.stderr);
+
+	fixture.write(edited("eight", "eight, upstream"));
+	const broken = fixture.json("verify", "demo");
+	assert.equal(broken.status, 10);
+	assert.deepEqual(broken.lost.map(({ kind, text }) => `${kind}: ${text}`), ["removed line is back: two", "added line is gone: two, local"]);
+	assert.equal(fixture.run("record-base", "demo").status, 10);
+});
+
+test("a merge record is not used after its base or source changed", (t) => {
+	const fixture = createFixture(t);
+	fixture.release("v1.1.0", edited("two", "two, upstream"));
+	fixture.json("merge", "demo");
+	assert.equal(fixture.run("record-base", "demo").status, 0);
+	const table = fixture.table();
+	for (const [from, to] of [[/[0-9a-f]{40}/, "a".repeat(40)], ["`acme/skills`", "`acme/other`"], ["`skills/demo`", "`skills/other`"]]) {
+		fixture.edit({ "../../docs/third-party-skills.md": table.replace(from, to) });
+		for (const command of ["verify", "record-base"]) {
+			const result = fixture.run(command, "demo");
+			assert.equal(result.status, 2);
+			assert.match(result.stderr, /changed after the merge/);
+		}
+	}
+});
+
+test("a local line that only moved to the new upstream version is no lost edit", (t) => {
+	const fixture = createFixture(t);
+	const versioned = (text, version) => text.replace("name: demo\n", `name: demo\n${version}\n`);
+	const base = fixture.release("v1.5.0", { "SKILL.md": versioned(SKILL, "version: 1.5.0") });
+	const notice = (commit, version) => `Copied from ${commit}\n(version ${version}). Edited here.\nNeeds tool 1.5.0.1 or 11.5.0.\n`;
+	fixture.edit({
+		"SKILL.md": versioned(SKILL, 'metadata:\n  version: "1.5.0"'),
+		"NOTICE.md": notice(base, "1.5.0"),
+		"../../docs/third-party-skills.md": fixture.table().replace(fixture.base, base),
+	});
+	const commit = fixture.release("v1.7.0", { "SKILL.md": versioned(SKILL, "version: 1.7.0") });
+	assert.equal(fixture.json("merge", "demo").status, 10);
+	const settled = { "SKILL.md": versioned(SKILL, 'metadata:\n  version: "1.7.0"'), "NOTICE.md": notice(commit, "1.7.0") };
+	fixture.write(settled);
+	const verify = fixture.json("verify", "demo");
+	assert.deepEqual(verify.lost, []);
+	assert.deepEqual(verify.versionUpdates, [
+		{ path: "NOTICE.md", text: `Copied from ${base}`, now: `Copied from ${commit}` },
+		{ path: "NOTICE.md", text: "(version 1.5.0). Edited here.", now: "(version 1.7.0). Edited here." },
+		{ path: "SKILL.md", text: '  version: "1.5.0"', now: '  version: "1.7.0"' },
+	]);
+	assert.match(fixture.run("verify", "demo").stdout, /not counted as lost\): 3\n/);
+
+	// Another version, other words, or a part of a longer version is a lost edit.
+	for (const [from, to] of [["(version 1.7.0)", "(version 1.6.0)"], ["Edited here", "Edited"], ["1.5.0.1", "1.7.0.1"], ["11.5.0", "11.7.0"], ["(version 1.7.0). Edited here.\n", ""]]) {
+		fixture.write({ "NOTICE.md": settled["NOTICE.md"].replace(from, to) });
+		assert.equal(fixture.json("verify", "demo").lost.length, 1, from);
+	}
+});
+
+test("a line that upstream itself brings does not replace a lost local line", (t) => {
+	const fixture = createFixture(t);
+	const versioned = (version) => SKILL.replace("name: demo\n", `name: demo\nversion: ${version}\n`);
+	const base = fixture.release("v1.5.0", { "SKILL.md": versioned("1.5.0") });
+	fixture.edit({ "SKILL.md": versioned("1.5.0"), ...edited("two", "use 1.5.0"), "../../docs/third-party-skills.md": fixture.table().replace(fixture.base, base) });
+	fixture.release("v1.7.0", { "SKILL.md": versioned("1.7.0"), ...edited("eight", "use 1.7.0") });
+	assert.equal(fixture.json("merge", "demo").status, 0);
+	fixture.write({ [GUIDE]: fixture.read(GUIDE).replace("use 1.5.0\n", "") });
+	const verify = fixture.json("verify", "demo");
+	assert.deepEqual([verify.lost.length, verify.versionUpdates], [1, []]);
+});
+
+test("a skill name that is a path is refused and deletes nothing", (t) => {
+	const fixture = createFixture(t);
+	const folder = join(fixture.root, "keep.incoming.git");
+	mkdirSync(folder);
+	for (const command of ["merge", "verify", "record-base"]) {
+		const result = fixture.run(command, "../../keep");
+		assert.equal(result.status, 2);
+		assert.match(result.stderr, /has no row/);
+	}
+	assert.ok(existsSync(folder));
+});
+
+// A finished merge of v1.1.0 whose base is not recorded, and a newer release.
+function secondMerge(t, files) {
+	const fixture = createFixture(t);
+	fixture.release("v1.1.0", edited("two", "two, upstream"));
+	assert.equal(fixture.json("merge", "demo").status, 0);
+	fixture.edit({ "../../.gitignore": "*.log\n" });
+	fixture.release("v1.2.0", files);
+	return fixture;
+}
+
+test("a merge that fails halfway leaves no record that verify or record-base accepts", (t) => {
+	const fixture = secondMerge(t, { "reference/old.md": "changed\n", "scripts/run.sh": "#!/bin/sh\necho changed\n" });
+	chmodSync(join(fixture.localSkill, "scripts/run.sh"), 0o444);
+	assert.equal(fixture.run("merge", "demo").status, 2);
+	assert.equal(fixture.read("reference/old.md"), "changed\n");
+	const table = fixture.table();
+	for (const command of ["verify", "record-base"]) {
+		const result = fixture.run(command, "demo");
+		assert.equal(result.status, 2, result.stdout);
+		assert.match(result.stderr, /no merge of demo/);
+	}
+	assert.equal(fixture.table(), table);
+});
+
+test("a merge refused before any file changes keeps the last record", (t) => {
+	const fixture = secondMerge(t, { "new.log": "from upstream\n" });
+	fixture.write({ "new.log": "mine\n" });
+	const refused = fixture.run("merge", "demo");
+	assert.equal(refused.status, 2);
+	assert.match(refused.stderr, /ignored file/);
+	assert.equal(fixture.read("new.log"), "mine\n");
+	assert.equal(fixture.json("verify", "demo").target.ref, "v1.1.0");
+	assert.equal(fixture.run("record-base", "demo").status, 0);
+});
+
+test("record-base writes the row of the sources table, not a look-alike above it", (t) => {
+	const fixture = createFixture(t);
+	const row = fixture.table().split("\n").find((line) => line.startsWith("| `demo`"));
+	const lookAlike = row.replace(fixture.base, "b".repeat(40));
+	fixture.edit({ "../../docs/third-party-skills.md": fixture.table().replace("# Sources\n", `# Sources\n\n${lookAlike}\n`) });
+	const commit = fixture.release("v1.1.0", edited("two", "two, upstream"));
+	assert.equal(fixture.json("merge", "demo").status, 0);
+	assert.equal(fixture.run("record-base", "demo").status, 0);
+	assert.ok(fixture.table().includes(row.replace(fixture.base, commit)));
+	assert.ok(fixture.table().includes(lookAlike));
+});
+
+test("a record whose target is not a full commit is refused", (t) => {
+	const fixture = createFixture(t);
+	const commit = fixture.release("v1.1.0", edited("two", "two, upstream"));
+	assert.equal(fixture.json("merge", "demo").status, 0);
+	const record = join(fixture.root, ".git/upstream-sync/demo.git/upstream-sync.json");
+	const table = fixture.table();
+	for (const target of ["main", commit.slice(0, 12), `${commit}\n`]) {
+		const state = JSON.parse(readFileSync(record, "utf8"));
+		writeFileSync(record, JSON.stringify({ ...state, target: { ...state.target, commit: target } }));
+		for (const command of ["verify", "record-base"]) {
+			const result = fixture.run(command, "demo");
+			assert.equal(result.status, 2, result.stdout);
+			assert.match(result.stderr, /not a full commit/);
+		}
+	}
+	assert.equal(fixture.table(), table);
 });

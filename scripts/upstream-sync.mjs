@@ -6,6 +6,7 @@
 //   node scripts/upstream-sync.mjs verify <skill> [--json]
 //   node scripts/upstream-sync.mjs record-base <skill> [--settled <path>]...
 //        [--accept-lost <count>] [--accept-missing <count>]
+//   node scripts/upstream-sync.mjs --help
 //
 // The sources come from the table in docs/third-party-skills.md, which also
 // holds the procedure. No command runs a file from upstream.
@@ -14,7 +15,8 @@
 // merge        merges upstream into skills/<skill> in the working tree. It
 //              does not stage, commit, or change the recorded base.
 // verify       after conflicts were settled, lists the local edits that were
-//              lost and the upstream changes that are missing.
+//              lost and the upstream changes that are missing. It works until
+//              the next merge of the skill, also after record-base.
 // record-base  writes the merged commit into the table. It refuses while a
 //              conflict marker is left, while a conflict that has no markers
 //              is not named with --settled, and while the number of lost local
@@ -39,10 +41,15 @@ import { printable, renderCheck, renderMerge, renderVerify } from "./upstream-sy
 const OK = 0;
 const NO_VERDICT = 2;
 const WORK_LEFT = 10;
-const USAGE =
-	"usage: upstream-sync.mjs check [skill...] | merge <skill> [--to <ref>] | verify <skill> | record-base <skill> [--settled <path>]... [--accept-lost <count>] [--accept-missing <count>]";
+const USAGE = `usage: upstream-sync.mjs <command>
+  check [skill...] [--json]
+  merge <skill> [--to <tag or commit>] [--json]
+  verify <skill> [--json]
+  record-base <skill> [--settled <path>]... [--accept-lost <count>] [--accept-missing <count>]
+The procedure is in docs/third-party-skills.md.`;
 
 const OPTIONS = {
+	help: { type: "boolean", short: "h", default: false },
 	json: { type: "boolean", default: false },
 	to: { type: "string" },
 	settled: { type: "string", multiple: true, default: [] },
@@ -92,6 +99,10 @@ function runRecordBase(context, skill, options) {
 
 function main() {
 	const { values, positionals } = parseArgs({ options: OPTIONS, allowPositionals: true });
+	if (values.help) {
+		console.log(USAGE);
+		return OK;
+	}
 	const [command, ...skills] = positionals;
 	const context = {
 		root: resolve(values.root ?? resolve(dirname(fileURLToPath(import.meta.url)), "..")),

@@ -41,10 +41,11 @@ const located = ({ path, line, text }) => `${path}${line ? `:${line}` : ""}: ${t
 
 const change = ({ path, kind, text }) => `${path}: ${kind}${text ? `: ${text}` : ""}`;
 
-function renderState({ markers, lost, missing }) {
+function renderState({ markers, lost, versionUpdates, missing }) {
 	return [
 		section("Files with conflict markers", markers, ({ path, conflicts }) => `${path}: ${conflicts}`),
 		section("Local edits lost", lost, change),
+		section("Local lines with only the upstream version updated (not counted as lost)", versionUpdates, ({ path, text, now }) => `${path}: ${text.trim()} -> ${now.trim()}`),
 		section("Upstream changes missing", missing, change),
 	];
 }
@@ -59,9 +60,11 @@ export function renderMerge(result) {
 		...renderState(result),
 		section("Files kept in our line endings", result.lineEndings, (path) => path),
 		"Review by hand (upstream changes, untrusted text):",
+		review.note,
 		section("Scripts and executables", review.scripts, located),
 		section("Version pins and checksums", review.pins, located),
-		section("Network, sign-in, telemetry, installs", review.reach, located),
+		section("Network, sign-in, data sharing, telemetry, installs, credits", review.reach, located),
+		section("Confirmation steps", review.consent, located),
 		section("Description and invocation policy", review.invocation, located),
 		section("License files", review.licenses, located),
 	].join("\n");
